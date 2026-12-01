@@ -20,6 +20,12 @@ public class PlayerAbilityState
     // grab, corner already in GrabbedCorner), 0 otherwise — Exit always rewrites
     // it so a stale offer can't survive. Consumed by LedgeGrabState.Enter.
     public int  DropChainDir;
+    // The lip a climb (Mantle / Parkour / ArcJump) last gave up on without getting over, and
+    // the direction it was held in (0 = none). The climb family will not bid on that lip
+    // again until the direction is released or reversed (PlayerCharacter.Update clears it):
+    // a move that just failed to deliver must not re-fire every frame on the same corner.
+    public Vector2 FailedLip;
+    public int     FailedLipDir;
 
     // -1 or +1. Last non-zero Intent.CurrentHorizontal; persisted across standstills
     // so a standstill slash still has a side to swing toward. Refreshed by
@@ -63,6 +69,8 @@ public class PlayerAbilityState
         GrabWallDir     = o.GrabWallDir;
         GrabbedCorner   = o.GrabbedCorner;
         DropChainDir    = o.DropChainDir;
+        FailedLip       = o.FailedLip;
+        FailedLipDir    = o.FailedLipDir;
         Facing          = o.Facing;
         Condition.CopyFrom(o.Condition);
         Combat.CopyFrom(o.Combat);

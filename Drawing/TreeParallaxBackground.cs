@@ -82,9 +82,6 @@ public sealed class TreeParallaxBackground : IBackdrop, IDisposable
     public Color Dirt       = new Color(72, 54, 40);
     public Color DeepRock   = new Color(34, 26, 22);
 
-    public float Z_scale = 1.0f; 
-
-
     // Perspective model: pinhole camera, depth measured in focal lengths. A plane
     // at depth Z projects with factor s = 1/(1+Z) (similar triangles) — and that
     // ONE factor is simultaneously the plane's parallax rate, its size scale, and
@@ -232,7 +229,6 @@ public sealed class TreeParallaxBackground : IBackdrop, IDisposable
         public float Width;     // outer shaft width in WORLD px; on screen it's Width*Proj(Z)
         public int Gradations;  // stacked brightness steps
         public float Alpha;     // total core brightness (summed over gradations)
-        public int AfterLayer;  // drawn in front of tree layers <= this index; -1 = behind all
     }
 
     // Sun position the rays converge on, as fractions of screen size (off-screen
@@ -288,94 +284,25 @@ public sealed class TreeParallaxBackground : IBackdrop, IDisposable
     // converted from the previous screen-space tuning, so the look is unchanged.
     private readonly GodRay[] _rays =
     {
-        new GodRay { AnchorX =  150f, Z = 1.4f, Width = 340f, Gradations = 4, Alpha = 0.9f,  AfterLayer = 6 },
-        new GodRay { AnchorX =  700f, Z = 1.3f, Width = 2250f, Gradations = 4, Alpha = 0.90f, AfterLayer = 6 },
-        new GodRay { AnchorX = 1250f, Z =  1.3f, Width = 1600f, Gradations = 3, Alpha = 0.95f, AfterLayer = 6 },
-        new GodRay { AnchorX =  450f, Z =  3.3f, Width = 1320f, Gradations = 5, Alpha = 0.98f, AfterLayer = 5 },
-        new GodRay { AnchorX = 1600f, Z =  3.3f, Width =  630f, Gradations = 4, Alpha = 0.90f, AfterLayer = 4 },
-        new GodRay { AnchorX = 1000f, Z =  3.3f, Width =  930f, Gradations = 5, Alpha = 0.95f, AfterLayer = 4 },
-        new GodRay { AnchorX = 1000f, Z =  0.3f, Width =  930f, Gradations = 5, Alpha = 0.95f, AfterLayer = 4 },
+        new GodRay { AnchorX =  150f, Z = 1.4f, Width = 340f, Gradations = 4, Alpha = 0.9f  },
+        new GodRay { AnchorX =  700f, Z = 1.3f, Width = 2250f, Gradations = 4, Alpha = 0.90f },
+        new GodRay { AnchorX = 1250f, Z =  1.3f, Width = 1600f, Gradations = 3, Alpha = 0.95f },
+        new GodRay { AnchorX =  450f, Z =  3.3f, Width = 1320f, Gradations = 5, Alpha = 0.98f },
+        new GodRay { AnchorX = 1600f, Z =  3.3f, Width =  630f, Gradations = 4, Alpha = 0.90f },
+        new GodRay { AnchorX = 1000f, Z =  3.3f, Width =  930f, Gradations = 5, Alpha = 0.95f },
+        new GodRay { AnchorX = 1000f, Z =  0.3f, Width =  930f, Gradations = 5, Alpha = 0.95f },
     };
 
-    // ---- Sunrise mode (Style = SunStyle.Sunrise) --------------------------------
-    // Instead of slanted shafts from off-screen, a visible sun sits ON the vanishing
-    // horizon and rays radiate outward from its center by angle. The disc and the
-    // sunrise rays slot into the depth order by their own Z (always Z-based, even
-    // with SortByZ off) and reuse the same multiply+screen light passes.
-    public enum SunStyle { Slanted, Sunrise }
-    public SunStyle Style = SunStyle.Slanted;
-
-    // Sunrise ray: pinned to the sun's center, aimed by angle. 0° = right,
-    // -90° = straight up (screen Y-down), ±180° = left.
-    public struct SunriseRay
-    {
-        public float AngleDeg;  // direction the ray radiates from the sun center
-        public float Z;         // depth: draw slot + width scale, like GodRay.Z
-        public float Width;     // outer shaft width in WORLD px at the far end
-        public int Gradations;  // stacked brightness steps
-        public float Alpha;     // total core brightness (summed over gradations)
-    }
-
-    // Sun placement: screen-x fraction, center vertically ON the vanishing horizon
-    // (plus SunLift px, +down) — a half-risen sun wants a small positive lift.
-    public float SunriseXFrac = 0.5f;
-    public float SunLift = 20f;
-    // Depth of the sun itself: far ⇒ behind every tree plane, near-zero parallax.
-    public float SunriseZ = 40f;
-    // Radial-gradient disc: a tight bright core inside a wide soft halo, both
-    // screen-blended so they stay luminous over the sky.
-    public float SunCoreRadius = 70f;   // screen px
-    public float SunHaloRadius = 260f;
-    public Color SunCoreColor = new Color(255, 240, 200);
-    public Color SunHaloColor = new Color(255, 176, 96);
-    public float SunCoreAlpha = 0.95f;
-    public float SunHaloAlpha = 0.55f;
-
-    // Glare bleed: the sun's LIGHT punches through the canopy while the trees stay
-    // fully opaque to each other — after each tree plane in front of the sun, a
-    // shrunken glare copy is screen-blended over it (screen can only brighten, so
-    // it adds radiance without ever revealing the scene behind). Per plane crossed
-    // the skirt shrinks faster than the core: deep canopy narrows the burn-through
-    // hole, but the hot center survives many layers — brightness, not translucency.
-    // SunBleed is the overall fraction that penetrates at all (0 = hard occlusion);
-    // SunBleedTransmit is the per-plane transmittance (~0.5-0.7).
-    public float SunBleed         = 0.85f;
-    public float SunBleedTransmit = 0.85f;
-    private const float MinBleed  = 0.02f; // below this a copy isn't worth a batch
-
-    // The radiating fan, mostly skyward with a couple of low grazers. Angles are
-    // fixed (the sun is the pivot); widths/alphas alternate so it reads hand-drawn.
-    private readonly SunriseRay[] _sunriseRays =
-    {
-        new SunriseRay { AngleDeg = -165f, Z = 4.5f, Width = 1900f, Gradations = 4, Alpha = 0.60f },
-        new SunriseRay { AngleDeg = -140f, Z = 4f, Width = 3200f, Gradations = 5, Alpha = 0.80f },
-        new SunriseRay { AngleDeg = -118f, Z = 2f, Width = 1600f, Gradations = 3, Alpha = 0.55f },
-        new SunriseRay { AngleDeg =  -97f, Z = 2.5f, Width = 2800f, Gradations = 5, Alpha = 0.75f },
-        new SunriseRay { AngleDeg =  -74f, Z = 5f, Width = 1500f, Gradations = 3, Alpha = 0.55f },
-        new SunriseRay { AngleDeg =  -52f, Z = 5.3f, Width = 3000f, Gradations = 5, Alpha = 0.80f },
-        new SunriseRay { AngleDeg =  -28f, Z = 4.1f, Width = 1700f, Gradations = 4, Alpha = 0.60f },
-        new SunriseRay { AngleDeg =  -12f, Z =  3.3f, Width = 2200f, Gradations = 4, Alpha = 0.65f },
-        new SunriseRay { AngleDeg = -170f, Z =  3.6f, Width = 2000f, Gradations = 4, Alpha = 0.65f },
-    };
-    // -----------------------------------------------------------------------------
-
-    // Draw-order mode. When true, layers render sorted by descending Z (table order
-    // no longer matters) and each ray interleaves by its OWN Z — in front of every
-    // plane deeper than it, behind every nearer one — with AfterLayer ignored.
-    // When false, table order rules and AfterLayer picks ray slots by table index.
-    public bool SortByZ = true;
-
-    // Layer indices in draw order; built lazily (layer tables are fixed at runtime).
+    // Layer indices in descending-Z draw order; built lazily (layer tables are fixed at runtime).
     private int[] _order;
 
     private int[] BuildOrder()
     {
         var order = new int[_layers.Length];
         for (int i = 0; i < order.Length; i++) order[i] = i;
-        if (SortByZ)
-            for (int i = 1; i < order.Length; i++)  // stable insertion sort, desc Z
-                for (int j = i; j > 0 && _layers[order[j]].Z > _layers[order[j - 1]].Z; j--)
-                    (order[j], order[j - 1]) = (order[j - 1], order[j]);
+        for (int i = 1; i < order.Length; i++)  // stable insertion sort, desc Z
+            for (int j = i; j > 0 && _layers[order[j]].Z > _layers[order[j - 1]].Z; j--)
+                (order[j], order[j - 1]) = (order[j - 1], order[j]);
         return order;
     }
 
@@ -388,34 +315,10 @@ public sealed class TreeParallaxBackground : IBackdrop, IDisposable
         return slot;
     }
 
-    // The draw-order slot a slanted ray renders after. In table mode, AfterLayer is
-    // clamped so values past the end mean "in front of everything" instead of
-    // silently never matching a slot.
-    private int RaySlot(in GodRay r) =>
-        SortByZ ? SlotOfZ(r.Z) : Math.Min(r.AfterLayer, _layers.Length - 1);
-
-    // Does any light element (per the active Style) draw in this slot?
     private bool HasLight(int slot)
     {
-        if (Style == SunStyle.Slanted)
-        {
-            foreach (var r in _rays) if (RaySlot(r) == slot) return true;
-            return false;
-        }
-        int sunSlot = SlotOfZ(SunriseZ);
-        if (sunSlot == slot) return true;
-        // Slots in front of the sun still glow while the glare bleed carries.
-        if (slot > sunSlot && SunBleed * MathF.Pow(SunBleedTransmit, slot - sunSlot) >= MinBleed)
-            return true;
-        foreach (var r in _sunriseRays) if (SlotOfZ(r.Z) == slot) return true;
+        foreach (var r in _rays) if (SlotOfZ(r.Z) == slot) return true;
         return false;
-    }
-
-    // One light pass for the given slot, dispatched by Style.
-    private void DrawLight(SpriteBatch sb, int slot, float camX, int screenW, int screenH, float horizonBase)
-    {
-        if (Style == SunStyle.Slanted) DrawRays(sb, slot, camX, screenW, screenH);
-        else DrawSunrise(sb, slot, camX, screenW, screenH, horizonBase);
     }
 
     // Two passes, each in its own batch (callers End the main wrap batch around
@@ -428,48 +331,32 @@ public sealed class TreeParallaxBackground : IBackdrop, IDisposable
         var sun = new Vector2(SunFrac.X * screenW, SunFrac.Y * screenH);
         float period = RayPeriodScreens * screenW;
 
-        // Per-ray geometry, cached once for both passes. Anchors wrap every period
-        // of scroll-space, but visibility is decided by the SHAFT's on-screen
-        // x-span, not the anchor: a shaft anchored well off-screen bottom-left
-        // (for an upper-right sun) still slants across the view, so wrapping on
-        // the anchor alone pops rays out while their body is visible. Each ray
-        // tests its wrapped copy and the neighbors one period to each side, and
-        // draws every copy that crosses the screen (near the seam that can be two).
         Span<(int ray, float rot, float len)> vis =
             stackalloc (int, float, float)[_rays.Length * 3];
         int n = 0;
         for (int i = 0; i < _rays.Length; i++)
         {
             ref readonly var ray = ref _rays[i];
-            if (RaySlot(ray) != afterLayer) continue;
+            if (SlotOfZ(ray.Z) != afterLayer) continue;
 
-            // Parallax-scrolled anchor (rate = Proj(Z), same as a tree plane at
-            // this depth), wrapped into [0, period).
             float ax0 = ray.AnchorX - camX * Proj(ray.Z);
             ax0 = ((ax0 % period) + period) % period;
-            // Conservative half-width: the filter pass draws the full cone width.
             float halfW = ray.Width * Proj(ray.Z) * 1.3f * 0.5f;
 
             for (int k = -1; k <= 1; k++)
             {
                 float ax = ax0 + k * period;
-                // The trig: aim from the off-screen sun at the anchor point. Every
-                // ray shares the same origin, so the fan converges on the sun.
                 var d = new Vector2(ax, screenH) - sun;
-                if (d.Y <= 0f) continue; // sun at/below the anchor row: degenerate
-                // Shaft x where it enters the top of the screen; on-screen the
-                // shaft spans between that and the anchor x (sun sits above y=0).
+                if (d.Y <= 0f) continue;
                 float xTop = sun.X - d.X * sun.Y / d.Y;
                 float lo = MathF.Min(xTop, ax) - halfW;
                 float hi = MathF.Max(xTop, ax) + halfW;
                 if (hi < 0f || lo > screenW) continue;
-                vis[n++] = (i, MathF.Atan2(d.Y, d.X),
-                            d.Length() * 1.3f); // overshoot past the anchor
+                vis[n++] = (i, MathF.Atan2(d.Y, d.X), d.Length() * 1.3f);
             }
         }
+        if (n == 0) return;
 
-        // Pass 1 — transmission: multiply the shaft interior toward RayTransmission,
-        // full width only (gradations belong to the glow, not the filter).
         if (RayFilter > 0f)
         {
             var filter = Color.Lerp(Color.White, RayTransmission, RayFilter);
@@ -485,7 +372,6 @@ public sealed class TreeParallaxBackground : IBackdrop, IDisposable
             sb.End();
         }
 
-        // Pass 2 — glow: screen-blend the gradation stack.
         sb.Begin(blendState: ScreenBlend);
         for (int j = 0; j < n; j++)
         {
@@ -494,97 +380,11 @@ public sealed class TreeParallaxBackground : IBackdrop, IDisposable
 
             for (int g = 0; g < ray.Gradations; g++)
             {
-                // Inner gradations narrow only subtly (GradationTaper), not to zero.
                 float w = ray.Width * rs * (1f - GradationTaper * g / (float)ray.Gradations);
                 float a = ray.Alpha / ray.Gradations;
-                // The wedge's apex sits at the sun; Width is the cone's width at the
-                // anchor distance (len overshoots by 1.3x, so scale w to match).
                 sb.Draw(_wedge, sun, null, RayColor * a, vis[j].rot,
                         new Vector2(0f, WedgeH / 2f),
                         new Vector2(vis[j].len / WedgeW, w * 1.3f / WedgeH), SpriteEffects.None, 0f);
-            }
-        }
-        sb.End();
-    }
-
-    // Sunrise: sun disc + rays radiating from its center by angle. Same two light
-    // passes as DrawRays (multiply transmission, then screen glow); the disc draws
-    // in its own Z slot, before any rays sharing that slot.
-    private void DrawSunrise(SpriteBatch sb, int slot, float camX, int screenW, int screenH, float horizonBase)
-    {
-        _wedge ??= BuildWedge();
-        _disc ??= BuildDisc();
-        // The sun sits on the vanishing horizon (which doesn't parallax) with only
-        // the tiny drift its great depth allows.
-        var sun = new Vector2(SunriseXFrac * screenW - camX * Proj(SunriseZ),
-                              horizonBase + SunLift);
-        float len = screenW + screenH; // crosses the screen from any sun position
-        var discCenter = new Vector2(DiscSize / 2f, DiscSize / 2f);
-
-        // Glare bleed carried into this slot: energy left after crossing the tree
-        // planes between the sun and here (0 when this IS the sun's slot).
-        int sunSlot = SlotOfZ(SunriseZ);
-        float bleed = slot > sunSlot
-            ? SunBleed * MathF.Pow(SunBleedTransmit, slot - sunSlot) : 0f;
-        if (bleed < MinBleed) bleed = 0f;
-        // Skirt shrinks with the remaining energy; the hot core narrows much
-        // slower and keeps most of its brightness — the glare reads as intensity
-        // (overexposed foliage) rather than translucency (a ghost disc).
-        // Radius ~ sqrt-ish of remaining energy (area tracks energy), so the skirt
-        // tightens noticeably per plane while staying visible through several.
-        float skirtR = SunHaloRadius * MathF.Pow(bleed, 0.7f);
-        float coreR  = SunCoreRadius * MathF.Sqrt(bleed);
-
-        // Transmission pass: this slot's rays, plus the glare veil — multiply the
-        // canopy around the sun toward the warm transmission color so its local
-        // contrast collapses into the light (the "glare eats the tree" half; the
-        // screen pass below adds the radiance itself).
-        if (RayFilter > 0f)
-        {
-            var filter = Color.Lerp(Color.White, RayTransmission, RayFilter);
-            sb.Begin(blendState: MultiplyBlend);
-            if (bleed > 0f)
-                sb.Draw(_disc, sun, null,
-                        Color.Lerp(Color.White, RayTransmission, MathF.Min(1f, bleed)), 0f,
-                        discCenter, skirtR * 2f / DiscSize, SpriteEffects.None, 0f);
-            foreach (var ray in _sunriseRays)
-            {
-                if (SlotOfZ(ray.Z) != slot) continue;
-                sb.Draw(_wedge, sun, null, filter, MathHelper.ToRadians(ray.AngleDeg),
-                        new Vector2(0f, WedgeH / 2f),
-                        new Vector2(len / WedgeW, ray.Width * Proj(ray.Z) / WedgeH),
-                        SpriteEffects.None, 0f);
-            }
-            sb.End();
-        }
-
-        // Glow pass: disc first (so rays lay over it), then the gradation stacks.
-        sb.Begin(blendState: ScreenBlend);
-        if (sunSlot == slot)
-        {
-            sb.Draw(_disc, sun, null, SunHaloColor * SunHaloAlpha, 0f,
-                    discCenter, SunHaloRadius * 2f / DiscSize, SpriteEffects.None, 0f);
-            sb.Draw(_disc, sun, null, SunCoreColor * SunCoreAlpha, 0f,
-                    discCenter, SunCoreRadius * 2f / DiscSize, SpriteEffects.None, 0f);
-        }
-        else if (bleed > 0f)
-        {
-            sb.Draw(_disc, sun, null, SunHaloColor * (SunHaloAlpha * bleed), 0f,
-                    discCenter, skirtR * 2f / DiscSize, SpriteEffects.None, 0f);
-            sb.Draw(_disc, sun, null, SunCoreColor * (SunCoreAlpha * MathF.Pow(bleed, 0.3f)), 0f,
-                    discCenter, coreR * 2f / DiscSize, SpriteEffects.None, 0f);
-        }
-        foreach (var ray in _sunriseRays)
-        {
-            if (SlotOfZ(ray.Z) != slot) continue;
-            float rs = Proj(ray.Z);
-            for (int g = 0; g < ray.Gradations; g++)
-            {
-                float w = ray.Width * rs * (1f - GradationTaper * g / (float)ray.Gradations);
-                float a = ray.Alpha / ray.Gradations;
-                sb.Draw(_wedge, sun, null, RayColor * a, MathHelper.ToRadians(ray.AngleDeg),
-                        new Vector2(0f, WedgeH / 2f),
-                        new Vector2(len / WedgeW, w / WedgeH), SpriteEffects.None, 0f);
             }
         }
         sb.End();
@@ -708,27 +508,6 @@ public sealed class TreeParallaxBackground : IBackdrop, IDisposable
     private const int WedgeW = 256, WedgeH = 128;
     private Texture2D _wedge;
 
-    // Radial-gradient disc for the sun: alpha (1-r)^2 from center to rim — a soft
-    // falloff that reads as glow rather than a hard circle. Drawn twice (halo+core).
-    private const int DiscSize = 256;
-    private Texture2D _disc;
-
-    private Texture2D BuildDisc()
-    {
-        var tex = new Texture2D(_device, DiscSize, DiscSize);
-        var data = new Color[DiscSize * DiscSize];
-        float half = DiscSize / 2f;
-        for (int y = 0; y < DiscSize; y++)
-            for (int x = 0; x < DiscSize; x++)
-            {
-                float dx = (x + 0.5f - half) / half, dy = (y + 0.5f - half) / half;
-                float a = Math.Clamp(1f - MathF.Sqrt(dx * dx + dy * dy), 0f, 1f);
-                data[y * DiscSize + x] = Color.White * (a * a); // premultiplied
-            }
-        tex.SetData(data);
-        return tex;
-    }
-
     private Texture2D BuildWedge()
     {
         var tex = new Texture2D(_device, WedgeW, WedgeH);
@@ -773,7 +552,7 @@ public sealed class TreeParallaxBackground : IBackdrop, IDisposable
             var grey = greys[ti];
             float texAspect = tex.Width / (float)tex.Height;
             // Project world-space sizes to screen px at this plane's depth.
-            float s = Proj(layer.Z*Z_scale);
+            float s = Proj(layer.Z);
             float baseH = layer.TreeHeight * s;
             float spacing = layer.Spacing * s;
             // Clamp the strip to the device's texture cap (Reach — the KNI/WebGL
@@ -792,14 +571,9 @@ public sealed class TreeParallaxBackground : IBackdrop, IDisposable
             _device.Clear(Color.Transparent);
             sb.Begin(samplerState: SamplerState.LinearClamp);
 
-            // Depth shade only — fog is no longer part of the sprite tint (a tint
-            // multiplies, so it can't lift dark texels); it's applied as a true
-            // lerp by the FogLerpBlend overlay after the trees are drawn.
-            var tint = Shade(Color.White, layer.Z*Z_scale);
-            // Grey twin's tint: same shade, scaled by the desaturation fraction
-            // (Color * float scales alpha too — premultiplied, as AlphaBlend wants).
-            var greyTint = tint * DesatAt(layer.Z*Z_scale);
-            float fog = FogAt(layer, layer.Z*Z_scale);
+            var tint = Shade(Color.White, layer.Z);
+            var greyTint = tint * DesatAt(layer.Z);
+            float fog = FogAt(layer, layer.Z);
             // One seeded stream per layer, consumed at bake time only. Every slot
             // draws the SAME number of values — skipped slots included — so a
             // tree's look never depends on how many slots were skipped before it.
@@ -929,9 +703,13 @@ public sealed class TreeParallaxBackground : IBackdrop, IDisposable
         if (HasLight(-1))
         {
             sb.End();
-            DrawLight(sb, -1, camera.Position.X, screenW, screenH, horizonBase);
+            DrawRays(sb, -1, camera.Position.X, screenW, screenH);
             sb.Begin(samplerState: SamplerState.LinearClamp);
         }
+
+        float nearGroundY = groundYs[_order[_order.Length - 1]];
+        int dirtTop = (int)(nearGroundY + 34f);
+        int rockTop = (int)(nearGroundY + 260f);
 
         for (int k = 0; k < _order.Length; k++)
         {
@@ -939,27 +717,25 @@ public sealed class TreeParallaxBackground : IBackdrop, IDisposable
             ref readonly var layer = ref _layers[li];
             float groundY = groundYs[li];
 
-            // This layer's terrain band first, so its trees stand on it and it hides
-            // the feet of the layer behind.
-            // Same order as the trees standing on it: shade, then fog — fogging
-            // first would let DepthShade darken the fog itself back out.
-            var bandColor = Color.Lerp(Shade(Grass, layer.Z*Z_scale), Fog,
-                                       FogAt(layer, layer.Z*Z_scale));
-            int bandTop = (int)groundY;
-            if (bandTop < screenH)
-                sb.Draw(_pixel, new Rectangle(0, Math.Max(0, bandTop), screenW,
-                        screenH - Math.Max(0, bandTop)), bandColor);
+            // Clip each opaque ground band to where the next closer opaque band starts
+            // (avoiding ~20× full-width bottom-half overdraw).
+            var bandColor = Color.Lerp(Shade(Grass, layer.Z), Fog, FogAt(layer, layer.Z));
+            int bandTop = Math.Max(0, (int)groundY);
+            int nextTop = k + 1 < _order.Length
+                ? (int)groundYs[_order[k + 1]] + 1
+                : dirtTop + 1;
+            int bandBot = Math.Min(screenH, nextTop);
+            if (bandBot > bandTop)
+                sb.Draw(_pixel, new Rectangle(0, bandTop, screenW, bandBot - bandTop), bandColor);
 
             // Scroll the baked strip at 1:1 pixels — no per-frame rescaling.
             var rt = _strips[li];
             const int SinkPx = 3; // bury the art's flat bottom edge in the band
-            int srcX = (int)(camera.Position.X * Proj(layer.Z*Z_scale)) % rt.Width;
+            int srcX = (int)(camera.Position.X * Proj(layer.Z)) % rt.Width;
             if (srcX < 0) srcX += rt.Width;
             int destTop = (int)(groundY + SinkPx) - rt.Height;
             if (destTop < screenH && destTop + rt.Height > 0)
             {
-                // Tile manually: segments of the strip laid end to end across the
-                // screen (Wrap sampling is unavailable on NPOT textures in Reach).
                 int destX = 0, sx = srcX;
                 while (destX < screenW)
                 {
@@ -977,22 +753,20 @@ public sealed class TreeParallaxBackground : IBackdrop, IDisposable
             if (HasLight(k))
             {
                 sb.End();
-                DrawLight(sb, k, camera.Position.X, screenW, screenH, horizonBase);
+                DrawRays(sb, k, camera.Position.X, screenW, screenH);
                 sb.Begin(samplerState: SamplerState.LinearClamp);
             }
         }
 
         // Underground: dirt just below the nearest (front-most) layer's ground line,
-        // deep rock further down — riding the same plane as the nearest trees.
-        float nearGroundY = groundYs[_order[_order.Length - 1]];
-        int dirtTop = (int)(nearGroundY + 34f);
-        int rockTop = (int)(nearGroundY + 260f);
-        if (dirtTop < screenH)
-            sb.Draw(_pixel, new Rectangle(0, Math.Max(0, dirtTop), screenW,
-                    screenH - Math.Max(0, dirtTop)), Dirt);
-        if (rockTop < screenH)
-            sb.Draw(_pixel, new Rectangle(0, Math.Max(0, rockTop), screenW,
-                    screenH - Math.Max(0, rockTop)), DeepRock);
+        // deep rock further down — clipped to avoid overdrawing rock beneath dirt.
+        int dirtClampedTop = Math.Max(0, dirtTop);
+        int dirtBot = Math.Min(screenH, rockTop + 1);
+        if (dirtBot > dirtClampedTop)
+            sb.Draw(_pixel, new Rectangle(0, dirtClampedTop, screenW, dirtBot - dirtClampedTop), Dirt);
+        int rockClampedTop = Math.Max(0, rockTop);
+        if (rockClampedTop < screenH)
+            sb.Draw(_pixel, new Rectangle(0, rockClampedTop, screenW, screenH - rockClampedTop), DeepRock);
 
         sb.End();
     }
@@ -1001,8 +775,6 @@ public sealed class TreeParallaxBackground : IBackdrop, IDisposable
     {
         _wedge?.Dispose();
         _wedge = null;
-        _disc?.Dispose();
-        _disc = null;
         _mist?.Dispose();
         _mist = null;
         if (_strips == null) return;

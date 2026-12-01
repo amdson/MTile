@@ -37,17 +37,22 @@ public static class ExposedLowerCornerChecker
         // empty cell directly below, (d) have an empty body-facing neighbor at
         // the same row (edge-vs-interior rule, mirror of the upper-corner fix),
         // and (e) have an empty diagonal lower-inward neighbor.
-        var best = TileQuery.Tiles(chunks, probe)
-            .Where(TileFilters.OutsideBodyFace(bodyFace, wallDir))
-            .Where(TileFilters.BottomBelow(bounds.Top))
-            .Where(TileFilters.BottomExposed)
-            .Where(TileFilters.BodyFacingNeighborEmpty(wallDir))
-            .Where(TileFilters.LowerDiagonalClear(wallDir))
-            .MaxBy(t => t.WorldBottom);
+        bool found = false;
+        TileRef best = default;
+        float bestBottom = float.MinValue;
+        foreach (var t in TileQuery.SolidTiles(chunks, probe))
+        {
+            if (wallDir == 1 ? t.WorldLeft < bodyFace : t.WorldRight > bodyFace) continue;
+            if (t.WorldBottom <= bounds.Top) continue;
+            if (chunks.IsSolidCell(t.Gtx, t.Gty + 1)) continue;           // BottomExposed
+            if (chunks.IsSolidCell(t.Gtx - wallDir, t.Gty)) continue;     // BodyFacingNeighborEmpty
+            if (chunks.IsSolidCell(t.Gtx - wallDir, t.Gty + 1)) continue; // LowerDiagonalClear
+            if (t.WorldBottom > bestBottom) { bestBottom = t.WorldBottom; best = t; found = true; }
+        }
 
-        if (best is not { } b) return false;
-        float bestX = wallDir == 1 ? b.WorldLeft : b.WorldRight;
-        corner = new ExposedLowerCorner(new Vector2(bestX, b.WorldBottom));
+        if (!found) return false;
+        float bestX = wallDir == 1 ? best.WorldLeft : best.WorldRight;
+        corner = new ExposedLowerCorner(new Vector2(bestX, best.WorldBottom));
         return true;
     }
 }

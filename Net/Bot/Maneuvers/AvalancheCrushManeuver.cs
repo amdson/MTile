@@ -37,6 +37,7 @@ namespace MTile.Net;
 //   Watch  — stand still until the target takes damage or WatchBudget runs out.
 public sealed class AvalancheCrushManeuver : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     public float MinRange      = 5f * Chunk.TileSize;
     public float MaxRange      = 14f * Chunk.TileSize;
     public float VerticalReach = 2f * Chunk.TileSize;

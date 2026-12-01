@@ -41,8 +41,9 @@ Bot framework (`Net/Bot/`)
   `Bulldog/` (`BulldogBot` = perception + one `BotController.Step`; `BulldogManeuvers.cs` String/Grab/Stab/CrossUp/LowPoke/Breaker, plus `BulldogGuard.cs`, `BulldogPunish.cs`; `BulldogStances.cs` Chase/StepOut),
   `Harrier/` (Bulldog + `WhiffPunishManeuver`), `Ranger/` (static builder over `BulldogBot`: route planner, extra stances, `BetLedger` on),
   `Rampart/` (fort zoner, legacy selector, `RampartSense`), `Citadel/` (Rampart terrain + Bulldog melee, legacy selector),
-  `Riposte/` (counter-fighter, legacy selector, `RiposteSense` + `RiposteModel` opponent tallies), `Camper/` (scripted column-stacker for routing tests; not in Game1).
-  `README.md` files in Bulldog/Citadel/Rampart/Ranger/Riposte describe playstyle (prose; numbers in them are not re-verified here).
+  `Riposte/` (counter-fighter, legacy selector, `RiposteSense` + `RiposteModel` opponent tallies),
+  `Vanguard/` (`VanguardBot` = RampartBot's brain and maneuvers + `VanguardPlant` gardener: spitter / thorns / snapper, a dirt block under the spitter on stone; legacy selector; forces the block bar back itself), `Camper/` (scripted column-stacker for routing tests; not in Game1).
+  `README.md` files in Bulldog/Citadel/Rampart/Ranger/Riposte/Vanguard describe playstyle (prose; numbers in them are not re-verified here).
 
 Desktop transport (`MTile.Rtc/`, separate csproj, references Core, SIPSorcery 10.0.7)
 - `RtcConnection.cs` - one RTCPeerConnection + one unordered, `maxRetransmits = 0` DataChannel; non-trickle base64 SDP blobs; `OnBytes` raised off the game thread.

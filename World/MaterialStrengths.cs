@@ -39,7 +39,36 @@ public static class MaterialStrengths
         public float? BuildCost   { get; set; }
     }
 
-    private static Dictionary<TileType, MaterialStrength> _current = Defaults();
+    private static float[] _maxHp;
+    private static float[] _restitution;
+    private static float[] _buildCost;
+
+    static MaterialStrengths() => ApplyTable(Defaults());
+
+    private static void ApplyTable(Dictionary<TileType, MaterialStrength> map)
+    {
+        var maxHp = new float[TileTypes.Count];
+        var rest  = new float[TileTypes.Count];
+        var cost  = new float[TileTypes.Count];
+        for (int i = 0; i < TileTypes.Count; i++)
+        {
+            if (map.TryGetValue((TileType)i, out var m))
+            {
+                maxHp[i] = m.MaxHP;
+                rest[i]  = m.Restitution;
+                cost[i]  = m.BuildCost;
+            }
+            else
+            {
+                maxHp[i] = TileDamage.TileMaxHP;
+                rest[i]  = 0.5f;
+                cost[i]  = 1f;
+            }
+        }
+        _maxHp       = maxHp;
+        _restitution = rest;
+        _buildCost   = cost;
+    }
 
     // Defaults match the legacy MaxHPFor switch in TileDamage. Behavior on
     // a missing material_strengths.json is identical to before.
@@ -61,14 +90,22 @@ public static class MaterialStrengths
         // .IsPlaceable refuses the material at the picker) and set absurd so any future
         // path that does get here prices it out rather than silently placing bedrock.
         [TileType.Hardened] = new() { MaxHP = 20.0f, Restitution = 0.90f, BuildCost = 1e6f },
+        // Root wood (tutorial walls): Hardened's numbers exactly — same rules, other look.
+        [TileType.Root]     = new() { MaxHP = 20.0f, Restitution = 0.90f, BuildCost = 1e6f },
     };
 
     public static float MaxHPFor(TileType type)
-        => _current.TryGetValue(type, out var m) ? m.MaxHP : TileDamage.TileMaxHP;
+    {
+        uint i = (uint)type;
+        return i < (uint)_maxHp.Length ? _maxHp[i] : TileDamage.TileMaxHP;
+    }
 
     public static float BuildCostFor(TileType type)
-        => type == TileType.Spike ? SpikeBuildCost
-         : _current.TryGetValue(type, out var m) ? m.BuildCost : 1f;
+    {
+        if (type == TileType.Spike) return SpikeBuildCost;
+        uint i = (uint)type;
+        return i < (uint)_buildCost.Length ? _buildCost[i] : 1f;
+    }
 
     // Spike tile price, in Stone placements (BLOCK_OWNERSHIP_SPIKES §2: "about twice
     // the cost of stone placement"). Derived from Stone's loaded BuildCost rather than
@@ -78,7 +115,10 @@ public static class MaterialStrengths
     public static float SpikeBuildCost => SpikeCostInStone * BuildCostFor(TileType.Stone);
 
     public static float RestitutionFor(TileType type)
-        => _current.TryGetValue(type, out var m) ? m.Restitution : 0.5f;
+    {
+        uint i = (uint)type;
+        return i < (uint)_restitution.Length ? _restitution[i] : 0.5f;
+    }
 
     public static void Load(string path)
     {
@@ -125,7 +165,7 @@ public static class MaterialStrengths
                     BuildCost   = patch.BuildCost   ?? b.BuildCost,
                 };
             }
-            _current = merged;
+            ApplyTable(merged);
         }
         catch (Exception ex)
         {

@@ -10,6 +10,14 @@ namespace MTile;
 // provider (its tiles) and the holder of additional providers (chunks.Providers).
 public static class WorldQuery
 {
+    public static void FillSolidShapesInRect(ChunkMap chunks, BoundingBox region, List<SolidShapeRef> dest)
+    {
+        dest.Clear();
+        chunks.FillSolidShapesInRect(region, dest);
+        foreach (var provider in chunks.Providers)
+            foreach (var s in provider.ShapesInRect(region)) dest.Add(s);
+    }
+
     public static IEnumerable<SolidShapeRef> SolidShapesInRect(ChunkMap chunks, BoundingBox region)
     {
         foreach (var s in ((ISolidShapeProvider)chunks).ShapesInRect(region)) yield return s;

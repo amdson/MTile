@@ -15,8 +15,9 @@ namespace MTile;
 //   Knockback (250, -110) — OnHit divides by target mass, so a player at Mass 2.5
 //   gains ~100 px/s of shove and ~44 up: enough that a hit reads as contact and
 //   interrupts you without taking the fight away. Was (460, -180), a body-check
-//   off every routine swing. Launching is the player's job (Stab); |impulse| ≈ 120
-//   stays under the 280 stun threshold, so no creature swing stuns on its own.
+//   off every routine swing. Launching is the player's job (Stab); |impulse| ≈ 273
+//   stays under CombatState.CreatureStunDv (impulse 525), so the stock swing does
+//   not stun (a spec over the line does - see the stunSeconds at the publish).
 public class EnemyMeleeAction : EnemyActionState
 {
     public EnemyMeleeAction() : this(ActionSpec.Default(ActionKind.Melee)) {}
@@ -78,14 +79,16 @@ public class EnemyMeleeAction : EnemyActionState
         var region = new BoundingBox(
             center.X - halfReach, center.Y - HitboxHalfHeight,
             center.X + halfReach, center.Y + HitboxHalfHeight);
+        var kb = new Vector2(v.LockedFacing * Knockback.X, Knockback.Y);
         ctx.Hitboxes?.Publish(new Hitbox(
             region, v.HitId, Damage * (UsesStrength ? ctx.Self.Strength : 1f),
-            new Vector2(v.LockedFacing * Knockback.X, Knockback.Y),
+            kb,
             Faction.Enemy, ctx.Self.Id, StrikeColor,
             targets: HitTargets.EntitiesOnly,
             origin: ctx.Self.Body.Position,
             guardBreak: BreaksGuard,
-            clank: ClankKind.Blade));
+            clank: ClankKind.Blade,
+            stunSeconds: CombatState.CreatureStunFor(kb)));   // the stock shove (716) stuns; the stock swing does not
     }
 
     // Telegraph reads everything off vars, just like the player's
@@ -195,12 +198,14 @@ public class EnemyContactAction : EnemyActionState
         var region = new BoundingBox(
             c.X - BodyHalfExtent, c.Y - BodyHalfExtent,
             c.X + BodyHalfExtent, c.Y + BodyHalfExtent);
+        var kb = new Vector2(v.LockedFacing * Knockback.X, Knockback.Y);
         ctx.Hitboxes?.Publish(new Hitbox(
             region, v.HitId, Damage * ctx.Self.Strength,
-            new Vector2(v.LockedFacing * Knockback.X, Knockback.Y),
+            kb,
             Faction.Enemy, ctx.Self.Id, StrikeColor,
             targets: HitTargets.EntitiesOnly,
-            origin: c));
+            origin: c,
+            stunSeconds: CombatState.CreatureStunFor(kb)));   // stock (237): none
     }
 
     // A brief flash on the body while the box is live. There is no windup tell to
@@ -284,13 +289,15 @@ public class EnemyLungeAction : EnemyActionState
         var region = new BoundingBox(
             p.X - HitHalfWidth, p.Y - HitHalfHeight,
             p.X + HitHalfWidth, p.Y + HitHalfHeight);
+        var kb = new Vector2(v.LockedFacing * Knockback.X, Knockback.Y);
         ctx.Hitboxes?.Publish(new Hitbox(
             region, v.HitId, Damage * ctx.Self.Strength,
-            new Vector2(v.LockedFacing * Knockback.X, Knockback.Y),
+            kb,
             Faction.Enemy, ctx.Self.Id, Color.MediumPurple,
             targets: HitTargets.EntitiesOnly,
             origin: ctx.Self.Body.Position,
-            clank: ClankKind.Blunt));
+            clank: ClankKind.Blunt,
+            stunSeconds: CombatState.CreatureStunFor(kb)));   // stock (331): none
     }
 
     // Layered telegraph — readable across the 0.35s windup. Phases:
@@ -376,9 +383,9 @@ public class EnemyLungeAction : EnemyActionState
 // Stock spec (ActionSpec.Default(ActionKind.Slam)): Damage 1.6 is the kit's
 // heaviest single blow — a third of the player's pool per connect — and Knockback
 // (360, -110) its hardest shove (~145 px/s + 45 up), but a shove: a diving
-// body-slam, not a launcher. |impulse| ≈ 380 does clear the 280 stun threshold,
-// which is the one creature attack that should. Passive 30 wins vs melee/lunge
-// when airborne.
+// body-slam, not a launcher. |impulse| ≈ 376 is under CombatState.CreatureStunDv
+// (dv 210 = impulse 525), so the stock slam does not stun. Passive 30 wins vs
+// melee/lunge when airborne.
 public class EnemySlamAction : EnemyActionState
 {
     public EnemySlamAction() : this(ActionSpec.Default(ActionKind.Slam)) {}
@@ -434,13 +441,15 @@ public class EnemySlamAction : EnemyActionState
         var region = new BoundingBox(
             c.X - HitHalfWidth, c.Y - HitHalfHeight,
             c.X + HitHalfWidth, c.Y + HitHalfHeight);
+        var kb = new Vector2(v.LockedFacing * Knockback.X, Knockback.Y);
         ctx.Hitboxes?.Publish(new Hitbox(
             region, v.HitId, Damage * ctx.Self.Strength,
-            new Vector2(v.LockedFacing * Knockback.X, Knockback.Y),
+            kb,
             Faction.Enemy, ctx.Self.Id, Color.Crimson,
             targets: HitTargets.EntitiesOnly,
             origin: ctx.Self.Body.Position,
-            clank: ClankKind.Blunt));
+            clank: ClankKind.Blunt,
+            stunSeconds: CombatState.CreatureStunFor(kb)));   // stock (376): none
     }
 
     // Telegraph: short windup, so the visual is dense — overhead chevron forming

@@ -44,12 +44,12 @@ public class TileDamage
     // the same coords doesn't inherit ghost damage.
     public void Clear(int gtx, int gty) => _hp.Remove((gtx, gty));
 
-    // Iterate damaged cells. For debug overlays / cracks rendering.
-    public IEnumerable<KeyValuePair<(int gtx, int gty), float>> Damaged => _hp;
+    // Iterate damaged cells. For debug overlays / cracks rendering / checksum.
+    public Dictionary<(int gtx, int gty), float> Damaged => _hp;
 
     // Snapshot/restore (roadmap goal 6). Sparse + value-typed, so a dict copy is a
-    // full deep copy with no aliasing into the live store.
-    public Dictionary<(int gtx, int gty), float> Capture() => new(_hp);
+    // full deep copy with no aliasing into the live store. Null when empty.
+    public Dictionary<(int gtx, int gty), float> Capture() => _hp.Count == 0 ? null : new(_hp);
 
     public void Restore(Dictionary<(int gtx, int gty), float> src)
     {

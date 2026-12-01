@@ -1,6 +1,3 @@
-using System;
-using System.Collections.Generic;
-
 namespace MTile;
 
 // Plain-data capture of a World: the entity-slot bookkeeping plus a per-store
@@ -9,12 +6,12 @@ namespace MTile;
 // — so it can outlive any number of Steps and be restored repeatedly (rollback).
 public sealed class WorldSnapshot
 {
-    public int[]  Generations;
-    public bool[] Alive;
-    public int[]  Free;          // free-slot stack contents, top-first (pop order)
-    public int    AliveCount;
+    public int[]    Generations;
+    public bool[]   Alive;
+    public int[]    Free;          // free-slot stack contents, top-first (pop order)
+    public int      AliveCount;
 
-    // Keyed by component type → that store's captured arrays. Restored by handing each
-    // blob back to the matching live store via IComponentStore.RestoreFrom.
-    public Dictionary<Type, object> Stores;
+    // Indexed by StoreId<T>.Id → that store's captured arrays (null for live-only
+    // or absent stores). Restored by handing each blob back via RestoreFrom.
+    public object[] Stores;
 }

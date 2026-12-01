@@ -64,7 +64,6 @@ public class AvalancheOrderingTests(ITestOutputHelper output)
         for (int f = 0; f < Frames; f++)
         {
             terrain.TickSprouts(AvalancheHarness.Dt);
-            terrain.Impact.Tick(AvalancheHarness.Dt);
 
             if (!wave.Done)
             {
@@ -131,7 +130,6 @@ public class AvalancheOrderingTests(ITestOutputHelper output)
         for (int f = 0; f < Frames; f++)
         {
             terrain.TickSprouts(AvalancheHarness.Dt);
-            terrain.Impact.Tick(AvalancheHarness.Dt);
 
             if (!wave.Done)
             {
@@ -198,7 +196,6 @@ public class AvalancheOrderingTests(ITestOutputHelper output)
         for (int f = 0; f < frames; f++)
         {
             terrain.TickSprouts(AvalancheHarness.Dt);
-            terrain.Impact.Tick(AvalancheHarness.Dt);
             if (!wave.Done) wave.Step(terrain, AvalancheHarness.Dt);
         }
         return AvalancheHarness.CommittedCells(terrain, TileType.Dirt, 0, cols - 1, 0, rows - 1);

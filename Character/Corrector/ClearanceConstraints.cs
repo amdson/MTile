@@ -16,17 +16,9 @@ public struct ClearanceRow
     // can overpower them — that yielding IS the duck/crest mechanic. Soft rows
     // are excluded from the refusal residual.
     public float   HingeScale;
-    // Servable ONLY by plant channels (ChannelDef.PlantServes — the corner-
-    // plant redirect). Ambient-mode wall-face rows carry this: the fold must
-    // never dodge or brake for a wall (anti-autopilot), but a face row near a
-    // CONVEX corner may recruit a hand-plant deflection (the cave-mouth
-    // duck-in). With no plant tick in reach the row sits unserved in the
-    // residual — the bonk stays honest.
-    public bool    PlantOnly;
     // A REFERENCE row (the lattice tracker's band around its path) rather
     // than a contact with terrain: channel builders must not read it as a
-    // plantable feature (BuildFold's corner/redirect activation keys on hard
-    // rows with non-floor normals — a band row looks exactly like a lip).
+    // plantable feature.
     public bool    Reference;
     // Source tile (gtx/gty) whose facet emitted this row — the cell at the
     // run's max-depth tick when consecutive ticks merged. Valid iff HasCell;
@@ -72,17 +64,6 @@ public static class ClearanceConstraintBuilder
     // Facet-count ceiling for the C-obstacle template (hexagon body ⇒ ~8).
     public const int MaxFacets = 16;
 
-    // A face (PlantOnly) row is worth a row-budget slot only if a plant tick
-    // could serve it — otherwise it would sit unserved AND crowd out the
-    // envelope's per-tick hover rows (the bumpy-corridor regression).
-    private static bool NearPlantTick(bool[] plantTicks, int tick, int count)
-    {
-        if (plantTicks == null) return false;
-        for (int k = Math.Max(0, tick - 2); k <= Math.Min(count - 1, tick + 2); k++)
-            if (plantTicks[k]) return true;
-        return false;
-    }
-
     // Builds rows[0..return) from samples[0..count). truncatedAt == count when the
     // whole coast was scanned; otherwise the tick of the first deep violation.
     //
@@ -92,43 +73,20 @@ public static class ClearanceConstraintBuilder
     // lips and corners are visible to planning as real geometry). The shallowest
     // EXPOSED facet is the cell's pop-out; exposure masks prune facets interior
     // to the C-space union (neighbor solidity).
-    //
-    // verticalFacesOnly is the AMBIENT-mode emission filter (the anti-autopilot
-    // rule): only facets with a significant vertical component may emit rows —
-    // pure wall faces emit NOTHING and the coast deep-truncates at the impact
-    // (full-speed honest bonk). Corner bevels count as vertical-ish, so grazes
-    // and lips stay actionable. Deep truncation keys on penetration regardless
-    // of the filter, so a filtered wall impact still kills the scan.
-    // wallEscapeUp/Down (≥ 0 activates wall CLASSIFICATION, the fold-ref mode):
-    // a cell whose nearest exit is a pure wall face is REDIRECTED to its
-    // cheapest exposed vertical escape when that escape fits the budget
-    // (step-up ≤ wallEscapeUp, duck-down ≤ wallEscapeDown) — the row demands
-    // the full step/duck, not the shallow graze. No vertical escape in budget
-    // ⇒ the obstacle is unservable and the scan truncates there (the caller's
-    // give-up: no rows behind the wall, the approach rides the raw reference
-    // and bonks honestly). Deep truncation still keys on TRUE penetration
-    // (the nearest exit), never the redirected demand.
     public static int Build(
         ChunkMap chunks, Polygon body,
         CoastSample[] samples, int count,
         float margin, float deepViolation,
-        ClearanceRow[] rows, out int truncatedAt,
-        bool verticalFacesOnly = false, bool[] plantTicks = null,
-        float wallEscapeUp = -1f, float wallEscapeDown = -1f)
+        ClearanceRow[] rows, out int truncatedAt)
     {
         var template = CObstacleTemplate.For(body);
         var facets = template.Facets;
         int F = Math.Min(facets.Length, MaxFacets);
         float reach = template.Reach + margin;
-        bool classify = wallEscapeUp >= 0f || wallEscapeDown >= 0f;
 
         int rowCount = 0;
         truncatedAt = count;
 
-        // Per-facet run state: depth/tick of the worst violation in the current
-        // contiguous violated stretch; runActive marks a stretch in progress.
-        // The run also carries the CELL that produced the worst violation, so
-        // the emitted row can name its source tile (CorrectorLedger).
         Span<bool>  runActive = stackalloc bool[MaxFacets];
         Span<float> runDepth  = stackalloc float[MaxFacets];
         Span<int>   runTick   = stackalloc int[MaxFacets];
@@ -147,7 +105,6 @@ public static class ClearanceConstraintBuilder
             var pos = samples[k].Pos;
             for (int f = 0; f < F; f++) tickDepth[f] = 0f;
             float tickPenetration = 0f;
-            bool wallBlocked = false;
 
             int cMin = (int)MathF.Floor((pos.X - reach) / ts), cMax = (int)MathF.Floor((pos.X + reach) / ts);
             int rMin = (int)MathF.Floor((pos.Y - reach) / ts), rMax = (int)MathF.Floor((pos.Y + reach) / ts);
@@ -155,8 +112,8 @@ public static class ClearanceConstraintBuilder
             for (int gtx = cMin; gtx <= cMax; gtx++)
             for (int gty = rMin; gty <= rMax; gty++)
             {
+                if (!chunks.IsSolidCell(gtx, gty)) continue;
                 float cx = gtx * ts + half, cy = gty * ts + half;
-                if (!TileQuery.IsSolidAt(chunks, cx, cy)) continue;
 
                 // Inside the margin-inflated C-obstacle iff EVERY facet is
                 // violated (convexity). Strict, so flush edges don't count.
@@ -175,50 +132,14 @@ public static class ClearanceConstraintBuilder
                 for (int f = 0; f < F; f++)
                 {
                     var fc = facets[f];
-                    if (TileQuery.IsSolidAt(chunks, cx + fc.MaskDx1 * ts, cy + fc.MaskDy1 * ts)) continue;
-                    if (fc.TwoMasks && TileQuery.IsSolidAt(chunks, cx + fc.MaskDx2 * ts, cy + fc.MaskDy2 * ts)) continue;
+                    if (chunks.IsSolidCell(gtx + fc.MaskDx1, gty + fc.MaskDy1)) continue;
+                    if (fc.TwoMasks && chunks.IsSolidCell(gtx + fc.MaskDx2, gty + fc.MaskDy2)) continue;
 
                     if (cellDepth[f] < rawBest) { rawBest = cellDepth[f]; bestFacet = f; }
                 }
                 if (rawBest != float.MaxValue && rawBest > tickPenetration)
                     tickPenetration = rawBest;
 
-                // Ambient-mode wall faces: the TRUE nearest exit is kept (never
-                // a preference among exits — steering to a deeper "climb over
-                // the top" facet is how sideways wall hits used to read as
-                // climb commands), but the row it produces is PlantOnly:
-                // servable solely by the corner-plant redirect. A flat wall
-                // with no convex corner in reach leaves the row unserved and
-                // the coast bonks via deep truncation exactly as when these
-                // rows were vetoed outright.
-
-                // Wall classification (fold-ref mode): the nearest exit being a
-                // wall face means "obstacle ahead" — decide duck/step/give-up
-                // HERE, where the escape direction is committed, not in the
-                // solver (rows are conjunctive; a mis-directed row can only be
-                // violated, never reconsidered).
-                if (classify && bestFacet >= 0 && MathF.Abs(facets[bestFacet].Normal.Y) < 0.3f)
-                {
-                    int vf = -1; float vBest = float.MaxValue;
-                    for (int f = 0; f < F; f++)
-                    {
-                        float ny = facets[f].Normal.Y;
-                        bool isUp = ny <= -0.7f, isDown = ny >= 0.7f;
-                        if (!isUp && !isDown) continue;
-                        var fc = facets[f];
-                        if (TileQuery.IsSolidAt(chunks, cx + fc.MaskDx1 * ts, cy + fc.MaskDy1 * ts)) continue;
-                        if (fc.TwoMasks && TileQuery.IsSolidAt(chunks, cx + fc.MaskDx2 * ts, cy + fc.MaskDy2 * ts)) continue;
-                        float budget = isUp ? wallEscapeUp : wallEscapeDown;
-                        if (budget < 0f || cellDepth[f] > budget) continue;
-                        if (cellDepth[f] < vBest) { vBest = cellDepth[f]; vf = f; }
-                    }
-                    if (vf >= 0) { bestFacet = vf; rawBest = vBest; }
-                    else wallBlocked = true;
-                }
-
-                // A fully-enclosed cell (no exposed facets) contributes nothing —
-                // a shallower row exists at whatever surface cell the coast
-                // crossed to get here.
                 if (bestFacet >= 0 && tickDepth[bestFacet] < rawBest)
                 {
                     tickDepth[bestFacet] = rawBest;
@@ -228,19 +149,7 @@ public static class ClearanceConstraintBuilder
             }
 
             bool deep = tickPenetration >= deepViolation;
-            if (classify)
-            {
-                // Per-tick emission: a position-offset deform only moves the
-                // tick a row names — merged runs would leave every other tick
-                // of the stretch free to pop back into the obstacle. One row
-                // per (violated facet, tick); budget-capped, nearest first.
-                for (int f = 0; f < F; f++)
-                    if (tickDepth[f] > 0f && rowCount < MaxEvents)
-                        rows[rowCount++] = new ClearanceRow { Tick = k, Normal = facets[f].Normal,
-                                                              Depth = tickDepth[f], HingeScale = 1f,
-                                                              CellX = tickCellX[f], CellY = tickCellY[f], HasCell = true };
-            }
-            else for (int f = 0; f < F; f++)
+            for (int f = 0; f < F; f++)
             {
                 if (tickDepth[f] > 0f)
                 {
@@ -254,17 +163,13 @@ public static class ClearanceConstraintBuilder
                 {
                     runActive[f] = false;
                     if (rowCount < MaxEvents)
-                        {
-                        bool faceRow = verticalFacesOnly && MathF.Abs(facets[f].Normal.Y) < 0.3f;
-                        if (!faceRow || NearPlantTick(plantTicks, runTick[f], count))
-                            rows[rowCount++] = new ClearanceRow { Tick = runTick[f], Normal = facets[f].Normal,
-                                                                  Depth = runDepth[f], HingeScale = 1f, PlantOnly = faceRow,
-                                                                  CellX = runCellX[f], CellY = runCellY[f], HasCell = true };
-                    }
+                        rows[rowCount++] = new ClearanceRow { Tick = runTick[f], Normal = facets[f].Normal,
+                                                              Depth = runDepth[f], HingeScale = 1f,
+                                                              CellX = runCellX[f], CellY = runCellY[f], HasCell = true };
                 }
             }
 
-            if (deep || wallBlocked)
+            if (deep)
             {
                 truncatedAt = k;
                 break;
@@ -274,13 +179,9 @@ public static class ClearanceConstraintBuilder
         // Finalize runs still open at the horizon / truncation point.
         for (int f = 0; f < F; f++)
             if (runActive[f] && rowCount < MaxEvents)
-                {
-                        bool faceRow = verticalFacesOnly && MathF.Abs(facets[f].Normal.Y) < 0.3f;
-                        if (!faceRow || NearPlantTick(plantTicks, runTick[f], count))
-                            rows[rowCount++] = new ClearanceRow { Tick = runTick[f], Normal = facets[f].Normal,
-                                                                  Depth = runDepth[f], HingeScale = 1f, PlantOnly = faceRow,
-                                                                  CellX = runCellX[f], CellY = runCellY[f], HasCell = true };
-                    }
+                rows[rowCount++] = new ClearanceRow { Tick = runTick[f], Normal = facets[f].Normal,
+                                                      Depth = runDepth[f], HingeScale = 1f,
+                                                      CellX = runCellX[f], CellY = runCellY[f], HasCell = true };
 
         return rowCount;
     }

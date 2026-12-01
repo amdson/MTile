@@ -30,95 +30,52 @@ public sealed partial class CharacterAnimator
         var p = _problem;
         float ox = p.Body.X, oy = p.Body.Y;
         var savedBody = p.Body;
-        p.Body = Vector2.Zero;               // SolveForward rebuilds the root from it per evaluation
+        var savedRoot = p.Root;
+        p.Body = Vector2.Zero;
+        p.Root = SolveForward.RootAt(p, p.FrozenT);
         ShiftTargets(p, -ox, -oy);
 
         var x = new float[n];
         Array.Copy(_solveVars, x, n);
-        // Row layout derived by walking this frame's composite (no hand-maintained arithmetic —
-        // the old triple-kept row formulas were a recurring bug source, and driver-contributed
-        // blocks would invalidate them anyway).
         int m = CompositeRowLayout(x, n, out int npStart, out int npCount, out _);
         var blockRows = BlockRows(x, n);     // row → block, for the per-block attribution (DbgWorstBlock)
         var anal = new float[m * n];
-        SolveObjective.Jacobian(_problem, _eval,x, anal, n);             // dense fill (we cleared by fresh alloc)
+        SolveObjective.Jacobian(_problem, _eval, x, anal, n);
 
         var rp = new float[m];
         var rm = new float[m];
-        var rp2 = new float[m];   // ±h/2 evaluations for the Δφ column's Richardson step
-        var rm2 = new float[m];
 
-        // The no-penetration rows are smooth where active but have KINKS — activation, the
-        // allowance knee, a face's line and span ends (NoPenetrationConstraint.NearKink). A
-        // central difference that straddles one (the tip within ~one FD step of it) is NOT a
-        // valid oracle there — exactly the keyframe-boundary situation for Δφ. So mark every
-        // no-pen row whose tip sits within a band of a kink and skip it below; the analytic
-        // value is still exact, we just can't judge it by FD at the corner.
         var skipRow = new bool[m];
-        int b0 = _skeleton.Count;
         const float kneeBand = 0.5f;   // > any single-column FD tip displacement (lever × h)
         if (npCount > 0)
-            for (int b = 0; b < b0; b++)
+            for (int i = 0; i < npCount; i++)
             {
-                Vector2 tip = _eval.Pose.WorldOf(b).Translation;   // _scratch left at x by CadenceJacobian
+                int b = p.SurfaceBonesFrozen ? p.SurfaceBones[i] : i;
+                Vector2 tip = _eval.Pose.WorldOf(b).Translation;
                 var q = new Vector2(tip.X + x[IdxDx], tip.Y + x[IdxDy]);
-                if (NoPenetrationConstraint.NearKink(p, b, q, kneeBand)) skipRow[npStart + b] = true;
+                if (NoPenetrationConstraint.NearKink(p, b, q, kneeBand)) skipRow[npStart + i] = true;
             }
 
         float worst = 0f;
+        const float h = 1e-2f;
         for (int j = 0; j < n; j++)
         {
-            // Per-column FD step: Δφ (col 0) runs through the Hermite sample, whose cubic has
-            // high curvature inside the short keyframe intervals (f‴ ~ 1/width³), so its step
-            // must SCALE WITH the bracketing interval — a fixed step's O(h²·f‴) truncation
-            // blows past the oracle tolerance in legitimately-authored ~0.01-phase intervals.
-            // δ/Δθ are low-curvature but their residuals are differences of large world
-            // coordinates, so they need a LARGER h to clear the float32 cancellation floor.
-            float h = j == 0 ? PhiFdStep(_problem.Clip, _problem.TimeAt(_problem.Phi + x[0])) : 1e-2f;
-            // The C1 spline makes ∂/∂φ CONTINUOUS (the analytic column is exact everywhere),
-            // but acceleration still jumps at a keyframe boundary (C1, not C2), so a central
-            // difference that STRADDLES one carries O(h) error and can't serve as the oracle
-            // there. Validate the Δφ column only when the ±h step stays inside one interval
-            // (incl. the loop seam, which the wrap maps to a different interval) — by
-            // continuity the analytic value is then correct at the boundaries too.
-            if (j == 0)
-            {
-                int i0 = IntervalAt(_problem.Clip, _problem.TimeAt(_problem.Phi + x[0]));
-                if (IntervalAt(_problem.Clip, _problem.TimeAt(_problem.Phi + x[0] + h)) != i0 ||
-                    IntervalAt(_problem.Clip, _problem.TimeAt(_problem.Phi + x[0] - h)) != i0) continue;
-            }
             float save = x[j];
-            x[j] = save + h; SolveObjective.Residuals(_problem, _eval,x, rp);
-            x[j] = save - h; SolveObjective.Residuals(_problem, _eval,x, rm);
-            // Δφ column: Richardson-extrapolate the central difference with a second, half-
-            // size step. Within one keyframe interval the C1 spline is a CUBIC, and a central
-            // difference of a cubic carries EXACTLY h²·f‴/6 of error — (4·D(h/2) − D(h))/3
-            // cancels that term identically, so the oracle is exact on the segment instead of
-            // depending on where the solved Δφ happens to land (the acceleration box parks it
-            // at phases the free solve never visited, where the plain difference reached 0.8%
-            // in a ~0.01-wide interval). The ±h/2 points lie inside the same interval as ±h.
-            if (j == 0)
-            {
-                x[j] = save + 0.5f * h; SolveObjective.Residuals(_problem, _eval,x, rp2);
-                x[j] = save - 0.5f * h; SolveObjective.Residuals(_problem, _eval,x, rm2);
-            }
+            x[j] = save + h; SolveObjective.Residuals(_problem, _eval, x, rp);
+            x[j] = save - h; SolveObjective.Residuals(_problem, _eval, x, rm);
             x[j] = save;
             for (int i = 0; i < m; i++)
             {
                 if (skipRow[i]) continue;   // no-pen row at its activation knee — FD oracle is mute here
                 float a  = anal[i * n + j];
                 float fd = (rp[i] - rm[i]) / (2f * h);
-                if (j == 0) fd = (4f * (rp2[i] - rm2[i]) / h - fd) / 3f;
-                // Relative metric: the float32 oracle carries ~0.1% truncation/cancellation
-                // noise on large entries, while any STRUCTURAL Jacobian error (sign, wrong
-                // lever, missing term) is O(10–100%). Normalizing by the magnitude separates
-                // the two cleanly. (+1 keeps small-entry columns from blowing up on noise.)
                 float e = MathF.Abs(fd - a) / (1f + MathF.Abs(a));
                 if (e > worst) { worst = e; DbgWorstCol = j; DbgWorstRow = i; DbgFd = fd; DbgAnal = a; DbgWorstBlock = BlockNameAt(blockRows, i); }
             }
         }
 
         p.Body = savedBody;                // restore the shifted problem
+        p.Root = savedRoot;
         ShiftTargets(p, ox, oy);
         return worst;
     }
@@ -136,7 +93,11 @@ public sealed partial class CharacterAnimator
         for (int i = 0; i < p.Pins.Count; i++)
         { var pn = p.Pins[i]; p.Pins[i] = (pn.Bone, new Vector2(pn.Target.X + dx, pn.Target.Y + dy)); }
         for (int i = 0; i < p.Surfaces.Count; i++)
-        { var sf = p.Surfaces[i]; p.Surfaces[i] = new SolverSurface(new Vector2(sf.Point.X + dx, sf.Point.Y + dy), sf.Normal, sf.Margin); }
+        {
+            var sf = p.Surfaces[i];
+            p.Surfaces[i] = new SolverSurface(new Vector2(sf.Point.X + dx, sf.Point.Y + dy),
+                sf.Normal, sf.Margin, sf.BoneMask, sf.HalfLength, sf.ExtLo, sf.ExtHi);
+        }
     }
 
     // DIAGNOSTIC (tests/tuning only): at the last frame's solve point, report the magnitudes
@@ -164,8 +125,8 @@ public sealed partial class CharacterAnimator
 
         // Column L2 norms over the geometric rows only (the FK-coupled sensitivity).
         float ColNorm(int v) { float s = 0f; for (int i = 0; i < geom; i++) { float e = jac[i * n + v]; s += e * e; } return MathF.Sqrt(s); }
-        float gradPhi = 0f, gradDy = 0f, gradTh = 0f;
-        for (int i = 0; i < m; i++) { gradPhi += jac[i * n + IdxPhi] * r[i]; gradDy += jac[i * n + IdxDy] * r[i]; }
+        float gradDy = 0f, gradTh = 0f;
+        for (int i = 0; i < m; i++) gradDy += jac[i * n + IdxDy] * r[i];
         float colTheMax = 0f; int colTheBone = -1;
         for (int b = 0; b < bones; b++) { float c = ColNorm(IdxTheta0 + b); if (c > colTheMax) { colTheMax = c; colTheBone = b; } float g = 0f; for (int i = 0; i < m; i++) g += jac[i * n + IdxTheta0 + b] * r[i]; gradTh = MathF.Max(gradTh, MathF.Abs(g)); }
 
@@ -174,9 +135,9 @@ public sealed partial class CharacterAnimator
 
         var sb = new System.Text.StringBuilder();
         sb.Append($"contacts={_contacts.Count} pins={_pins.Count} surfaces={_surfaces.Count}  |  ");
-        sb.Append($"colNorm[Δφ]={ColNorm(IdxPhi),7:0.000} δ={ColNorm(IdxDy),6:0.000} Δθmax={colTheMax,6:0.000}({Name(colTheBone)})  |  ");
-        sb.Append($"grad[Δφ]={gradPhi,8:0.000} δ={gradDy,7:0.000} Δθ={gradTh,7:0.000}  |  ");
-        sb.Append($"solved Δφ={_solveVars[IdxPhi],6:0.000} δ={_solveVars[IdxDy],6:0.00} dx={_solveVars[IdxDx],5:0.00} |Δθ|max={maxTheta,5:0.000}({Name(maxThetaBone)})");
+        sb.Append($"colNorm δ={ColNorm(IdxDy),6:0.000} Δθmax={colTheMax,6:0.000}({Name(colTheBone)})  |  ");
+        sb.Append($"grad δ={gradDy,7:0.000} Δθ={gradTh,7:0.000}  |  ");
+        sb.Append($"solved δ={_solveVars[IdxDy],6:0.00} dx={_solveVars[IdxDx],5:0.00} |Δθ|max={maxTheta,5:0.000}({Name(maxThetaBone)})");
         for (int i = 0; i < _pins.Count; i++)
         {
             var (bone, target) = _pins[i];
@@ -310,11 +271,8 @@ public sealed partial class CharacterAnimator
         _bdJac ??= new float[_maxResiduals * nv];
         LastColumnBreakdown.Clear();
 
-        // Same preconditions CadenceJacobian establishes: composed pose at φ+Δφ, and ω_j for
-        // the Δφ channel. Without these the blocks read stale FK state.
         var x = _solveVars.AsSpan(0, n);
         SolveForward.Run(_problem, x, _eval);
-        SolveForward.Velocities(_problem, _problem.TimeAt(_problem.Phi + x[IdxPhi]), _eval);
 
         Array.Clear(_bdJac, 0, _maxResiduals * nv);
         int row = 0;
@@ -340,7 +298,7 @@ public sealed partial class CharacterAnimator
         LastResidualBreakdown.Clear();
         LastSolveDy = _solveVars[IdxDy];
         LastSolveDx = _solveVars[IdxDx];
-        LastSolveDphi = _solveVars[IdxPhi];
+        LastSolveDphi = 0f;
         var x = _solveVars.AsSpan(0, n);
         SolveForward.Run(_problem, x, _eval);
         var r = new float[_maxResiduals];
@@ -399,7 +357,7 @@ public sealed partial class CharacterAnimator
 
         if (_haveCorr)
         {
-            d.DPhi = _solveVars[IdxPhi];
+            d.DPhi = 0f;
             d.Dy   = _solveVars[IdxDy];
             d.Dx   = _solveVars[IdxDx];
             for (int b = 0; b < _skeleton.Count; b++)
@@ -465,37 +423,5 @@ public sealed partial class CharacterAnimator
         }
         if (geomRows < 0) geomRows = m;
         return m;
-    }
-
-    // Keyframe interval index of normalized time t (for the FD oracle's boundary guard): the
-    // bracketing interval [i, i+1], or -2 outside [first,last] — a non-cyclic clamped end
-    // region (held pose) or an open-tail loop's wrap segment (one region either way, so the
-    // straddle guard still catches probes crossing into/out of it).
-    private static int IntervalAt(AnimationDocument doc, float t)
-    {
-        var ks = doc?.Keyframes;
-        if (ks == null || ks.Count < 2) return -1;
-        if (t <= ks[0].Time || t >= ks[ks.Count - 1].Time) return -2;
-        int i = 0;
-        while (i < ks.Count - 1 && ks[i + 1].Time < t) i++;
-        return i;
-    }
-
-    // Central-difference step for the Δφ column, scaled to the interval bracketing t: 2% of
-    // the interval width keeps the cubic's relative truncation ~0.04% while the floor stays
-    // above float32 cancellation noise. Held clamp regions (and docs with no interval to
-    // measure) keep the legacy 1e-3 (the pose is flat there anyway).
-    private static float PhiFdStep(AnimationDocument doc, float t)
-    {
-        var ks = doc?.Keyframes;
-        float w = 1f;
-        if (ks != null && ks.Count >= 2)
-        {
-            int i = IntervalAt(doc, t);
-            if (i >= 0) w = ks[i + 1].Time - ks[i].Time;
-            else if (i == -2 && AnimationSampler.IsCyclic(doc) && AnimationSampler.HasOpenTail(doc))
-                w = ks[0].Time + 1f - ks[ks.Count - 1].Time;   // the wrap segment
-        }
-        return MathHelper.Clamp(0.02f * w, 1e-4f, 1e-3f);
     }
 }

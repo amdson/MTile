@@ -20,8 +20,7 @@ namespace MTile.Net;
 // Restore (picker back).
 public sealed class RampartCrystalWave : BotManeuver
 {
-    private readonly RampartSense _s;
-    public RampartCrystalWave(RampartSense s) => _s = s;
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
 
     public float MinRange      = 9f * Chunk.TileSize;
     public float AbortRange    = 4.5f * Chunk.TileSize;   // they closed in mid-charge: bank it, fight

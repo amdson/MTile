@@ -80,9 +80,6 @@ public class BounceTests
             Impact = new ImpactDamage
             {
                 Mass                   = 1f,
-                ImpulseThreshold       = 200f,
-                DamagePerUnitImpulse   = 0f,                       // never chip
-                BreakThreshold         = float.PositiveInfinity,    // never break
                 BounceRestitution      = restitution,
                 BounceImpulseThreshold = threshold,
             },
@@ -95,7 +92,6 @@ public class BounceTests
         for (int f = 0; f < frames; f++)
         {
             terrain.TickSprouts(Dt);
-            terrain.Impact.Tick(Dt);
             PhysicsWorld.StepSwept(bodies, terrain, Dt, Gravity);
             log?.Invoke(f, body);
         }
@@ -203,7 +199,6 @@ public class BounceTests
         for (int f = 0; f < 30; f++)
         {
             terrain.TickSprouts(Dt);
-            terrain.Impact.Tick(Dt);
             PhysicsWorld.StepSwept(bodies, terrain, Dt, noGravity);
             vxs.Add(body.Velocity.X);
             if (body.Position.X > maxXReached) maxXReached = body.Position.X;
@@ -241,7 +236,6 @@ public class BounceTests
         for (int f = 0; f < 30; f++)
         {
             terrain.TickSprouts(Dt);
-            terrain.Impact.Tick(Dt);
             PhysicsWorld.StepSwept(bodies, terrain, Dt, Vector2.Zero);   // gravity = 0
             // Detect the frame the bounce fires: vx flips from positive to negative.
             if (!seenPositive && body.Velocity.X > 0f) seenPositive = true;
@@ -278,10 +272,6 @@ public class BounceTests
             var player = new PlayerCharacter(new Vector2(10 * 16f + 8f, FloorTopY - 200f));
             player.Body.Impact.BounceRestitution      = 0.6f;
             player.Body.Impact.BounceImpulseThreshold = 200f;
-            // Disable break-through for this test so the bounce branch is
-            // the *only* outcome on impact (player would otherwise smash
-            // stone at sufficiently high impulse).
-            player.Body.Impact.BreakThreshold         = float.PositiveInfinity;
 
             var bodies = new List<PhysicsBody> { player.Body };
             var ctrl = new Controller();
@@ -293,7 +283,6 @@ public class BounceTests
             {
                 ctrl.InjectInput(new PlayerInput());
                 terrain.TickSprouts(Dt);
-                terrain.Impact.Tick(Dt);
                 player.Update(ctrl, terrain, new HitboxWorld(), new HurtboxWorld(), Dt);
                 PhysicsWorld.StepSwept(bodies, terrain, Dt, Gravity);
                 ys.Add(player.Body.Position.Y);

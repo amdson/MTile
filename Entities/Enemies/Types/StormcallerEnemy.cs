@@ -115,7 +115,8 @@ public class StormcallerPalmAction : EnemyActionState
             Faction.Enemy, ctx.Self.Id, StrikeColor,
             targets: HitTargets.EntitiesOnly,
             origin: ctx.Self.Body.Position,
-            launchDecay: LaunchDecay));
+            launchDecay: LaunchDecay,
+            stunSeconds: CombatState.DefaultStunSeconds));   // |(750,-260)| = 794: dv 318
     }
 
     // Windup: the exact slab, outlined, filling from the boss outward. Active: solid.
@@ -201,7 +202,8 @@ public class StormcallerUpdraftAction : EnemyActionState
             new BoundingBox(c.X - half, c.Y - half, c.X + half, c.Y + half), v.HitId, Damage,
             new Vector2(-v.LockedFacing * 0.35f, -1f) * Knockback,
             Faction.Enemy, ctx.Self.Id, StrikeColor,
-            targets: HitTargets.EntitiesOnly, origin: c, launchDecay: LaunchDecay));
+            targets: HitTargets.EntitiesOnly, origin: c, launchDecay: LaunchDecay,
+            stunSeconds: CombatState.DefaultStunSeconds));   // 1.06 x 650 = 689: dv 275
         for (int i = 0; i < Segments; i++)
         {
             float a   = i * MathHelper.TwoPi / Segments;
@@ -213,7 +215,8 @@ public class StormcallerUpdraftAction : EnemyActionState
                 new BoundingBox(sc.X - half, sc.Y - half, sc.X + half, sc.Y + half), v.HitId, Damage,
                 kb * Knockback,
                 Faction.Enemy, ctx.Self.Id, StrikeColor,
-                targets: HitTargets.EntitiesOnly, origin: c, launchDecay: LaunchDecay));
+                targets: HitTargets.EntitiesOnly, origin: c, launchDecay: LaunchDecay,
+                stunSeconds: CombatState.DefaultStunSeconds));   // unit x 650: dv 260
         }
     }
 

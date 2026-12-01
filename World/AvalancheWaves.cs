@@ -50,7 +50,8 @@ public sealed class AvalancheWaves
     public bool IsWaveCell(EntityId wave, int gtx, int gty)
         => !wave.IsNone && _cellWave.TryGetValue((gtx, gty), out var w) && w == wave;
 
-    public IEnumerable<KeyValuePair<(int gtx, int gty), EntityId>> CellEntries => _cellWave;
+    public Dictionary<(int gtx, int gty), EntityId> CellEntries => _cellWave;
+    public Dictionary<EntityId, WaveInfo>           WaveEntries => _waves;
 
     // Register/refresh a wave. Direction is set by the first touch with a real
     // velocity and never overwritten — the ball's direction is constant, so a
@@ -90,9 +91,9 @@ public sealed class AvalancheWaves
         foreach (var c in _scratchCells) _cellWave.Remove(c);
     }
 
-    // Snapshot/restore — dict copy is a deep copy (value-typed entries).
-    public Dictionary<EntityId, WaveInfo> Capture() => new(_waves);
-    public Dictionary<(int gtx, int gty), EntityId> CaptureCells() => new(_cellWave);
+    // Snapshot/restore — dict copy is a deep copy (value-typed entries). Null when empty.
+    public Dictionary<EntityId, WaveInfo> Capture() => _waves.Count == 0 ? null : new(_waves);
+    public Dictionary<(int gtx, int gty), EntityId> CaptureCells() => _cellWave.Count == 0 ? null : new(_cellWave);
 
     public void Restore(Dictionary<EntityId, WaveInfo> s, Dictionary<(int gtx, int gty), EntityId> cells)
     {

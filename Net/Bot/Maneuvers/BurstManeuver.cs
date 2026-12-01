@@ -33,6 +33,7 @@ namespace MTile.Net;
 // rework adds a charge, HoldFrames below is the knob to lengthen.
 public sealed class BurstManeuver : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     // Shell reach from the body centre, with a little margin for the 6-frame startup
     // (the target keeps moving while we arm).
     public float Reach            = 48f;

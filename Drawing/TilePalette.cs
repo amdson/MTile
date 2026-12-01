@@ -19,6 +19,9 @@ public static class TilePalette
         // not to swing at it.
         TileType.Hardened => new Color(44, 38, 40),
         TileType.Spike => new Color(200, 235, 255),  // the spike-mode ball tint
+        // Root wood: a warm, reddish dark brown — redder and darker than Stone, far
+        // darker than Dirt, warmer than Hardened — so a root wall reads as wood.
+        TileType.Root  => new Color(96, 50, 28),
         _              => Color.Gray,
     };
 

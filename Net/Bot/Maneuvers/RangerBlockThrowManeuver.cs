@@ -20,6 +20,7 @@ namespace MTile.Net;
 // close-in 1.5ish slash. Cooldown 240 frames (~4 s): frequent, not spam.
 public sealed class RangerBlockThrowManeuver : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     public float MinRange = 60f;
     public float MaxRange = 280f;
     public float UpReach = 120f;

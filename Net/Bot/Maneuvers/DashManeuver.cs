@@ -21,6 +21,7 @@ namespace MTile.Net;
 // (1.15 x ArcRadius plus the 360 px/s body already carrying us into it).
 public sealed class DashManeuver : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     // Gap band that is worth a dash: below MinGap an ordinary walk/slash is quicker and
     // the dash would overshoot; above MaxGap the 86 px burst + carry can't arrive.
     public float MinGap = 6f * Chunk.TileSize;     // 66 px

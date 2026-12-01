@@ -20,6 +20,7 @@ namespace MTile.Net;
 // fields; a swing that hit us aborts the maneuver through the brain.
 public sealed class WhiffPunishManeuver : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     // The bait dances at the edge of STAB range: a stab reaches ~80 px centre to centre
     // (48 px blade + ~20 px of wind-up lunge + the body), and StabManeuver throws it at a
     // perceived gap <= 84. Inside that band the bait just eats stabs.

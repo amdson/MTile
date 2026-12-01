@@ -72,6 +72,8 @@ public sealed class BotController
     // Situation.BucketWithClosing adds the opponent's horizontal intent (72).
     public Func<BotView, int> Bucketer = Situation.Bucket;
     public MoveExecutor Executor = new();
+    // Attack cadence (Net/Bot/AttackPacing.cs). Scale 1 (the default) changes nothing.
+    public readonly AttackPacing Pacing = new();
     public readonly ControllerTrace Trace = new();
 
     public readonly List<Stance>       Stances     = new();
@@ -134,6 +136,7 @@ public sealed class BotController
         }
         _lastDamage = dmg;
         TickCooldowns(Stances); TickCooldowns(Reflexes); TickCooldowns(Actions);
+        Pacing.Tick();
         Ledger?.Tick(v.Frame, v.MyHealth, v.TargetHealth);
         SyncStance(v);
 
@@ -188,7 +191,7 @@ public sealed class BotController
         bool routeHoldsMove = StanceActive && Executor.PlannerDriving;
         foreach (var a in Actions)
         {
-            if (a.CooldownLeft > 0) continue;
+            if (a.CooldownLeft > 0 || Pacing.Blocks(a.IsAttack)) continue;
             if (routeHoldsMove && a.Move.Kind != MoveClaim.Mode.None) continue;
             var raw = a.Bet(v);
             if (raw.Applicable) { AddCand(a, bucket, raw); _raw.Add(raw); }
@@ -223,7 +226,7 @@ public sealed class BotController
         _cands.Clear();
         foreach (var r in Reflexes)
         {
-            if (r.CooldownLeft > 0) continue;
+            if (r.CooldownLeft > 0 || Pacing.Blocks(r.IsAttack)) continue;
             var raw = r.Bet(v);
             if (raw.Applicable) AddCand(r, bucket, raw);
         }
@@ -334,9 +337,9 @@ public sealed class BotController
         Executor.Reset();
     }
 
-    private static void Release(ref BotBehaviour b)
+    private void Release(ref BotBehaviour b)
     {
-        b.CooldownLeft = b.Cooldown;
+        b.CooldownLeft = Pacing.CooldownOnFinish(b.Cooldown, b.IsAttack);
         b = null;
     }
 

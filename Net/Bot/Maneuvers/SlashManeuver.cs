@@ -7,6 +7,7 @@ namespace MTile.Net;
 // AirSlash1/2, CrouchSlash, DownAirSlash…) from movement state and combo flags.
 public sealed class SlashManeuver : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     // Horizontal gap (body centre to body centre) inside which a swing connects.
     // A ground slash reaches ~47px from the body centre (SlashLikeAction: 1.5 × ArcRadius).
     public float Reach         = 42f;

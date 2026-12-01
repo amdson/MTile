@@ -112,7 +112,7 @@ public class LedgeGrabFlickerTests(ITestOutputHelper output)
         var cfg = new SimConfig
         {
             Terrain       = terrain,
-            StartPosition = new Vector2(wallLeft - halfW, groundTop - 2f * PlayerCharacter.Radius),
+            StartPosition = new Vector2(wallLeft - halfW, groundTop - SimRunner.StandRest),
             Script        = script,
             Frames        = 120,
             Dt            = Dt,
@@ -141,7 +141,7 @@ public class LedgeGrabFlickerTests(ITestOutputHelper output)
         var cfg = new SimConfig
         {
             Terrain       = terrain,
-            StartPosition = new Vector2(wallLeft - halfW, groundTop - 2f * PlayerCharacter.Radius),
+            StartPosition = new Vector2(wallLeft - halfW, groundTop - SimRunner.StandRest),
             Script        = script,
             Frames        = 120,
             Dt            = Dt,

@@ -14,8 +14,8 @@ namespace MTile;
 // level via LevelWriter.
 //
 // Edits go through ChunkMap.EditorSetCell: instant Solid/Empty, no support rule, no
-// sprouting, no break events. Hardened is paintable here even though no player verb
-// can place it — levels use it.
+// sprouting, no break events. Hardened and Root are paintable here even though no
+// player verb can place them — levels use them.
 public sealed class CreativeMode
 {
     public bool Active { get; private set; }
@@ -24,8 +24,8 @@ public sealed class CreativeMode
     public int UnsavedEdits { get; private set; }
 
     private static readonly TileType[] Materials =
-        { TileType.Stone, TileType.Dirt, TileType.Sand, TileType.Foam, TileType.Hardened };
-    private static readonly Keys[] MaterialKeys = { Keys.D1, Keys.D2, Keys.D3, Keys.D4, Keys.D5 };
+        { TileType.Stone, TileType.Dirt, TileType.Sand, TileType.Foam, TileType.Hardened, TileType.Root };
+    private static readonly Keys[] MaterialKeys = { Keys.D1, Keys.D2, Keys.D3, Keys.D4, Keys.D5, Keys.D6 };
     private const int MaxBrush = 9;
     private const float PanSpeed = 700f;            // screen px/s; divided by zoom
     private const float MinZoom = 0.25f, MaxZoom = 6f;
@@ -209,9 +209,8 @@ public sealed class CreativeMode
     {
         string title = $"CREATIVE   {Material}   brush {Brush}x{Brush}   cell {_hover.x},{_hover.y}"
                      + (UnsavedEdits > 0 ? $"   {UnsavedEdits} unsaved" : "   saved");
-        const string help = "LMB paint  RMB erase  1-5 material  [ ] brush  wheel zoom  WASD/MMB pan  "
+        const string help = "LMB paint  RMB erase  1-6 material  [ ] brush  wheel zoom  WASD/MMB pan  "
                           + "Ctrl+Z undo  T teleport  Ctrl+S save level  Tab play";
-        sb.Begin();
         var pos = new Vector2(MathF.Max(8f, (viewportWidth - font.MeasureString(help).X) / 2f), 8f);
         // Material swatches, the selected one outlined.
         for (int i = 0; i < Materials.Length; i++)
@@ -227,6 +226,5 @@ public sealed class CreativeMode
         var helpPos = pos + new Vector2(0, 30);
         sb.DrawString(font, help, helpPos + Vector2.One, Color.Black);
         sb.DrawString(font, help, helpPos, Color.LightGray);
-        sb.End();
     }
 }

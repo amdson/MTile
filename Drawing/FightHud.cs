@@ -11,15 +11,16 @@ namespace MTile;
 // the stage spawned and never touches the sim.
 public static class FightHud
 {
+    private static readonly StringBuilder _sbText = new(128);
+
     public static void Draw(SpriteBatch sb, SpriteFont font, Texture2D pixel, Viewport vp,
                             FightRecord fight, EnemyEntity[] bots, Simulation sim, bool recording)
     {
         // Right edge, below the block picker / build meters (top ~70 px) and the optional
         // profiler overlay (~100-125 px) so nothing overlaps.
         const int Right = 12, Top = 140, LineH = 16, BarW = 90, BarH = 5;
-        var sbText = new StringBuilder();
+        var sbText = _sbText;
 
-        sb.Begin();
         // Header: frame / cap, and how to drive it.
         string head = $"FIGHT  {fight.Terrain.Name}  frame {sim.Frame}/{fight.MaxFrames}" +
                       (recording ? "   [rec - Ctrl+P scrub]" : "") +
@@ -72,7 +73,6 @@ public static class FightHud
             var size = font.MeasureString(res);
             Shadowed(sb, font, res, new Vector2(vp.Width - Right - size.X, Top + LineH * (bots.Length + 2) + 8), Color.Gold);
         }
-        sb.End();
     }
 
     // Also draws small health pips above each fighter in world space so the readout
@@ -98,17 +98,14 @@ public static class FightHud
     public static void DrawNameLabels(SpriteBatch sb, SpriteFont font, Matrix camTransform,
                                       System.Collections.Generic.IEnumerable<Entity> entities)
     {
-        bool begun = false;
         foreach (var e in entities)
         {
             if (e.IsDead || e is not EnemyEntity en || en.DisplayName is not { Length: > 0 } name) continue;
-            if (!begun) { sb.Begin(); begun = true; }
             var anchor = Vector2.Transform(e.Body.Position - new Vector2(0f, e.Body.Bounds.Height / 2f + 8f), camTransform);
             var size   = font.MeasureString(name);
             var pos    = new Vector2(MathF.Round(anchor.X - size.X / 2f), MathF.Round(anchor.Y - size.Y));
             Shadowed(sb, font, name, pos, Color.White * 0.9f);
         }
-        if (begun) sb.End();
     }
 
     private static string TargetName(EnemyEntity b, EnemyEntity[] bots, FightRecord fight, Simulation sim)

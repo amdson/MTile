@@ -31,6 +31,18 @@ public class PlantSiegePodTests(ITestOutputHelper output)
         return (sim, pod);
     }
 
+    // The pod fires the moment it ripens, so its growing health is its whole life: it has
+    // its own pool, not the shared seedling's, and a pair of pokes does not kill it.
+    [Fact]
+    public void GrowingPod_HasItsOwnHealth_AboveTheSharedSeedling()
+    {
+        var (sim, pod) = Planted(10, Right);
+        Assert.Equal(PlantTuning.SiegePodSeedlingHealth, pod.Health);
+        Assert.True(pod.Health > PlantTuning.SeedlingHealth);
+        var spitter = Spitter(sim, 20, Row, sim.Player);
+        Assert.Equal(PlantTuning.SeedlingHealth, spitter.Health);
+    }
+
     private static bool HazardThisFrame(Simulation s) => s.Hitboxes.All.Any(h => h.Owner == Faction.Hazard);
 
     // Steps until the pod has fired; returns the number of frames stepped.
@@ -76,9 +88,8 @@ public class PlantSiegePodTests(ITestOutputHelper output)
         sim.Step(new PlayerInput { Num4 = true });
         Assert.Equal(SeedKind.SiegePod, sim.Player.SelectedSeed);
         Crouch(sim);
-        // The pod's price is 16 stone, which under the CODE-default stone cost is more than the
-        // working pool holds (MoveMax) — a test-config artefact (the shipped json halves it).
-        // Top the charge pool up so the channel can afford it whichever config is loaded.
+        // Top the charge pool up so the price is paid whatever the working pool holds (the
+        // pod is the dearest seed: PlantTuning.SiegePodCost against BuildMeters.MoveMax).
         var m = sim.Player.Abilities.Meters;
         m.EruptMove = BuildMeters.EruptMax;
         float before = m.BuildMove + m.EruptMove;

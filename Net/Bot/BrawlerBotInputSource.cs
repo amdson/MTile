@@ -18,7 +18,7 @@ namespace MTile.Net;
 // Determinism: same contract as BotInputSource. The bot lives outside the sim; its
 // output is buffered as that frame's P2 input and replayed from the buffer on a
 // rollback, so its RNG and timers are never snapshotted.
-public sealed class BrawlerBotInputSource : IRemoteInputSource
+public sealed class BrawlerBotInputSource : IRemoteInputSource, IAttackPacedBot
 {
     // Horizontal gap at which default locomotion stops walking in.
     public float EngageRange    = 34f;
@@ -37,18 +37,16 @@ public sealed class BrawlerBotInputSource : IRemoteInputSource
     // Every maneuver start, by name — for tests and tuning.
     public readonly Dictionary<string, int> Starts = new();
     public readonly SpikeGuard Spikes = new();
+    // Attack cadence (Net/Bot/AttackPacing.cs): 1 = stock. Set before the first Poll.
+    private readonly AttackPacing _pacing = new();
+    public float AttackCooldownScale { get => _pacing.Scale; set => _pacing.Scale = value; }
 
     private readonly Random            _rng;
     private readonly int               _selfIndex;
     private readonly List<BotManeuver> _maneuvers;
     private readonly BotView           _view = new();
 
-    // Ring of past target positions for the reaction delay.
-    private readonly Vector2[] _seen = new Vector2[32];
-    private readonly string[]  _seenAction = new string[32];
-    // Packed visible state per sample: bit0 grounded, bit1 grabbed, bit2 helpless.
-    private readonly byte[]    _seenFlags  = new byte[32];
-    private int _seenCount;
+    private readonly DelayedPerception _perception = new();
 
     private BotManeuver _active;
     private int   _jumpFrames;     // >0 while Space is held for a jump
@@ -120,6 +118,7 @@ public sealed class BrawlerBotInputSource : IRemoteInputSource
         _lastDamage = damage;
 
         foreach (var m in _maneuvers) if (m.CooldownLeft > 0) m.CooldownLeft--;
+        _pacing.Tick();
 
         if (_active == null)
         {
@@ -127,7 +126,7 @@ public sealed class BrawlerBotInputSource : IRemoteInputSource
             float bestScore = 0f;
             foreach (var m in _maneuvers)
             {
-                if (m.CooldownLeft > 0) continue;
+                if (m.CooldownLeft > 0 || _pacing.Blocks(m.IsAttack)) continue;
                 float s = m.Score(v);
                 if (s > bestScore) { best = m; bestScore = s; }
             }
@@ -156,7 +155,7 @@ public sealed class BrawlerBotInputSource : IRemoteInputSource
 
     private void Finish()
     {
-        _active.CooldownLeft = _active.Cooldown;
+        _active.CooldownLeft = _pacing.CooldownOnFinish(_active.Cooldown, _active.IsAttack);
         _active = null;
     }
 
@@ -171,32 +170,8 @@ public sealed class BrawlerBotInputSource : IRemoteInputSource
         v.MyVel    = v.Self.Body.Velocity;
         v.Previous = _prev;
 
-        _seen[_seenCount % _seen.Length]       = v.Target.Body.Position;
-        _seenAction[_seenCount % _seen.Length] = v.Target.CurrentActionName;
-        var tc = v.Target.Combat;
-        _seenFlags[_seenCount % _seen.Length]  = (byte)((v.Target.IsGrounded ? 1 : 0)
-                                                      | (tc.GrabbedActive ? 2 : 0)
-                                                      | (tc.HitstunActive || tc.StunActive || tc.GrabbedActive ? 4 : 0));
-        _seenCount++;
-        v.TargetPos    = Seen(ReactionFrames);
-        v.TargetAction = _seenAction[SeenIndex(ReactionFrames)];
-        byte fl = _seenFlags[SeenIndex(ReactionFrames)];
-        v.TargetGrounded = (fl & 1) != 0;
-        v.TargetGrabbed  = (fl & 2) != 0;
-        v.TargetHelpless = (fl & 4) != 0;
-        v.TargetVel = (_seenCount > ReactionFrames + 1)
-            ? (v.TargetPos - Seen(ReactionFrames + 1)) / Simulation.FixedDt
-            : Vector2.Zero;
+        _perception.RecordAndPopulate(v, ReactionFrames);
         return v;
-    }
-
-    // The target position `lag` frames ago (clamped to what has been seen).
-    private Vector2 Seen(int lag) => _seen[SeenIndex(lag)];
-
-    private int SeenIndex(int lag)
-    {
-        lag = Math.Min(Math.Min(lag, _seen.Length - 1), _seenCount - 1);
-        return (_seenCount - 1 - lag) % _seen.Length;
     }
 
     // Default movement: close the horizontal gap, jump walls/steps and targets above,

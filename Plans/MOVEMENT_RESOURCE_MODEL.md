@@ -969,6 +969,52 @@ height"; full height is 0.7 px lower. Kept as is; not tuned.
 
 Not done: the walk-speed limit on slopes (§10 q1) is still measured along the route tangent.
 
+### Item 9 — maneuver affordances and the height ladder (2026-11-24, uncommitted)
+
+The probe model applied one level up: which MANEUVER the terrain affords. Found by a
+brute-force search (`MTile.Tests/Sim/ZzzAffordanceSearch.cs`: 1,024 two-column motifs ahead of
+the body plus ~700 stair profiles past a plateau edge, five scripts each, ~20,600 headless
+runs in ~5 min on a Release build) checking properties that need no expected answer —
+same body-fit space ⇒ same run, mirror symmetry, no maneuver that ends where it began, no
+state loops, no "hang" with the floor in standing reach, no dead Up at a climbable top.
+
+Built:
+
+- `Character/Movement/MovementLadder.cs` — the one table of which move owns which rise/drop,
+  with the bands that lived in three corner probes and the hang cutoff (`HangMinDrop`).
+- `Character/Sensing/Affordances.cs` — one direction-relative lip finder (nearest lip wins,
+  never iteration order) and the shared pose tests: `Standable` (body fits on top),
+  `Hangable` (drop deeper than `HangMinDrop`).
+  `ExposedUpperCornerChecker`'s three probes are thin wrappers over it.
+- `CorridorProbe.PickRun` — a slot the body cannot fit in loses to a reachable run it can:
+  an overhanging block reads as a rise, not a dead end.
+- Deliver-or-don't-bid: `LedgePull` requires `Standable`; `Dropdown` and both grab entries
+  require `Hangable`; a climb that exits short of its lip
+  with the direction held records it (`PlayerAbilityState.FailedLip`) and the family does not
+  bid on that lip again until the direction is released.
+
+Search, corrected baseline → after: state loops of 14+ transitions 19 scenes → 14 (the
+parkour-under-a-ceiling loop is gone); flicker 473 → 356; overhang-vs-solid twins differ in no state sequence.
+Movement + corrector groups: same 83 reds before and after.
+
+Open, visible in the search and not decided here:
+
+- Down + direction at a one-tile-wide pit past the edge: Dropdown wedges the body in the pit
+  and loops (14 scenes). Requiring room for the hang pose fixes all 14 but breaks dropping
+  through a one-wide hole in a corridor floor (`CorrectorHoleJumpTests.CrouchedInCorridor_
+  DownOverHole_DropsThrough`), so it was backed out.
+
+- A hang on a 3-tile lip is standing (feet 0.8 px up): 268 scenes. One constant
+  (`HangMinDrop` past 33) makes 3-tile lips steps on the grab and the dropdown side together,
+  but every ledge fixture is built on a 3-tile wall.
+- A hang whose top the body cannot fit on now just hangs with Up held (the pull refuses);
+  before, it pulled and bounced back down.
+- Up alone at a 2-tile step: nothing bids (ArcJump needs the direction). 64 scenes.
+- Mirror runs still differ in ~256 cases, mostly by a few px with the same state sequence;
+  not root-caused. The search's PHASE property and low-count FLICKER are noise.
+- The climb trigger still runs through `ManeuverCorrector`/`BallisticPredictor`; the failed-lip
+  memory is a guard after the fact, not a better prediction.
+
 ### Final test run (information only)
 
 `scripts/test-group.py movement corrector`, once, at the last commit: **105 failed, 384 passed,

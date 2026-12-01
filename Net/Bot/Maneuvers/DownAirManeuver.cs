@@ -17,6 +17,7 @@ namespace MTile.Net;
 //     inside slash range; this is the mix-up just outside it.
 public sealed class DownAirManeuver : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     public override int Cooldown => 80;
     public override MoveClaim Move => MoveClaim.Exclusive;   // the input IS movement: Space hop then Left/Right over the target
 

@@ -79,17 +79,17 @@ public static class GroundChecker
         float   bestSurfaceY     = float.MaxValue;
         Vector2 bestSurfaceVel   = Vector2.Zero;
 
-        // Static tile floors via the new query layer. Tiles carry no velocity so
-        // the projection-with-dt step collapses; pick the smallest WorldTop (=
-        // highest tile top in y-down) inside the probe slab.
-        var tileTop = TileQuery.Tiles(chunks, probe)
-            .Where((_, t) => t.WorldTop >= probe.Top - 1f)
-            .MinBy(t => t.WorldTop);
-        if (tileTop is { } t)
+        // Static tile floors via zero-alloc ref-struct enumeration. Pick the smallest
+        // WorldTop (= highest tile top in y-down) inside the probe slab.
+        float minTileTop = probe.Top - 1f;
+        foreach (var t in TileQuery.SolidTiles(chunks, probe))
         {
-            bestProjectedTop = t.WorldTop;
-            bestSurfaceY     = t.WorldTop;
-            bestSurfaceVel   = Vector2.Zero;
+            if (t.WorldTop >= minTileTop && t.WorldTop < bestProjectedTop)
+            {
+                bestProjectedTop = t.WorldTop;
+                bestSurfaceY     = t.WorldTop;
+                bestSurfaceVel   = Vector2.Zero;
+            }
         }
 
         // Growing sprouts live on the ChunkMap and may carry velocity (lerping

@@ -205,7 +205,8 @@ public sealed class PulserBurstAction : EnemyActionState
                 WedgeDir[i] * Knockback, Faction.Enemy, ctx.Self.Id, ReleaseColor,
                 targets: HitTargets.EntitiesOnly,
                 shape: poly, shapePos: center, shapeRotation: 0f,
-                origin: center));
+                origin: center,
+                stunSeconds: CombatState.DefaultStunSeconds));   // |650| / 2.5 = dv 260
         }
     }
 

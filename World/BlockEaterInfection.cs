@@ -75,7 +75,7 @@ public sealed class BlockEaterInfection
     public void Clear(int gtx, int gty) => _cells.Remove((gtx, gty));
 
     // Order unspecified; consumers must be order-independent (checksum XOR, renderer).
-    public IEnumerable<KeyValuePair<(int gtx, int gty), Cell>> Entries => _cells;
+    public Dictionary<(int gtx, int gty), Cell> Entries => _cells;
 
     public static float EatSecondsFor(TileType type) => type switch
     {
@@ -186,8 +186,8 @@ public sealed class BlockEaterInfection
         }
     }
 
-    // Snapshot/restore. Value-typed entries, so a dictionary copy is a deep copy.
-    public Dictionary<(int gtx, int gty), Cell> Capture() => new(_cells);
+    // Snapshot/restore. Value-typed entries, so a dictionary copy is a deep copy. Null when empty.
+    public Dictionary<(int gtx, int gty), Cell> Capture() => _cells.Count == 0 ? null : new(_cells);
 
     public void Restore(Dictionary<(int gtx, int gty), Cell> src)
     {

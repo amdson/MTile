@@ -13,7 +13,7 @@
   "AngleCorrLimit": 3.2,
   "StaticFtol": 0.001,
   "StaticVectorize": true,
-  "CadenceVectorize": false,
+  "CadenceVectorize": true,
   "VertOffsetLimit": 24,
   "HorizOffsetLimit": 4,
   "MaxPhaseStep": 0.25,

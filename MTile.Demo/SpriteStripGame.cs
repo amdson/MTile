@@ -20,7 +20,7 @@ public sealed class SpriteStripGame : Game
     private readonly bool _world, _overlay, _trails, _contacts, _path;
     // Live walk scenarios besides "stairs": flat ground with one obstacle at column 12.
     private static readonly string[] Obstacles =
-        { "bump", "bump3", "bumps", "bumps2", "step", "stepdown", "wall2", "pillar2", "ceiling", "ceilbumps" };
+        { "bump", "bump3", "bumps", "bumps2", "step", "stepdown", "wall2", "ledge", "pillar2", "ceiling", "ceilbumps" };
     // Column profile of an obstacle scenario: floor rise in tiles, and ceiling clearance
     // above the base ground in tiles (0 = open sky).
     private (int Rise, int Clear) Column(int x) => _scenario switch
@@ -32,6 +32,7 @@ public sealed class SpriteStripGame : Game
         "step"      => (x >= 12 ? 1 : 0, 0),                       // 1-tile step up
         "stepdown"  => (x < 12 ? 1 : 0, 0),                        // 1-tile step down
         "wall2"     => (x >= 12 ? 2 : 0, 0),                       // 2-tile step: the walk refuses it
+        "ledge"     => (x >= 12 ? 4 : 0, 0),                       // 4-tile wall: lip at head height, Up tapped at f150 → hang
         "pillar2"   => (x == 12 ? 2 : 0, 0),                       // 2-tile column
         "ceiling"   => (0, x is >= 12 and <= 20 ? 2 : 0),          // 2-high corridor
         "ceilbumps" => (0, x is 12 or 14 or 17 ? 2 : 0),           // ceiling bumps: 1- and 2-tile gaps
@@ -493,7 +494,8 @@ public sealed class SpriteStripGame : Game
         int panel = 0;
         for (int f = 0; f <= last; f++)
         {
-            sim.Step(new PlayerInput { Right = _facing == 1, Left = _facing == -1 });
+            sim.Step(new PlayerInput { Right = _facing == 1, Left = _facing == -1,
+                                       Up = _scenario == "ledge" && f is >= 150 and < 153 });
             // Same ordering and APIs as CosmeticUpdateSystem: previous-pose surfaces,
             // live character sample, full solver, then the game's CoM-anchored rig root.
             int count = TerrainSurfaces.Extract(terrain, animator, sim.Player.Body.Position,
@@ -527,8 +529,7 @@ public sealed class SpriteStripGame : Game
                 string plants = string.Join(",", animator.Planner.Plans.Take(animator.Planner.FeetCount)
                     .Where(p => p.State == FootPlanState.Stance && p.HasSupport)
                     .Select(p => animator.Skeleton.Bones[p.Bone].Name));
-                Console.WriteLine($"frame {f}: {sample.MovementState} / {animator.State.Clip}, position {sample.Position}, phase {animator.State.Phase:0.000}, loop {animator.LoopBackJumps}, plants [{plants}]");
-                for (int fi = 0; fi < animator.Planner.FeetCount; fi++)
+                Console.WriteLine($"frame {f}: {sample.MovementState} / {animator.State.Clip}, position {sample.Position}, phase {animator.State.Phase:0.000}, loop {animator.LoopBackJumps}, plants [{plants}]");                for (int fi = 0; fi < animator.Planner.FeetCount; fi++)
                 {
                     var plan = animator.Planner.Plans[fi];
                     Console.WriteLine($"  {animator.Skeleton.Bones[plan.Bone].Name}: {plan.State}, reject={plan.Reject}, weight={plan.Weight:0.000}, target={plan.Target}, bodyDistance={Vector2.Distance(plan.Target, sample.Position):0.000}");

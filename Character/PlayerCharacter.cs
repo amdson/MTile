@@ -150,9 +150,6 @@ public class PlayerCharacter : IHittable
     // A HELD body's slam line (= GrabAction.SlamReleaseImpulse, the body's bounce threshold):
     // the hold releases, the body bounces, and this stuns it for the follow-up.
     private const float HeldSlamImpulse    = 300f;
-    // Legacy stun line for un-audited creature hits (see OnHit): the dv a 525 authored
-    // impulse gives a player, the line those attacks were tuned against.
-    private const float CreatureStunDv    = 210f;
     private const float CrushStunSeconds  = 0.33f;   // ~20f: a punish window, not the combat stun
     // Sprout crush (a growing block wedged us against terrain, so physics destroyed it).
     // Flat HP per destroyed cell — one cell costs the same as taking a stock slash,
@@ -312,19 +309,14 @@ public class PlayerCharacter : IHittable
         // Strength rides the same knockback share: it IS the knockback magnitude
         // (pre-mass), so leaving it whole while halving the actual velocity change
         // would stun the victim as if nothing had been blocked.
-        // Stun is declared by the attack (Hitbox.StunSeconds). Creature / projectile
-        // hitboxes have not been audited one by one, so until they are, an Impulse-mode
-        // hit from a non-player keeps the old rule - it stuns when it moves us at or
-        // past CreatureStunDv - and boss fights play as they did (the Warlord's cleave
-        // used to fling you clear; without it the combo is lethal).
-        float stunSeconds = hit.StunSeconds;
-        if (stunSeconds <= 0f && hit.Mode == KnockbackMode.Impulse && !Factions.IsPlayer(hit.Owner)
-            && dv * guard.KnockbackScale >= CreatureStunDv)
-            stunSeconds = CombatState.DefaultStunSeconds;
+        // Stun is declared by the attack (Hitbox.StunSeconds) - player, creature and
+        // projectile alike (the creature sites were audited 2026-11-24; the ones whose
+        // impulse is spec data ask CombatState.CreatureStunFor at publish). A leaky
+        // guard does not cancel a declared stun.
         _abilities.Combat.OnHitRegistered(_frame, dv * guard.KnockbackScale, _dt,
                                           hit.HitstunSecondsOverride,
                                           hitstopStrength: HitResolver.ImpactStrength(res.Impulse),
-                                          stunSeconds: stunSeconds,
+                                          stunSeconds: hit.StunSeconds,
                                           chains: !hit.Source.IsNone,
                                           hitstopSecondsOverride: hit.HitstopSecondsOverride);
         // Hitstop is frame-neutral: the freeze also pushes this player's own recovery /
@@ -437,6 +429,11 @@ public class PlayerCharacter : IHittable
     // Pooled corrector scratch (BALLISTIC_CORRECTOR_PLAN): predict/rows/solve buffers
     // for the corrector-driven maneuver states. Derived data only — never snapshotted.
     private readonly CorrectorScratch _correctorScratch = new();
+    // Pooled per-frame sensing context — reset at the start of every Update.
+    private readonly EnvironmentContext _ctx = new();
+    // Cached fallback states (avoid per-exit LINQ .First allocations).
+    private MovementState _fallingState;
+    private ActionState   _nullAction;
     // Render-side access to the corrector's captured trajectories (reference /
     // ballistic / solved). The host sets CaptureTrajectories from its draw flags
     // and reads the buffers after stepping; sim logic never reads them.
@@ -599,7 +596,8 @@ public class PlayerCharacter : IHittable
         _actionRegistry.Add(new BlockGrabAction());      // 46/46 — Shift+LMB on terrain → drag-rip → orb → throw
         _actionRegistry.Add(new GrabAction());           // 48/48 — Shift+LMB hold on a victim → grab → throw
         _actionRegistry.Add(new GrabbedSlash());         // 36/36 — struggle (exempt while grabbed)
-        _currentAction = _actionRegistry[0];
+        _nullAction    = _actionRegistry[0];
+        _currentAction = _nullAction;
 
         _stateRegistry.Add(new FallingState());
         _stateRegistry.Add(new StunnedState());
@@ -639,7 +637,8 @@ public class PlayerCharacter : IHittable
         _stateRegistry.Add(new LedgeJumpState(-1));
         _stateRegistry.Add(new DashState());   // Shift+Space in the air (or off a jump) → dash toward the cursor
 
-        _currentState = _stateRegistry[0]; // falling
+        _fallingState = _stateRegistry[0];
+        _currentState = _fallingState; // falling
     }
 
     // Corrector stress harness (the "corridor" stage): strip the movement registry
@@ -653,7 +652,8 @@ public class PlayerCharacter : IHittable
         _stateRegistry.Clear();
         _stateRegistry.Add(new FallingState());
         _stateRegistry.Add(new StandingState());
-        _currentState = _stateRegistry[0]; // falling
+        _fallingState = _stateRegistry[0];
+        _currentState = _fallingState; // falling
     }
 
     public void Update(Controller controller, ChunkMap chunks, HitboxWorld hitboxes, HurtboxWorld hurtboxes, float dt, IEntitySpawner spawner = null, ForceFieldWorld forceFields = null)
@@ -781,6 +781,10 @@ public class PlayerCharacter : IHittable
         _abilities.JumpJustPressed  = input.Space && !prev.Space;
         _abilities.UpJustPressed    = input.Up    && !prev.Up;
         _abilities.DownJustPressed  = input.Down  && !prev.Down;
+        // A failed climb's lip stays refused only while the same direction is held.
+        if (_abilities.FailedLipDir != 0
+            && (_abilities.FailedLipDir == 1 ? !input.Right : !input.Left))
+            _abilities.FailedLipDir = 0;
 
         // Expire combo / recovery flags whose window closed since last frame.
         _abilities.Condition.Tick(_frame);
@@ -832,44 +836,43 @@ public class PlayerCharacter : IHittable
         // only ever shows what THIS timestep computed (see CorrectorScratch).
         _correctorScratch.BeginFrame();
 
-        var ctx = new EnvironmentContext
-        {
-            Input          = input,
-            Controller     = controller,
-            PreviousState  = _getState,
-            PreviousAction = _getAction,
-            Chunks         = chunks,
-            Hitboxes       = hitboxes,
-            Hurtboxes      = hurtboxes,
-            ForceFields    = forceFields,
-            Spawner        = spawner,
-            Faction        = Faction,
-            Team           = Team,
-            SelfId         = Id,
-            HitIds         = HitIds,
-            CombatSystem   = CombatSystem,
-            ActiveBlockType = _activeBlockType,
-            SeedBarActive   = _seedBarActive,
-            SelectedSeed    = _selectedSeed,
-            SeedCrouch      = SeedCrouchActive,
-            Intents        = _intents,
-            UpHeldFrames         = _inputParser.UpHeldFrames(_frame),
-            UpReleasedHoldFrames = _inputParser.UpReleasedHoldFrames(_frame),
-            ActionRegistry = _actionRegistry,
-            CurrentActionVars = _actionVars,
-            Condition      = _abilities.Condition,
-            Combat         = _abilities.Combat,
-            CurrentFrame   = _frame,
-            Dt             = dt,
-            Body           = Body,
-            Mass           = Mass,
-            Intent         = InputIntent.From(controller),
-            Modifiers      = MovementModifiers.Identity,
-            CorridorScratch1      = _corridorScratch1,
-            CorridorScratchMinus1 = _corridorScratchMinus1,
-            Corrector             = _correctorScratch,
-            Gravity               = Gravity,
-        };
+        var ctx = _ctx;
+        ctx.ResetCaches();
+        ctx.Input                = input;
+        ctx.Controller           = controller;
+        ctx.PreviousState        = _getState;
+        ctx.PreviousAction       = _getAction;
+        ctx.Chunks               = chunks;
+        ctx.Hitboxes             = hitboxes;
+        ctx.Hurtboxes            = hurtboxes;
+        ctx.ForceFields          = forceFields;
+        ctx.Spawner              = spawner;
+        ctx.Faction              = Faction;
+        ctx.Team                 = Team;
+        ctx.SelfId               = Id;
+        ctx.HitIds               = HitIds;
+        ctx.CombatSystem         = CombatSystem;
+        ctx.ActiveBlockType      = _activeBlockType;
+        ctx.SeedBarActive        = _seedBarActive;
+        ctx.SelectedSeed         = _selectedSeed;
+        ctx.SeedCrouch           = SeedCrouchActive;
+        ctx.Intents              = _intents;
+        ctx.UpHeldFrames         = _inputParser.UpHeldFrames(_frame);
+        ctx.UpReleasedHoldFrames = _inputParser.UpReleasedHoldFrames(_frame);
+        ctx.ActionRegistry       = _actionRegistry;
+        ctx.CurrentActionVars    = _actionVars;
+        ctx.Condition            = _abilities.Condition;
+        ctx.Combat               = _abilities.Combat;
+        ctx.CurrentFrame         = _frame;
+        ctx.Dt                   = dt;
+        ctx.Body                 = Body;
+        ctx.Mass                 = Mass;
+        ctx.Intent               = InputIntent.From(controller);
+        ctx.Modifiers            = MovementModifiers.Identity;
+        ctx.CorridorScratch1      = _corridorScratch1;
+        ctx.CorridorScratchMinus1 = _corridorScratchMinus1;
+        ctx.Corrector             = _correctorScratch;
+        ctx.Gravity               = Gravity;
 
         // Facing tracks the last non-zero horizontal input so standstill actions
         // (slash from a stop) still have a direction. Movement code doesn't read this.
@@ -898,13 +901,14 @@ public class PlayerCharacter : IHittable
             || !_currentState.CheckConditions(ctx, _abilities, ref _moveVars))
         {
             _currentState.Exit(ctx, _abilities, ref _moveVars);
-            _currentState = _stateRegistry.First(s => s is FallingState);
+            _currentState = _fallingState;
             if (SimTrace.Enabled) SimTrace.Write($"[move] -> {_currentState.GetType().Name}");
             _currentState.Enter(ctx, _abilities, ref _moveVars);
         }
 
         MovementState bestChoice = null;
-        int highestPriority = int.MinValue;
+        int currentActivePri = _currentState.ActivePriority;
+        int highestPriority = currentActivePri;
 
         // Cross-cutting capability lock-out (combat hitstun/stun blocks Jump +
         // WallCling + LedgeGrab — see CombatState.BlockedCapabilities). Computed
@@ -918,24 +922,24 @@ public class PlayerCharacter : IHittable
         // exits to Falling, which is exactly when a bystander would otherwise steal control.
         var owner = ctx.PreviousState(0);
 
-        foreach (var state in _stateRegistry)
+        for (int i = 0; i < _stateRegistry.Count; i++)
         {
+            var state = _stateRegistry[i];
             if (state == _currentState) continue;
+            int pri = state.PassivePriority;
+            if (pri <= highestPriority) continue;
             if ((state.RequiredCapabilities & blockedCaps) != 0) continue;
             if ((available & state.Requires) != state.Requires) continue;
             if (owner != null && owner.Suppresses(state, ctx)) continue;
 
             if (state.CheckPreConditions(ctx, _abilities))
             {
-                if (state.PassivePriority > highestPriority)
-                {
-                    highestPriority = state.PassivePriority;
-                    bestChoice = state;
-                }
+                highestPriority = pri;
+                bestChoice = state;
             }
         }
 
-        if (bestChoice != null && highestPriority > _currentState.ActivePriority)
+        if (bestChoice != null)
         {
             _currentState.Exit(ctx, _abilities, ref _moveVars);
             _currentState = bestChoice;
@@ -951,7 +955,7 @@ public class PlayerCharacter : IHittable
         if (!_currentAction.CheckConditions(ctx, _abilities, ref _actionVars))
         {
             _currentAction.Exit(ctx, _abilities, ref _actionVars);
-            _currentAction = _actionRegistry.First(a => a is NullAction);
+            _currentAction = _nullAction;
             if (SimTrace.Enabled) SimTrace.Write($"[action] -> {_currentAction.GetType().Name}");
             _currentAction.Enter(ctx, _abilities, ref _actionVars);
         }
@@ -963,21 +967,26 @@ public class PlayerCharacter : IHittable
         ctx.CurrentActionVars = _actionVars;
 
         ActionState bestAction = null;
-        int bestActionPriority = int.MinValue;
+        int bestActionPriority = _currentAction.ActivePriority;
         // Grab lock-out: while held, only the actions that opt in (the struggle and
         // the neutral/recovery states) are candidates — see ActionState.AllowedWhileGrabbed.
         bool grabbed = _abilities.Combat.BlocksAttack;
-        foreach (var action in _actionRegistry)
+        for (int i = 0; i < _actionRegistry.Count; i++)
         {
+            var action = _actionRegistry[i];
             if (action == _currentAction) continue;
             if (grabbed && !action.AllowedWhileGrabbed) continue;
+            // RecoveryAction computes its PassivePriority (_bid) dynamically inside
+            // CheckPreConditions (lookahead / flinch), so only static-priority actions
+            // can short-circuit before CheckPreConditions.
+            if (action is not RecoveryAction && action.PassivePriority <= bestActionPriority) continue;
             if (action.CheckPreConditions(ctx, _abilities) && action.PassivePriority > bestActionPriority)
             {
                 bestActionPriority = action.PassivePriority;
                 bestAction = action;
             }
         }
-        if (bestAction != null && bestActionPriority > _currentAction.ActivePriority)
+        if (bestAction != null)
         {
             _currentAction.Exit(ctx, _abilities, ref _actionVars);
             _currentAction = bestAction;
@@ -1144,8 +1153,8 @@ public class PlayerCharacter : IHittable
         d.Frame              = _frame;
         d.StateIndex         = _stateRegistry.IndexOf(_currentState);
         d.ActionIndex        = _actionRegistry.IndexOf(_currentAction);
-        d.StateHistory       = MapStateRing(_stateHistory);
-        d.ActionHistory      = MapActionRing(_actionHistory);
+        d.StateHistory       = MapRing(_stateHistory, _stateRegistry);
+        d.ActionHistory      = MapRing(_actionHistory, _actionRegistry);
         d.HistoryHead        = _historyHead;
         d.ActionHistoryHead  = _actionHistoryHead;
         d.MoveVars           = _moveVars;
@@ -1173,8 +1182,8 @@ public class PlayerCharacter : IHittable
 
         _currentState  = _stateRegistry[s.StateIndex];
         _currentAction = _actionRegistry[s.ActionIndex];
-        UnmapStateRing(s.StateHistory, _stateHistory);
-        UnmapActionRing(s.ActionHistory, _actionHistory);
+        UnmapRing(s.StateHistory, _stateHistory, _stateRegistry);
+        UnmapRing(s.ActionHistory, _actionHistory, _actionRegistry);
         _historyHead       = s.HistoryHead;
         _actionHistoryHead = s.ActionHistoryHead;
 
@@ -1198,27 +1207,15 @@ public class PlayerCharacter : IHittable
         foreach (var st in _stateRegistry) st.ResetTransient(Body);
     }
 
-    private int[] MapStateRing(MovementState[] ring)
+    private static int[] MapRing<T>(T[] ring, List<T> registry) where T : class
     {
         var idx = new int[ring.Length];
-        for (int i = 0; i < ring.Length; i++) idx[i] = ring[i] == null ? -1 : _stateRegistry.IndexOf(ring[i]);
+        for (int i = 0; i < ring.Length; i++) idx[i] = ring[i] == null ? -1 : registry.IndexOf(ring[i]);
         return idx;
     }
 
-    private int[] MapActionRing(ActionState[] ring)
+    private static void UnmapRing<T>(int[] idx, T[] ring, List<T> registry) where T : class
     {
-        var idx = new int[ring.Length];
-        for (int i = 0; i < ring.Length; i++) idx[i] = ring[i] == null ? -1 : _actionRegistry.IndexOf(ring[i]);
-        return idx;
-    }
-
-    private void UnmapStateRing(int[] idx, MovementState[] ring)
-    {
-        for (int i = 0; i < ring.Length; i++) ring[i] = (idx == null || idx[i] < 0) ? null : _stateRegistry[idx[i]];
-    }
-
-    private void UnmapActionRing(int[] idx, ActionState[] ring)
-    {
-        for (int i = 0; i < ring.Length; i++) ring[i] = (idx == null || idx[i] < 0) ? null : _actionRegistry[idx[i]];
+        for (int i = 0; i < ring.Length; i++) ring[i] = (idx == null || idx[i] < 0) ? null : registry[idx[i]];
     }
 }

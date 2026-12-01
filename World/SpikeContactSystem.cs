@@ -230,7 +230,7 @@ public sealed class SpikeContactSystem
     }
 
     // ── Snapshot / restore / checksum ───────────────────────────────────────────
-    public Dictionary<EntityId, int> CaptureCooldowns() => new(_lastHitFrame);
+    public Dictionary<EntityId, int> CaptureCooldowns() => _lastHitFrame.Count == 0 ? null : new(_lastHitFrame);
 
     public void RestoreCooldowns(Dictionary<EntityId, int> src)
     {
@@ -239,5 +239,5 @@ public sealed class SpikeContactSystem
         foreach (var kv in src) _lastHitFrame[kv.Key] = kv.Value;
     }
 
-    public IEnumerable<KeyValuePair<EntityId, int>> Cooldowns => _lastHitFrame;
+    public Dictionary<EntityId, int> Cooldowns => _lastHitFrame;
 }

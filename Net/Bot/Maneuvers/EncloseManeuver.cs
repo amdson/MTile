@@ -33,6 +33,7 @@ namespace MTile.Net;
 // ContactSlop, so a spike there would be paid for and never touched.
 public sealed class EncloseManeuver : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     public float StandoffMin  = 24f;   // px body-centre gap: closer and the near wall would clip us
     public float StandoffMax  = 40f;   // farther and the far-side lid is out of BuildReach
     public float EngageRange  = 6f * Chunk.TileSize;   // only plan when this close (px, horizontal)

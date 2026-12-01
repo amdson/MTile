@@ -38,8 +38,7 @@ public class PhysicsLaunchTests
         {
             Impact = new ImpactDamage
             {
-                Mass = 1f, ImpulseThreshold = 1e9f, DamagePerUnitImpulse = 0f,
-                BreakThreshold = float.PositiveInfinity,
+                Mass = 1f,
                 BounceRestitution = restitution, BounceImpulseThreshold = 50f,
             },
         };

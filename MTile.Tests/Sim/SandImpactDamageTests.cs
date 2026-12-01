@@ -74,7 +74,6 @@ public class SandImpactDamageTests
             var input = inputFor?.Invoke(f) ?? new PlayerInput();
             ctrl.InjectInput(input);
             terrain.TickSprouts(Dt);
-            terrain.Impact.Tick(Dt);
             player.Update(ctrl, terrain, new HitboxWorld(), new HurtboxWorld(), Dt);
             PhysicsWorld.StepSwept(bodies, terrain, Dt, Gravity);
         }

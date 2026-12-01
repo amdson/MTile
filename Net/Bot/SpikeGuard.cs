@@ -11,8 +11,8 @@ namespace MTile.Net;
 //     don't walk straight back on (that loop is what the first version did).
 //   * Walking onto / across one: hop it if the carpet is short and there is a safe
 //     landing; otherwise keep walking (a tick per 0.5 s is a fair price to reach the
-//     target) and swing at the spike ahead — spikes are brittle, any hit on the cell
-//     knocks the overlay off (ChunkMap.DamageCell).
+//     target) and swing at the spike ahead — two pokes or one heavier hit takes a
+//     spike off (TileSpikeWear).
 //   * Falling onto one: steer toward the nearest safe column.
 //
 // Spikes are terrain — on screen — so reading them live is within the perception rule.

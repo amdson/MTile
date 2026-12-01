@@ -120,13 +120,22 @@ public sealed class BlobShadowRenderer
             case EntityKind.ChargedBlast:
             case EntityKind.RayEmitter:
             case EntityKind.PullPoint:
+            // Tutorial fixtures and their shots: no body with weight to shadow. The
+            // dummies and pods (real bodies) keep theirs.
+            case EntityKind.TutorialDoor:
+            case EntityKind.TutorialCrystal:
+            case EntityKind.TutorialPlate:
+            case EntityKind.TutorialCheckpoint:
+            case EntityKind.TutorialExit:
+            case EntityKind.TutorialDartTrap:
+            case EntityKind.TutorialDart:
+            case EntityKind.TutorialGrapeshot:
+            case EntityKind.TutorialPellet:
             case EntityKind.GrabThrow:
             // Plants are rooted in a cell face (walls and ceilings included): no shadow.
             case EntityKind.PlantSpitter:
             case EntityKind.PlantSnapper:
-            case EntityKind.PlantThorns:
             case EntityKind.PlantSiegePod:
-            case EntityKind.PlantBlockEater:
                 return false;
             default:
                 return true;

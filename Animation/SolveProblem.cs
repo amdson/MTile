@@ -45,13 +45,9 @@ public sealed class SolveProblem
 {
     // Variable layout of x (§11.1). d = (d.x, δ≡d.y) is the solved rig-root offset from the
     // host's baseline placement, RESIDUAL-SIDE (tip + d in the geometric rows; the FK never
-    // sees it, so its Jacobian columns are constants). d.x was un-deferred 2026-07-14: at a
-    // planted foot's horizontal turning point ∂slipX/∂Δφ = 0, so the no-slip row is locally
-    // unsatisfiable by cadence alone — d.x is the well-conditioned escape (slight fore-aft
-    // body sway, which is also physically real). The §11.1 absorption trap (d.x eating ALL
-    // body travel and stalling the cycle) is guarded twice: the ABSOLUTE com row √λx·d.x
-    // charges sustained absorption quadratically, and the HorizOffsetLimit box hard-caps it.
-    public const int IdxPhi = 0, IdxDy = 1, IdxDx = 2, IdxTheta0 = 3;
+    // sees it, so its Jacobian columns are constants). Phase is owned by GaitTiming, so the
+    // clip time is frozen for the duration of a solve (no Δφ variable).
+    public const int IdxDy = 0, IdxDx = 1, IdxTheta0 = 2;
 
     public const int MaxPins     = 4;   // sizes the residual scratch; excess pins are dropped
     public const int MaxSurfaces = 16;  // caps the frozen face list; excess faces are dropped
@@ -64,14 +60,16 @@ public sealed class SolveProblem
     public const float ContactSupportBand = 8f;
 
     public readonly Skeleton Skeleton;
-    public int Vars => IdxTheta0 + Skeleton.Count;   // n: x = [Δφ, δ, d.x, Δθ_0 … Δθ_{bones−1}]
+    public int Vars => IdxTheta0 + Skeleton.Count;   // n: x = [δ, d.x, Δθ_0 … Δθ_{bones−1}]
 
-    // ── The pose source ───────────────────────────────────────────────────────────────
-    public AnimationDocument Clip;        // the base clip sampled at TimeAt(Phi + Δφ)
-    public float             Phi;         // entry phase (or the static solve's clip time)
-    public bool              WrapPhase;   // Phi is a cycle phase (CadencePhase/IdleBob/Hold) → Phi+Δφ wraps
+    // ── The frozen base pose (sampled + overlay-composed once per solve) ──────────────
+    public AnimationDocument Clip;        // the base clip sampled at FrozenT = TimeAt(Phi)
+    public float             Phi;         // clip phase (or static solve clip time)
+    public float             FrozenT;     // TimeAt(Phi), cached when BasePose/Root are frozen
+    public bool              WrapPhase;   // Phi is a cycle phase (CadencePhase/IdleBob/Hold) → wraps
     public OverlayStack      Overlays;    // the frozen overlay stack composed onto the base
-    public float[]           BaseBlend;   // per-bone Π(1−w) — the Δφ channel's overlay attenuation
+    public readonly SkeletonPose BasePose; // composed Δθ=0 pose at FrozenT (copied each eval)
+    public Affine2           Root;        // rig root at FrozenT (SolveForward.RootAt)
 
     // ── Placement (BodyPath's one contract) ───────────────────────────────────────────
     public Vector2 Body;     // sim body position the rig root hangs off
@@ -83,6 +81,11 @@ public sealed class SolveProblem
     public readonly List<(int Bone, Vector2 Target)> Swings  = new();   // planner-owned swinging feet
     public readonly List<(int Bone, Vector2 Target)> Pins    = new();   // external hard pins
     public readonly List<SolverSurface>             Surfaces = new();   // no-penetration faces
+    // Union of Bones masked by any surface in Surfaces (frozen once per solve). Lets
+    // NoPenetrationConstraint emit rows ONLY for bones that can actually engage a surface.
+    public readonly int[] SurfaceBones;
+    public int            SurfaceBoneCount;
+    public bool           SurfaceBonesFrozen;
     public bool    AimActive;
     public Vector2 AimTarget;             // û*: frozen target unit vector of the action aim row
     public int     AimBoneL, AimBoneR;    // the L→R hand pair whose vector encodes the aim
@@ -107,40 +110,29 @@ public sealed class SolveProblem
     public SolveProblem(Skeleton rig)
     {
         Skeleton     = rig;
+        BasePose     = rig.CreatePose();
         SmoothTarget = new float[rig.Count];
+        SurfaceBones = new int[rig.Count];
     }
 
     public static float Wrap01(float x) => x - MathF.Floor(x);
 
-    // The clip time a candidate Δφ addresses — the same time the draw samples (SampleT): a
-    // cycle phase wraps (φ+Δφ may cross the seam); a one-shot's / progress clip's time is
-    // already clamped by its producer and passes through. (Wrapping those too sent a one-shot
-    // HELD at t = 1 back to its first frame, so the static solve corrected the wrong pose
-    // there — fixed 2026-09-10, workplan chunk 1.5 loose end.)
     public float TimeAt(float t) => WrapPhase ? Wrap01(t) : t;
 }
 
-// THE FORWARD PASS'S OUTPUT (workplan chunk 1.5): the world pose and the Δφ-channel velocities
-// SolveForward leaves behind for a candidate x, plus the column scratch the point-Jacobian
-// primitive writes into. Caller-owned, preallocated once per animator, overwritten by every
-// evaluation — a value in spirit (nothing here outlives the evaluation that filled it).
+// THE FORWARD PASS'S OUTPUT (workplan chunk 1.5): the world pose SolveForward leaves behind
+// for a candidate x, plus the column scratch the point-Jacobian primitive writes into.
+// Caller-owned, preallocated once per animator, overwritten by every evaluation.
 public sealed class PoseEval
 {
     public readonly SkeletonPose Pose;                  // composed, Δθ-corrected pose; world buffer valid after Run
-    public readonly SkeletonPose KfA, KfB, KfC, KfD;    // the sampler's keyframe-quad scratch
     public float   T;                                   // normalized clip time the pose was built at
-    public Affine2 Root;                                // the rig root at T (SolveForward.RootAt)
-    public readonly float[]   AngVel;                   // per-bone clip dθ/dt at T (Velocities)
-    public readonly Vector2[] TransVel;                 // per-bone clip dT/dt (animated Stretch) at T
-    public Vector2 RootVel;                             // ∂root/∂φ: the anchor drifting with phase
+    public Affine2 Root;                                // the rig root at T
     public readonly float[] ColX, ColY, ColX2, ColY2;   // ∂p/∂x column scratch (two points for the aim row)
 
     public PoseEval(Skeleton rig, int maxVars)
     {
         Pose = rig.CreatePose();
-        KfA = rig.CreatePose(); KfB = rig.CreatePose(); KfC = rig.CreatePose(); KfD = rig.CreatePose();
-        AngVel   = new float[rig.Count];
-        TransVel = new Vector2[rig.Count];
         ColX = new float[maxVars]; ColY = new float[maxVars];
         ColX2 = new float[maxVars]; ColY2 = new float[maxVars];
     }

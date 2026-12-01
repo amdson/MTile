@@ -33,7 +33,7 @@ public static class TelegraphRenderer
                     break;
                 case TelegraphKind.Sprite:
                     if (art != null && art.DrawInBatch(ctx.SpriteBatch, s.Art, s.Tag, s.Progress,
-                                                       s.A, s.Rotation, s.Mirror, s.Color))
+                                                       s.A, s.Rotation, s.Mirror, s.Color, s.Scale))
                         i += s.Fallback;
                     break;
             }

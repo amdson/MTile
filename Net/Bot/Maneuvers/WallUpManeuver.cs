@@ -44,8 +44,12 @@ public sealed class WallUpManeuver : BotManeuver
     public float MaxRange   = 9f * Chunk.TileSize;
     public float ApproachSpeed = 30f;                  // perceived closing speed (px/s) that counts as "coming at me"
     public int   Height     = 5;                       // tiles; 55 px > a standing body + its stepping reach
+    // Optional override for crystal-wave walls (0 = use Height; Rampart uses 2 for a jumpable kerb).
+    public int   CrystalHeight = 0;
     public float LeadSeconds = 0.25f;                  // how far ahead the target's box is predicted (reaction lag + build time)
     public int   MaxFrames  = 45;
+    public float ApproachUtility = 0.4f;               // utility for plain approach walls (0 disables)
+    private int  EffectiveCrystalHeight => CrystalHeight > 0 ? CrystalHeight : Height;
     public override int Cooldown => 180;
     public override bool OwnsLocomotion => true;
 
@@ -99,7 +103,7 @@ public sealed class WallUpManeuver : BotManeuver
         if (CrystalThreat(v, CrystalThreatRange, CrystalThreatVertical, out int cdir, out float cx))
         {
             var cm = v.Self.Abilities.Meters;
-            if (cm.BuildMove + cm.EruptMove >= Height * MaterialStrengths.BuildCostFor(TileType.Stone)
+            if (cm.BuildMove + cm.EruptMove >= EffectiveCrystalHeight * MaterialStrengths.BuildCostFor(TileType.Stone)
                 && TryPickColumn(v, cdir, cx, out _, out _))
                 return CrystalUtility;
         }
@@ -120,7 +124,7 @@ public sealed class WallUpManeuver : BotManeuver
 
         if (charging) return 1.3f;
         if (lowHp)    return 1.2f;
-        return 0.4f;
+        return ApproachUtility;
     }
 
     // Bet (M4): a 5-tile column deals nothing; it is avoided taken. Build ~45 f + the threat's arrival.
@@ -180,7 +184,7 @@ public sealed class WallUpManeuver : BotManeuver
                 && TryPickColumn(v, cdir, cx, out _column, out ground);
         bool picked = _crystal || TryPickColumn(v, v.Toward, v.TargetPos.X, out _column, out ground);
         if (picked)
-            BarrierPlanner.AddColumn(v, _layer.Cells, _column, ground, ground - Height, depth: 0);
+            BarrierPlanner.AddColumn(v, _layer.Cells, _column, ground, ground - (_crystal ? EffectiveCrystalHeight : Height), depth: 0);
     }
 
     public override bool Step(BotView v, ref PlayerInput input)

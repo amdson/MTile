@@ -306,6 +306,12 @@ public interface IEntitySpawner
     // the blast's world-space radius so the render shell doesn't have to know the
     // entity's constants. Default no-op — only Simulation forwards it, as OnChargedBlast.
     void NotifyChargedBlast(EntityId id, Vector2 pos, float radius) { }
+    // Move where dead players come back (a tutorial checkpoint). Sim state: Simulation
+    // writes its snapshotted RespawnPoint. Default no-op.
+    void SetRespawnPoint(Vector2 point) { }
+    // The primary player reached a stage exit (TutorialExit). Default no-op; Simulation
+    // forwards it as OnStageExit for the host to load the next stage.
+    void NotifyStageExit() { }
     // "Who should I be fighting?" for EnemyEntity (Plans/FIGHTER_DESIGN_PLAN.md §5.3).
     // Default null: an enemy handed a spawner without one targets the player it was
     // given, which is what every enemy did before teams existed.

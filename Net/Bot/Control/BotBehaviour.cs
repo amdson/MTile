@@ -94,6 +94,9 @@ public abstract class BotBehaviour
     // Frames after this behaviour releases before it may bet again.
     public virtual int Cooldown => 30;
 
+    // Starts a hit on the opponent (BotManeuver.IsAttack): what AttackPacing stretches.
+    public virtual bool IsAttack => false;
+
     // Every frame while not committed. Must not mutate state Step relies on; Begin does setup.
     public abstract Bet Bet(BotView v);
 

@@ -16,7 +16,6 @@ public enum EntityKind
     Bullet,
     EnergyBall,
     SpitShot,       // the spitter plant's shot (SpitProjectile): an EnergyBall that hits like S1 and bursts
-    StickyGrenade,
     LobbedArea,
     MassBall,       // eruption payload — coasting ball of build mass (see MassBall.cs)
     PullPoint,      // block-grab pulling point: owns the peel group + carried orb (see PullPointEntity.cs)
@@ -29,7 +28,6 @@ public enum EntityKind
     // Add new variants here as you draft new enemy types — names are the
     // single source of truth for snapshot identity across hosts and replays.
     Skirmisher,
-    Bombardier,
 
     // Gauntlet trio (Levels/gauntlet.json, Stages "gauntlet"). Each is a
     // registered EnemyBlueprint — see EnemyFactory.RegisterBuiltIns.
@@ -165,9 +163,29 @@ public enum EntityKind
     // block-eater may end up as tile tables (§9) — their kinds are reserved regardless.
     PlantSpitter,
     PlantSnapper,
-    PlantThorns,
     PlantSiegePod,
-    PlantBlockEater,
+
+    // ── Tutorial props (Plans/TUTORIAL_PLAN.md, Entities/Tutorial/) ─────────────
+    // All reserved up front so the parallel parcels never fight over this enum. Each is
+    // rehydrated by one of the three per-parcel factories (TutorialGateFactory /
+    // TutorialDummyFactory / TutorialTrapFactory), which EntityFactory.Rehydrate consults.
+    // Gates
+    TutorialDoor,         // tile-writing door: opens (clears its cells) when its channel fires, latches open
+    TutorialCrystal,      // strike target; a signal source, optionally filtered by hit properties
+    TutorialPlate,        // pressure plate; a signal source while a block or a body rests on it
+    TutorialCheckpoint,   // moves Simulation.RespawnPoint when the player first enters it
+    TutorialExit,         // end-of-stage trigger -> Simulation.OnStageExit
+    // Dummies
+    TutorialComboDummy,   // heals instantly unless three hits land as one chain
+    TutorialShieldDummy,  // only a stunning hit (guard retaliate) hurts it
+    TutorialThrowDummy,   // weighted grabbable body; returns home if lost
+    TutorialBouncePod,    // rooted pogo target
+    TutorialRegrowPod,    // pops and regrows; its group signals only while ALL are popped
+    // Traps
+    TutorialDartTrap,     // fires a guardable dart on a fixed rhythm
+    TutorialDart,
+    TutorialGrapeshot,    // slow-charging launcher: a guard-breaking fan that terrain stops
+    TutorialPellet,
 }
 
 public static class EntityKinds

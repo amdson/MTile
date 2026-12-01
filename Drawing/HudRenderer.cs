@@ -6,43 +6,34 @@ namespace MTile;
 
 // Screen-space HUD: the always-on player panel (health / blocks) bottom-left,
 // plus the cursor marker, state/action/anim debug text, the block-picker swatches and
-// the build-meter bars. Owns its own SpriteBatch.Begin/End pass (untransformed, screen
-// pixels) — call Draw once per frame after the world-space passes have ended.
+// the build-meter bars. Draws into the caller's open screen-space SpriteBatch.
 public sealed class HudRenderer
 {
+    private static readonly TileType[] PickableTypes = { TileType.Stone, TileType.Dirt, TileType.Sand, TileType.Foam };
+    private static readonly SeedKind[] AllSeeds = (SeedKind[])Enum.GetValues(typeof(SeedKind));
+    private static readonly string[]   SlotDigits = { "1", "2", "3", "4", "5", "6", "7", "8", "9" };
+
     private readonly DrawContext     _draw;
     private readonly SpriteBatch     _spriteBatch;
     private readonly Texture2D       _pixel;
     private readonly SpriteFont      _debugFont;
-    private readonly GraphicsDevice  _graphicsDevice;
 
-    public HudRenderer(DrawContext draw, SpriteFont debugFont, GraphicsDevice graphicsDevice)
+    public HudRenderer(DrawContext draw, SpriteFont debugFont)
     {
-        _draw           = draw;
-        _spriteBatch    = draw.SpriteBatch;
-        _pixel          = draw.Pixel;
-        _debugFont      = debugFont;
-        _graphicsDevice = graphicsDevice;
+        _draw        = draw;
+        _spriteBatch = draw.SpriteBatch;
+        _pixel       = draw.Pixel;
+        _debugFont   = debugFont;
     }
 
-    // `player` / `animator` are the player THIS client controls (the joiner is P2), and
-    // `mouseScreen` is this machine's cursor. Never read sim.Player or the sim's input
-    // here: those are P1's, so in a match both screens showed the host's health, blocks
-    // and charge ring.
-    //
-    // `others` are every other player in the match (labelled "P1", "P2", …), drawn as a
-    // stack of health bars top-left — empty outside a fight.
-    public void Draw(PlayerCharacter player, CharacterAnimator animator, Point mouseScreen,
+    public void Draw(Viewport vp, PlayerCharacter player, CharacterAnimator animator, Point mouseScreen,
                      System.Collections.Generic.IReadOnlyList<(string Label, PlayerCharacter Player)> others = null,
                      bool debugText = true)
     {
-        _spriteBatch.Begin();
         _spriteBatch.Draw(_pixel, new Rectangle(mouseScreen.X - 2, mouseScreen.Y - 2, 5, 5), Color.Red);
         DrawAvalancheCharge(player, mouseScreen);
         DrawCrystalCooldown(player, mouseScreen);
-        // Always on: health and blocks are what the player steers by, so unlike the
-        // readouts below they are not behind a GameConfig debug flag.
-        DrawPlayerHud(player);
+        DrawPlayerHud(vp, player);
         int top = DrawOtherPlayers(others);
         if (debugText)
         {
@@ -50,24 +41,17 @@ public sealed class HudRenderer
             _spriteBatch.DrawString(_debugFont, player.CurrentActionName, new Vector2(8, top + 24), Color.White);
             _spriteBatch.DrawString(_debugFont, $"Anim: {animator.State.Clip}", new Vector2(8, top + 40), Color.Aqua);
         }
-        DrawBlockPickerHud(player);
-        DrawBuildMetersHud(player);
-
-        _spriteBatch.End();
+        DrawBlockPickerHud(vp, player);
+        DrawBuildMetersHud(vp, player);
     }
 
-    // Build economy readout, under the block picker. Two stacked bars — the reservoir and
-    // the working pool — because both live on time horizons the player cannot otherwise
-    // reason about: a reservoir that drains while you hold a button is invisible without
-    // this. The third pool, the eruption charge, is NOT here: it moved to the ring around
-    // the cursor (DrawAvalancheCharge), which is where that mechanic actually happens.
-    private void DrawBuildMetersHud(PlayerCharacter player)
+    private void DrawBuildMetersHud(Viewport vp, PlayerCharacter player)
     {
         var m = player.Abilities.Meters;
 
         const int BarW = 126, BarH = 7, Gap = 4;
         const int RightPadding = 12;
-        int x = _graphicsDevice.Viewport.Width - RightPadding - BarW;
+        int x = vp.Width - RightPadding - BarW;
         // Below the picker swatches (8 + 24), their key digits (+4) and the bar's name line
         // (+16, ~16 tall): at 8 + 24 + 18 the bars sat ON the name line ("Dirt" / "Seed:
         // Spitter (19)"), and the "res"/"mov" tags over its first letters.
@@ -90,9 +74,9 @@ public sealed class HudRenderer
     // Top-right block-picker indicator: 24x24 swatches in a row, one per pickable
     // TileType plus a fifth for the spike overlay, the selected one brightened and
     // outlined, with 1-5 labels.
-    private void DrawBlockPickerHud(PlayerCharacter player)
+    private void DrawBlockPickerHud(Viewport vp, PlayerCharacter player)
     {
-        var types = new[] { TileType.Stone, TileType.Dirt, TileType.Sand, TileType.Foam };
+        var types = PickableTypes;
         const int Slots = 5;   // the four materials + spikes
 
         const int SwatchSize    = 24;
@@ -101,7 +85,7 @@ public sealed class HudRenderer
         const int TopPadding    = 8;
         const int LabelOffset   = SwatchSize + 4;
 
-        int viewportW = _graphicsDevice.Viewport.Width;
+        int viewportW = vp.Width;
         int totalW    = Slots * SwatchSize + (Slots - 1) * SwatchGap;
         int x0        = viewportW - RightPadding - totalW;
         int y0        = TopPadding;
@@ -121,15 +105,10 @@ public sealed class HudRenderer
             var fill = selected ? col : new Color((int)(col.R * 0.4f), (int)(col.G * 0.4f), (int)(col.B * 0.4f));
             _spriteBatch.Draw(_pixel, new Rectangle(x, y0, SwatchSize, SwatchSize), fill);
 
-            var border = selected ? Color.White : new Color(80, 80, 80);
-            _spriteBatch.Draw(_pixel, new Rectangle(x,                  y0,                  SwatchSize, 1), border);
-            _spriteBatch.Draw(_pixel, new Rectangle(x,                  y0 + SwatchSize - 1, SwatchSize, 1), border);
-            _spriteBatch.Draw(_pixel, new Rectangle(x,                  y0,                  1, SwatchSize), border);
-            _spriteBatch.Draw(_pixel, new Rectangle(x + SwatchSize - 1, y0,                  1, SwatchSize), border);
+            Frame(x, y0, SwatchSize, SwatchSize, selected ? Color.White : new Color(80, 80, 80));
             if (isSpikeSlot) SpikeGlyph(x, y0, SwatchSize, selected ? Color.White : new Color(150, 150, 150));
 
-            string keyLabel = (i + 1).ToString();
-            _spriteBatch.DrawString(_debugFont, keyLabel,
+            _spriteBatch.DrawString(_debugFont, SlotDigits[i],
                 new Vector2(x + SwatchSize / 2f - 4, y0 + LabelOffset),
                 selected ? Color.White : new Color(160, 160, 160));
         }
@@ -138,12 +117,9 @@ public sealed class HudRenderer
             new Vector2(x0, y0 + LabelOffset + 16), Color.White);
     }
 
-    // The seed bar (F swaps to it): one swatch per SeedKind in key order, a sprout glyph on
-    // each, the selected one bright and outlined, with its name and price underneath. Seeds
-    // whose milestone has not landed yet are drawn crossed out.
     private void DrawSeedPickerHud(PlayerCharacter player, int x0, int y0, int size, int gap, int labelOffset)
     {
-        var seeds = (SeedKind[])Enum.GetValues(typeof(SeedKind));
+        var seeds = AllSeeds;
         var team = PlantPalette.Team(player.Team);
         for (int i = 0; i < seeds.Length; i++)
         {
@@ -153,16 +129,12 @@ public sealed class HudRenderer
             var col = PlantPalette.SeedSwatch(k);
             var fill = selected ? col : new Color((int)(col.R * 0.4f), (int)(col.G * 0.4f), (int)(col.B * 0.4f));
             _spriteBatch.Draw(_pixel, new Rectangle(x, y0, size, size), fill);
-            var border = selected ? team : new Color(80, 80, 80);
-            _spriteBatch.Draw(_pixel, new Rectangle(x,            y0,            size, 1), border);
-            _spriteBatch.Draw(_pixel, new Rectangle(x,            y0 + size - 1, size, 1), border);
-            _spriteBatch.Draw(_pixel, new Rectangle(x,            y0,            1, size), border);
-            _spriteBatch.Draw(_pixel, new Rectangle(x + size - 1, y0,            1, size), border);
+            Frame(x, y0, size, size, selected ? team : new Color(80, 80, 80));
             SeedGlyph(k, x, y0, size, selected ? Color.White : new Color(150, 150, 150));
             if (!SeedPlanting.IsImplemented(k))
                 for (int d = 2; d < size - 2; d++)
                     _spriteBatch.Draw(_pixel, new Rectangle(x + d, y0 + d, 1, 1), new Color(40, 40, 40));
-            _spriteBatch.DrawString(_debugFont, (i + 1).ToString(),
+            _spriteBatch.DrawString(_debugFont, SlotDigits[i],
                 new Vector2(x + size / 2f - 4, y0 + labelOffset),
                 selected ? Color.White : new Color(160, 160, 160));
         }
@@ -354,9 +326,8 @@ public sealed class HudRenderer
     private const int   HealthBarH   = 12;
     private const int   SwatchS      = 14;
 
-    private void DrawPlayerHud(PlayerCharacter player)
+    private void DrawPlayerHud(Viewport vp, PlayerCharacter player)
     {
-        var vp = _graphicsDevice.Viewport;
         int blocksH  = Math.Max(SwatchS, _debugFont.LineSpacing);
 
         int y = vp.Height - PanelBottom - blocksH;

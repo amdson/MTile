@@ -55,7 +55,12 @@ public sealed class GameAudio
 
     public void BeginFrame() => _mixer.BeginFrame();
     public void EndFrame(Vector2 listener, float dt) => _mixer.EndFrame(listener, dt);
-    public void StopAll() => _mixer.StopAll();
+    public void StopAll()
+    {
+        _mixer.StopAll();
+        _struckHitIds.Clear();
+        _struckOrder.Clear();
+    }
 
     // ── Edge-triggered ──────────────────────────────────────────────────────────
     // One case per PresentationKind. Adding a sound to an existing event is a line here.

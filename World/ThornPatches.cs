@@ -9,8 +9,8 @@ namespace MTile;
 // a live patch asks ChunkMap.TryRequestSpike for ONE more spike on an open cell beside
 // one of its cells that touches solid (the ordinary spike rule: any material), nearest
 // the seed first. Thorn cells are spike tiles in every other respect: Tile.Team, the
-// TileSpikeSeeds arming telegraph, SpikeContactSystem contact damage, knocked off by any
-// hit, dropped when their last support breaks.
+// TileSpikeSeeds arming telegraph, SpikeContactSystem contact damage, worn off by attacks
+// (TileSpikeWear: two pokes or one heavier hit), dropped when their last support breaks.
 //
 // What this table adds over a plain spike:
 //   • spreading, under caps (per patch, per team) — Tick;
@@ -76,7 +76,7 @@ public sealed class ThornPatches
     public int PatchCount => _patches.Count;
     public IReadOnlyList<Patch> Patches => _patches;
     // Order unspecified; consumers must be order-independent (checksum XOR, renderer).
-    public IEnumerable<KeyValuePair<(int gtx, int gty), int>> CellEntries => _cells;
+    public Dictionary<(int gtx, int gty), int> CellEntries => _cells;
 
     public bool IsThornCell(int gtx, int gty) => _cells.ContainsKey((gtx, gty));
 
@@ -246,12 +246,16 @@ public sealed class ThornPatches
 
     // ── Snapshot / restore ──────────────────────────────────────────────────────
     // Value data throughout (Patch is a struct), so array/dictionary copies are deep.
-    public Data Capture() => new()
+    public Data Capture()
     {
-        Patches = _patches.ToArray(),
-        Cells   = new Dictionary<(int gtx, int gty), int>(_cells),
-        NextId  = _nextId,
-    };
+        if (_patches.Count == 0 && _cells.Count == 0 && _nextId == 1) return null;
+        return new Data
+        {
+            Patches = _patches.Count == 0 ? null : _patches.ToArray(),
+            Cells   = _cells.Count == 0 ? null : new Dictionary<(int gtx, int gty), int>(_cells),
+            NextId  = _nextId,
+        };
+    }
 
     public void Restore(Data src)
     {

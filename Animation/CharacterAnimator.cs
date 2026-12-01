@@ -15,7 +15,7 @@ namespace MTile;
 public enum AnimClip { Idle, Walk, WalkBack, Crouch, CrouchWalk, 
 DuckUnder, Jump, Fall, Parkour, Run, WallSlide, Hang, Hitstun, 
 Tumble, WallJumpKick, DoubleJump, RunTurn, Land, LedgeJump, 
-Dropdown, Mantle, ArcJump, LedgePull, StepUp, Stairs, Dash, Skid, CrouchSkid, Apex, LandHard, Leap, RunStop }
+Dropdown, Mantle, ArcJump, LedgePull, StepUp, Stairs, Dash, Skid, CrouchSkid, Apex, LandHard, Leap, RunStop, LegTuck }
 
 // The animation-side state, deliberately separate from any character/sim state.
 // The animator owns and evolves this; it is the "previous state" the animator is
@@ -38,10 +38,7 @@ public struct CharacterAnimState
 // lever arm — lives in the partial CharacterAnimator.Constraints.cs.
 public sealed partial class CharacterAnimator
 {
-    // --- tuning (first-draft constants; no real velocity matching yet) ---
-    // (The Walk/Run speed thresholds live in GroundLocomotionDriver — clip selection policy
-    //  moved into the move drivers; see Animation/MoveDriver.cs.)
-    private const float PhasePerPixel       = 0.010f; // legacy fallback: cycles/sec per px/s
+    // --- tuning ---
     private const float IdleBobHz           = 0.30f;  // breathing cycles/sec
     // Pose-follow rate (1/sec). No longer a BlendToward ease — the smoothing lives INSIDE the
     // solve (polish item 1): each frame these rates become the per-bone smoothness weights
@@ -112,8 +109,8 @@ public sealed partial class CharacterAnimator
     // Support band shared with NoPenetrationConstraint.SkipPair — documented on SolveProblem.
     private const float ContactSupportBand = SolveProblem.ContactSupportBand;
     // Variable layout of x (documented on SolveProblem).
-    private const int IdxPhi = SolveProblem.IdxPhi, IdxDy = SolveProblem.IdxDy,
-                      IdxDx = SolveProblem.IdxDx, IdxTheta0 = SolveProblem.IdxTheta0;
+    private const int IdxDy = SolveProblem.IdxDy, IdxDx = SolveProblem.IdxDx,
+                      IdxTheta0 = SolveProblem.IdxTheta0;
     // Whether any surface can plausibly engage this frame (sample.SurfacesNear) — gates the
     // off-locomotion static solve so dormant terrain planes don't defeat the fast path.
     private bool _surfacesNear;
@@ -164,10 +161,8 @@ public sealed partial class CharacterAnimator
 
     // Overlay motion layers composed onto the base pose (Phase 4): the compositor lives in
     // OverlayStack (an ordered stack of crossfading slots — slot 0 is the privileged Action-FSM
-    // overlay; slots 1+ serve driver requests). _baseBlend ALIASES the stack's Π(1−w) array —
-    // same object — so the analytic Jacobian's Δφ attenuation reads it with no copy.
+    // overlay; slots 1+ serve driver requests).
     private readonly OverlayStack _overlays;
-    private readonly float[] _baseBlend;            // alias of _overlays.BaseBlend (per-bone Π(1−w))
 
     // The settle: the last attack overlay seen, held so its SettleShare tail can play down
     // the recovery countdown after the action itself has exited (the FSM is in
@@ -256,9 +251,6 @@ public sealed partial class CharacterAnimator
     private int _aimBoneL, _aimBoneR;            // this frame's aim pair (the clip's AimFrom → AimTo, else the hands)
     private int _aimBoneR2 = -1;                 // the clip's optional second aimed tip (AimTo2)
     private readonly int _aimHandL, _aimHandR;   // the default pair: the L→R hands
-
-    // Cached bone indices (resolved once).
-    private readonly int _hip, _chest;
 
     public Skeleton           Skeleton => _skeleton;
     public SkeletonPose       Pose     => _pose;
@@ -379,10 +371,8 @@ public sealed partial class CharacterAnimator
         _lambdaSmooth = new float[rig.Count];
         _easeB        = new float[rig.Count];
         _overlays  = new OverlayStack(rig, _regionMasks);
-        _baseBlend = _overlays.BaseBlend;   // alias — the Jacobian reads the stack's array directly
 
         int I(string n) => rig.IndexOf(n);
-        _hip = I("hip"); _chest = I("chest");
         _aimHandL = _aimBoneL = I("arm_l_lower"); _aimHandR = _aimBoneR = I("arm_r_lower");   // the stab-aim hand pair
 
         // Variables: Δφ + the root offset d = (δ, d.x) + per-bone Δθ (rig.Count), with a
@@ -426,7 +416,7 @@ public sealed partial class CharacterAnimator
             _isCore[i] = nm == "hip" || nm == "chest" || nm == "head";
         }
         // The problem's per-animator constants (everything else is frozen per solve).
-        _problem.Overlays  = _overlays;  _problem.BaseBlend    = _baseBlend;
+        _problem.Overlays  = _overlays;
         _problem.Scale     = scale;      _problem.InvCharLen   = _invCharLen;
         _problem.IsCore    = _isCore;    _problem.LambdaSmooth = _lambdaSmooth;
         _problem.AimBoneL  = _aimBoneL;  _problem.AimBoneR     = _aimBoneR;
@@ -827,14 +817,16 @@ public sealed partial class CharacterAnimator
 
         _curDoc  = anim;
         _curComT = SampleT(anim, in s);
-        AnimationSampler.SampleSmooth(anim, _curComT, _kfA, _kfB, _kfC, _kfD, _target);
-
-        // 3.5 Paint the resolved overlay stack onto the base pose (Phase 4 motion layer).
-        //     The stack was frozen in step 1.5 and composed identically inside the cadence
-        //     solve, so the skeleton the solver optimized is the one drawn. Runs BEFORE
-        //     lean/squash so those additive deltas stay continuous in the weight (run-slash
-        //     keeps its lean; landing mid-air-slash still squashes).
-        _overlays.Compose(_target);
+        if (_haveCorr)
+        {
+            // SolvePoseLm / SolveStaticPose already sampled + overlay-composed BasePose at _curComT.
+            _target.CopyFrom(_problem.BasePose);
+        }
+        else
+        {
+            AnimationSampler.SampleSmooth(anim, _curComT, _kfA, _kfB, _kfC, _kfD, _target);
+            _overlays.Compose(_target);
+        }
 
         // 3.6 The smoothing/correction channel — ONE of two mutually exclusive paths, both
         //     minimizing the same objective (polish item 1):
@@ -939,18 +931,6 @@ public sealed partial class CharacterAnimator
         var root = Affine2.FromTRS(worldPos, 0f, new Vector2(dir * _scale, _scale));
         var pose = (fromOverlay && _overlays.ActionBound) ? _overlays.ActionPose : _pose;
         origin = pose.ComputeWorld(root)[b].Translation;
-        return true;
-    }
-
-    // World position of a named bone's far end (origin + Length along its local +X) on
-    // the live pose — e.g. a hand at the end of a lower arm. Same root as TryBoneOrigin.
-    public bool TryBoneEnd(string name, Vector2 worldPos, int facing, out Vector2 end)
-    {
-        int b = _skeleton.IndexOf(name);
-        if (b < 0) { end = worldPos; return false; }
-        int dir = facing == 0 ? 1 : facing;
-        var root = Affine2.FromTRS(worldPos, 0f, new Vector2(dir * _scale, _scale));
-        end = _pose.ComputeWorld(root)[b].TransformPoint(new Vector2(_skeleton.Bones[b].Length, 0f));
         return true;
     }
 
@@ -1308,23 +1288,18 @@ public sealed partial class CharacterAnimator
 
     // The locomotion POSE solve: the full composite objective (planted-foot no-slip + ground
     // hold, swing targets, pins, surfaces, aim, priors) minimized over the root offset d and
-    // the per-bone Δθ by the general LM core, at the phase the timing stage already resolved
-    // (Δφ locked to 0 — the timing stage owns it; the column is removed in chunk 8's diet).
-    // NOTE (historical): only the HORIZONTAL component of a planted contact ever drove the
-    // cadence. The foot's vertical arc (lift over the stance) is intrinsic to the cycle and is
-    // reconciled by the ground-hold row + δ (see PlantedContactsConstraint).
+    // the per-bone Δθ by the general LM core, at the phase GaitTiming already resolved.
     private void SolvePoseLm(AnimationDocument clip, float phi, float phiEntry)
     {
         // (Clip/Body/Dir were placed by the caller, step 2.2, before RefreshContacts captured.)
         var cfg = _frame.Solver;
-        int n = IdxTheta0 + _skeleton.Count;  // x = [Δφ, δ, d.x, Δθ_0…]
+        int n = IdxTheta0 + _skeleton.Count;  // x = [δ, d.x, Δθ_0…]
 
-        _solveLo[IdxPhi] = 0f;                    _solveHi[IdxPhi] = 0f;   // Δφ locked — timing owns it
         _solveLo[IdxDy]  = -cfg.VertOffsetLimit;  _solveHi[IdxDy]  = cfg.VertOffsetLimit;
         _solveLo[IdxDx]  = -cfg.HorizOffsetLimit; _solveHi[IdxDx]  = cfg.HorizOffsetLimit;
         for (int i = IdxTheta0; i < n; i++) { _solveLo[i] = -cfg.AngleCorrLimit; _solveHi[i] = cfg.AngleCorrLimit; }
         Array.Clear(_solveVars, 0, n);        // d, Δθ start at 0 (baseline pose)
-        FreezeProblem(clip, phi, phiEntry, n);   // every input the rows read, incl. t_i (entry base) and û*
+        FreezeProblem(clip, phi, phiEntry);   // every input the rows read, incl. BasePose, Root, t_i and û*
         ApplyJointBounds();
 
         // Δθ starts at 0 (or the nearest legal joint angle): the smoothness prior supplies temporal
@@ -1332,20 +1307,15 @@ public sealed partial class CharacterAnimator
         // box-clamped warm seed would stick the solution at the wall.
         _ls.Minimize(_cadenceResiduals, _cadenceJacobian,
                      _solveVars.AsSpan(0, n), _solveLo.AsSpan(0, n), _solveHi.AsSpan(0, n),
-                     vectorize: _frame.Solver.CadenceVectorize);
+                     ftol: cfg.StaticFtol, vectorize: cfg.CadenceVectorize);
         CaptureBreakdown(n);
         _haveCorr = true;
     }
 
     // Off-locomotion solve (Phase 3): satisfy this frame's external pins + no-penetration
-    // surfaces on a clip with no cadence to drive. Δφ is LOCKED (box [0,0]) — there is no
-    // planted-foot no-slip here — so only δ (the body bob) and the per-bone Δθ (the IK that
-    // bends limbs off a wall / onto a pin) move. The base pose is sampled at the SAME phase /
-    // clip-time step 3 draws at, so the solved Δθ line up when applied there. Mirrors
-    // SolvePoseLm's root construction (com baseline so capture/solve/draw share a frame).
-    // Dormancy slack for the static solve's pre-check: a masked tip must press past its
-    // plane by more than this (px) before the LM solve engages. Sub-pixel sink for one
-    // frame is invisible; the solve, once it runs, still resolves to the full margin.
+    // surfaces on a clip with no cadence to drive. Only d = (δ, d.x) and the per-bone Δθ
+    // move. The base pose is sampled at the SAME phase / clip-time step 3 draws at, so the
+    // solved Δθ line up when applied there.
     private const float StaticSolveSlack = 0.75f;
 
     private void SolveStaticPose(AnimationDocument anim, in CharacterAnimSample s)
@@ -1357,26 +1327,16 @@ public sealed partial class CharacterAnimator
         _problem.Clip = anim; _problem.Body = s.Position; _problem.Dir = s.Facing == 0 ? 1 : s.Facing;
         var root = SolveForward.RootAt(_problem, _problem.TimeAt(phi));   // the dormancy pre-check below reads it directly
         int n = IdxTheta0 + _skeleton.Count;
-        _solveLo[IdxPhi] = 0f;                    _solveHi[IdxPhi] = 0f;   // Δφ locked — no cadence here
         _solveLo[IdxDy]  = -cfg.VertOffsetLimit;  _solveHi[IdxDy]  = cfg.VertOffsetLimit;
         _solveLo[IdxDx]  = -cfg.HorizOffsetLimit; _solveHi[IdxDx]  = cfg.HorizOffsetLimit;
         for (int i = IdxTheta0; i < n; i++) { _solveLo[i] = -cfg.AngleCorrLimit; _solveHi[i] = cfg.AngleCorrLimit; }
         Array.Clear(_solveVars, 0, n);
         // Dormancy gate (perf). With no pins and no aim, the only geometric rows are the
         // no-pen half-planes — and those are margin-0/inactive on almost every frame the
-        // body merely stands NEAR terrain (feet resting at gap ≈ 0 keep the engage band
-        // lit permanently). Running the LM solve then just re-derives the closed-form
-        // ease at ~40× the cost, every grounded frame — the per-frame hitch that made
-        // mass terrain destruction lag (a fresh crater puts every limb "near" a face).
-        // One forward pass decides: solve only when some masked tip actually presses
-        // past its plane; otherwise leave _haveCorr false → step 3.6's fast path.
+        // body merely stands NEAR terrain. One forward pass decides: solve only when some
+        // masked tip actually presses past its plane; otherwise leave _haveCorr false.
         if (_pins.Count == 0 && !_aimActive)
         {
-            // Evaluate at the pose the FAST PATH would draw (sample → compose → ease
-            // toward emitted, step 3.6's else-branch) — not the raw x = 0 sample: the
-            // clip may plant tips slightly past a plane before the smoothness ease pulls
-            // them back to last frame's (already-solved, clear) emitted pose. Checking
-            // the drawn candidate makes skip ⇒ the drawn pose really is clear.
             AnimationSampler.SampleSmooth(anim, _problem.TimeAt(phi), _kfA, _kfB, _kfC, _kfD, _scratch);
             _overlays.Compose(_scratch);
             if (_haveEmitted)
@@ -1396,7 +1356,7 @@ public sealed partial class CharacterAnimator
                     worst = MathF.Max(worst, pen);
             if (worst <= StaticSolveSlack) return;   // all rows dormant — nothing to solve
         }
-        FreezeProblem(anim, phi, phi, n);
+        FreezeProblem(anim, phi, phi);
         ApplyJointBounds();
 
         _ls.Minimize(_cadenceResiduals, _cadenceJacobian,
@@ -1414,10 +1374,9 @@ public sealed partial class CharacterAnimator
         bool any = false;
         foreach (var b in _skeleton.Bones) any |= b.MinRotation.HasValue;
         if (!any) return;
-        SolveForward.Run(_problem, _solveVars, _eval);
         for (int i = 0; i < _skeleton.Count; i++)
         {
-            float angle = _eval.Pose.Local[i].Rotation;
+            float angle = _problem.BasePose.Local[i].Rotation;
             if (!_skeleton.Bones[i].RotationBounds(angle, out float min, out float max)) continue;
             int v = IdxTheta0 + i;
             float nearest = Math.Clamp(angle, min, max) - angle;
@@ -1428,17 +1387,10 @@ public sealed partial class CharacterAnimator
     }
 
     // FREEZE this solve's problem (SolveProblem.cs): copy every input a residual or Jacobian may
-    // read — the geometric rows (contacts, planner swing targets, pins, surfaces, the aim), the
-    // config snapshot, the prior anchors — then capture the two reference-pose targets (t_i, û*)
-    // off the x = 0 forward pass. The placement (Clip/Body/Dir) is the caller's: it was set
-    // before RefreshContacts captured its targets in that frame. `n` = the variable count, and
-    // _solveVars must be all-zero (the reference-pose captures evaluate it). After this nothing
-    // writes _problem until the solve ends; the forward pass and every block are pure in it.
-    // `phiEntry` is the phase the frame ENTERED with (before the timing stage advanced it):
-    // the smoothness targets t_i are measured against the base pose there, so this frame's
-    // clip playback (base(φ) − base(φ_entry)) stays free of the smoothing rows — charging it
-    // was the absolute-pose smoothing that dragged the cadence (ThetaSmoothnessConstraint).
-    private void FreezeProblem(AnimationDocument clip, float phi, float phiEntry, int n)
+    // read — geometric rows, config snapshot, prior anchors — and sample + overlay-compose the
+    // constant BasePose and Root ONCE for the entire solve (phase is fixed). Also captures the
+    // smoothness targets t_i (against phiEntry) and aim target û* off the Δθ=0 pose.
+    private void FreezeProblem(AnimationDocument clip, float phi, float phiEntry)
     {
         var p = _problem;
         p.Clip = clip; p.Phi = phi;
@@ -1452,15 +1404,30 @@ public sealed partial class CharacterAnimator
             if (_frame.Solver.SwingTargetsEnabled && pl.State == FootPlanState.Swing && pl.HasSupport)
                 p.Swings.Add((pl.Bone, pl.Target));
         }
-        p.AimActive      = _aimActive;
-        p.Cfg            = _frame.Solver;
-        p.EaseBase       = _easeBase;
-        p.DyEmitted      = _dyEmitted;
-        p.DxEmitted      = _dxEmitted;
-        p.Phi = phiEntry;
-        FillSmoothTargets(n);                 // freeze t_i (emitted deviation from the ENTRY base) before any residual eval
-        p.Phi = phi;
-        CaptureAimTarget(n);                  // freeze û* from the reference pose before any residual eval
+
+        int surfMask = 0;
+        for (int i = 0; i < p.Surfaces.Count; i++) surfMask |= p.Surfaces[i].BoneMask;
+        int sbCount = 0;
+        if (surfMask != 0)
+            for (int b = 0; b < _skeleton.Count; b++)
+                if (((surfMask >> b) & 1) != 0) p.SurfaceBones[sbCount++] = b;
+        p.SurfaceBoneCount   = sbCount;
+        p.SurfaceBonesFrozen = true;
+
+        p.AimActive = _aimActive;
+        p.Cfg       = _frame.Solver;
+        p.EaseBase  = _easeBase;
+        p.DyEmitted = _dyEmitted;
+        p.DxEmitted = _dxEmitted;
+
+        // Sample + compose BasePose and Root ONCE at FrozenT.
+        p.FrozenT = p.TimeAt(phi);
+        AnimationSampler.SampleSmooth(clip, p.FrozenT, _kfA, _kfB, _kfC, _kfD, p.BasePose);
+        _overlays.Compose(p.BasePose);
+        p.Root = SolveForward.RootAt(p, p.FrozenT);
+
+        FillSmoothTargets(clip, p.TimeAt(phiEntry));
+        CaptureAimTarget();
     }
 
     private int ActiveIndex(int bone)
@@ -1534,32 +1501,33 @@ public sealed partial class CharacterAnimator
     }
 
     // Freeze this solve's smoothness targets t_i = wrapAngle(emitted_i − composedEntry_i): the
-    // deviation of last frame's EMITTED pose from THIS frame's composed base at the entry phase
-    // (Δφ = Δθ = 0 — SolveForward.Run at the zeroed vars leaves that base in _eval.Pose.Local).
-    // The ThetaSmoothnessConstraint pulls each Δθ_i toward t_i, which is exactly the retired
-    // ease's "follow from where you were" — measured in DEVIATION space so clip playback is
-    // free (see the constraint's comment). Before the first drawn frame the targets are 0
-    // (rows degrade to an extra Tikhonov — harmless for one solve). Must run while _solveVars
-    // is all-zero, before the Δφ seed search evaluates any residual.
-    private void FillSmoothTargets(int n)
+    // deviation of last frame's EMITTED pose from THIS frame's composed base at the entry phase.
+    // Reuses p.BasePose directly when entryT == FrozenT (all static solves and stationary frames).
+    private void FillSmoothTargets(AnimationDocument clip, float entryT)
     {
         var t = _problem.SmoothTarget;
         if (!_haveEmitted) { Array.Clear(t, 0, _skeleton.Count); return; }
-        SolveForward.Run(_problem, _solveVars.AsSpan(0, n), _eval);   // all-zero ⇒ composed base at the entry phase
+        SkeletonPose entryPose;
+        if (entryT == _problem.FrozenT)
+            entryPose = _problem.BasePose;
+        else
+        {
+            AnimationSampler.SampleSmooth(clip, entryT, _kfA, _kfB, _kfC, _kfD, _scratch);
+            _overlays.Compose(_scratch);
+            entryPose = _scratch;
+        }
         for (int i = 0; i < _skeleton.Count; i++)
-            t[i] = MathHelper.WrapAngle(_thetaEmitted[i] - _eval.Pose.Local[i].Rotation);
+            t[i] = MathHelper.WrapAngle(_thetaEmitted[i] - entryPose.Local[i].Rotation);
     }
 
     // Freeze the aim target û* for this frame's solve: the authored reference aim (the L→R hand
-    // vector of the Δθ=0 composed pose) ROTATED by the stab's deviation from horizontal-forward
-    // f=(facing,0). Rotating the reference (rather than aiming a fixed vector) preserves the clip's
-    // windup→thrust dynamics. Called at solve start, when _solveVars is all-zero (the reference).
-    private void CaptureAimTarget(int n)
+    // vector of the Δθ=0 composed BasePose) ROTATED by the stab's deviation from horizontal-forward.
+    private void CaptureAimTarget()
     {
         if (!_aimActive) return;
-        SolveForward.Run(_problem, _solveVars.AsSpan(0, n), _eval);   // _solveVars == 0 here ⇒ Δθ=0, Δφ=0 reference pose
-        Vector2 pL = _eval.Pose.WorldOf(_aimBoneL).Translation;
-        Vector2 pR = _eval.Pose.WorldOf(_aimBoneR).Translation;
+        _problem.BasePose.ComputeWorld(_problem.Root);
+        Vector2 pL = _problem.BasePose.WorldOf(_aimBoneL).Translation;
+        Vector2 pR = _problem.BasePose.WorldOf(_aimBoneR).Translation;
         Vector2 aRef = pR - pL;
         // R takes f=(facing,0) → _aimDir: cosθ = f·d = facing·d.x, sinθ = f×d = facing·d.y (both unit).
         float c = _aimFacing * _aimDir.X, sgn = _aimFacing * _aimDir.Y;
@@ -1567,15 +1535,11 @@ public sealed partial class CharacterAnimator
         float len = rot.Length();
         _problem.AimTarget = len > 1e-6f ? rot / len : new Vector2(_aimFacing, 0f);
         if (_aimBoneR2 < 0) return;
-        Vector2 aRef2 = _eval.Pose.WorldOf(_aimBoneR2).Translation - pL;
+        Vector2 aRef2 = _problem.BasePose.WorldOf(_aimBoneR2).Translation - pL;
         Vector2 rot2 = new Vector2(aRef2.X * c - aRef2.Y * sgn, aRef2.X * sgn + aRef2.Y * c);
         float len2 = rot2.Length();
         _problem.AimTarget2 = len2 > 1e-6f ? rot2 / len2 : new Vector2(_aimFacing, 0f);
     }
-
-    private void Rot(int bone, float delta)       { if (bone >= 0) _target.Local[bone].Rotation    += delta; }
-    private void Translate(int bone, Vector2 d)    { if (bone >= 0) _target.Local[bone].Translation += d;     }
-    private void Scale(int bone, Vector2 d)        { if (bone >= 0) _target.Local[bone].Scale       += d;     }
 
     private static float Wrap01(float x) => SolveProblem.Wrap01(x);
 }

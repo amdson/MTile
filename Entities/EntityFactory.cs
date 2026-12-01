@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 
@@ -105,6 +106,12 @@ public static class EntityFactory
         if (local != null && local.TryGetValue(d.Kind, out var bp)) return new BlueprintEnemy(bp, body.Position);
         var sub = SubclassEnemy(d.Kind, body.Position);
         if (sub != null) return sub;
+        // Tutorial props (Plans/TUTORIAL_PLAN.md): one factory per build parcel, each
+        // returning null for kinds it does not own.
+        var prop = TutorialGateFactory.Rehydrate(in d, in body, hitIds)
+                ?? TutorialDummyFactory.Rehydrate(in d, in body, hitIds)
+                ?? TutorialTrapFactory.Rehydrate(in d, in body, hitIds);
+        if (prop != null) return prop;
         return d.Kind switch
         {
             EntityKind.Generic       => new Entity(new PhysicsBody(d.Polygon, body.Position) { Impact = d.Impact }, d.MaxHealth),
@@ -114,7 +121,6 @@ public static class EntityFactory
                                                                  pierce: d.Impact != null),
             EntityKind.SpitShot      => new SpitProjectile(body.Position, body.Velocity, d.HitId, d.Faction, damage: d.ProjDamage),
             EntityKind.FighterMine   => FighterMine.FromState(in d, body.Position),
-            EntityKind.StickyGrenade => new StickyGrenadeProjectile(body.Position, body.Velocity, d.HitId, d.Faction),
             EntityKind.LobbedArea    => new LobbedAreaProjectile(body.Position, body.Velocity, d.Budget, d.TileType, d.HitId, d.Faction),
             EntityKind.MassBall      => new MassBall(body.Position, body.Velocity, d.BuildMass, d.TileType, d.Faction, d.BallCrystal),
             // Driven/orb/group state is overwritten by RestoreState (incl. the sparse
@@ -142,18 +148,16 @@ public static class EntityFactory
             // Fuse position (Age) and the fired flag come back through RestoreState.
             EntityKind.ChargedBlast  => new ChargedBlast(body.Position, d.HitId),
             // Plants (Entities/Plants): the site/owner come back from EntityData.Plant, the
-            // rest through RestoreState. One line per kind — M3-M6 fill their own.
+            // rest through RestoreState.
             EntityKind.PlantSpitter    => SpitterPlant.FromState(in d, body.Position),
             EntityKind.PlantSnapper    => SnapperPlant.FromState(in d, body.Position),
-            // EntityKind.PlantThorns     => ThornsPlant.FromState(in d, body.Position),     // milestone M4
             EntityKind.PlantSiegePod   => SiegePodPlant.FromState(in d, body.Position),
-            // EntityKind.PlantBlockEater => BlockEaterPlant.FromState(in d, body.Position), // milestone M6
             _ when EnemyFactory.IsRegistered(d.Kind) => EnemyFactory.Create(d.Kind, body.Position),
             // A fighter kind that is NOT registered (an arena slot the caller never
             // filled) must not fall through to a generic entity — Create throws with
             // the kind's name, which is the loud failure a missing blueprint deserves.
             _ when EntityKinds.IsFighter(d.Kind)     => EnemyFactory.Create(d.Kind, body.Position),
-            _                        => new Entity(new PhysicsBody(d.Polygon, body.Position) { Impact = d.Impact }, d.MaxHealth),
+            _ => throw new InvalidOperationException($"EntityFactory.Rehydrate: unhandled EntityKind.{d.Kind}."),
         };
     }
 }

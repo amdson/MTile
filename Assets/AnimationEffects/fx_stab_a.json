@@ -1,0 +1,131 @@
+{
+ "frames": [
+  {
+   "filename": "fx_stab_a 0",
+   "frame": {
+    "x": 1,
+    "y": 1,
+    "w": 151,
+    "h": 159
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 17,
+    "y": 56,
+    "w": 151,
+    "h": 159
+   },
+   "sourceSize": {
+    "w": 301,
+    "h": 248
+   },
+   "duration": 17
+  },
+  {
+   "filename": "fx_stab_a 1",
+   "frame": {
+    "x": 154,
+    "y": 1,
+    "w": 301,
+    "h": 247
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 301,
+    "h": 247
+   },
+   "sourceSize": {
+    "w": 301,
+    "h": 248
+   },
+   "duration": 67
+  },
+  {
+   "filename": "fx_stab_a 2",
+   "frame": {
+    "x": 457,
+    "y": 1,
+    "w": 235,
+    "h": 132
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 38,
+    "y": 80,
+    "w": 235,
+    "h": 132
+   },
+   "sourceSize": {
+    "w": 301,
+    "h": 248
+   },
+   "duration": 33
+  },
+  {
+   "filename": "fx_stab_a 3",
+   "frame": {
+    "x": 694,
+    "y": 1,
+    "w": 192,
+    "h": 16
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 38,
+    "y": 144,
+    "w": 192,
+    "h": 16
+   },
+   "sourceSize": {
+    "w": 301,
+    "h": 248
+   },
+   "duration": 33
+  }
+ ],
+ "meta": {
+  "app": "scripts/import-strip.py",
+  "image": "fx_stab_a.png",
+  "format": "RGBA8888",
+  "size": {
+   "w": 887,
+   "h": 249
+  },
+  "scale": "0.5",
+  "frameTags": [
+   {
+    "name": "fx_stab_a",
+    "from": 0,
+    "to": 3,
+    "direction": "forward"
+   }
+  ],
+  "slices": [
+   {
+    "name": "pivot",
+    "color": "#0000ffff",
+    "keys": [
+     {
+      "frame": 0,
+      "bounds": {
+       "x": 50,
+       "y": 152,
+       "w": 1,
+       "h": 1
+      },
+      "pivot": {
+       "x": 0,
+       "y": 0
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

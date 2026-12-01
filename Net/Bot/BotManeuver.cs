@@ -26,6 +26,11 @@ public abstract class BotManeuver
     // Frames after this maneuver finishes before it may be Scored again.
     public virtual int Cooldown => 30;
 
+    // True for a maneuver whose purpose is to start a hit on the opponent (slashes, stabs,
+    // grabs, thrown blocks, waves, offensive traps). AttackPacing stretches only these;
+    // movement, spacing, guard/parry, escapes, dodges and terrain defence stay false.
+    public virtual bool IsAttack => false;
+
     // True ⇒ the brain applies no chase/backoff while this runs; the maneuver writes
     // all movement keys itself. Legacy brains (Brawler, Citadel, Riposte, Rampart) read
     // this; under BotController the three members below are what count.

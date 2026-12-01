@@ -62,26 +62,26 @@ public static class PlantTuning
     public const float BodyHalf            = 4.5f;
 
     // ── Costs (meter units, BuildMeters — §6.1 "one meter") ────────────────
-    // Derived from stone's loaded build cost, as spikes are, so a material retune keeps
-    // the relative price. A spitter is about ten stone tiles.
-    public const float SpitterCostInStone    = 10f;
-    public const float SnapperCostInStone    = 12f;
-    public const float ThornsCostInStone     = 8f;
-    public const float SiegePodCostInStone   = 16f;
-    public const float BlockEaterCostInStone = 12f;
+    // Plain meter units, NOT multiples of a block price: retuning stone in
+    // material_strengths.json must not move seed prices (2026-11-20 — the stone price
+    // doubled and took every seed with it; the siege pod went to 64 against the 48-unit
+    // working pool, BuildMeters.MoveMax, and could not be planted at all). The numbers are
+    // the scale the seeds were tuned on (stone at 1.94), rounded.
+    public const float SpitterCost    = 20f;
+    public const float SnapperCost    = 24f;
+    public const float ThornsCost     = 16f;
+    public const float SiegePodCost   = 32f;
+    public const float BlockEaterCost = 24f;
 
-    public static float CostInStone(SeedKind kind) => kind switch
+    public static float CostFor(SeedKind kind) => kind switch
     {
-        SeedKind.Spitter    => SpitterCostInStone,
-        SeedKind.Snapper    => SnapperCostInStone,
-        SeedKind.Thorns     => ThornsCostInStone,
-        SeedKind.SiegePod   => SiegePodCostInStone,
-        SeedKind.BlockEater => BlockEaterCostInStone,
-        _                   => SpitterCostInStone,
+        SeedKind.Spitter    => SpitterCost,
+        SeedKind.Snapper    => SnapperCost,
+        SeedKind.Thorns     => ThornsCost,
+        SeedKind.SiegePod   => SiegePodCost,
+        SeedKind.BlockEater => BlockEaterCost,
+        _                   => SpitterCost,
     };
-
-    public static float CostFor(SeedKind kind)
-        => CostInStone(kind) * MaterialStrengths.BuildCostFor(TileType.Stone);
 
     // ── Spitter (§4.1) ──────────────────────────────────────────────────────
     public const float SpitterGrowSeconds    = 12f;
@@ -115,8 +115,12 @@ public static class PlantTuning
     // ── Siege pod (§4.4; the shot itself is tuned in SiegeBlast) ────────────
     public const float SiegePodGrowSeconds   = 6f;                // growth = telegraph; fires on ripening
     public const float SiegePodChargeSeconds = 1.5f;              // last stretch of growth: the urgent tell
-    public const float SiegePodHealth        = 1.5f;              // mature pool; it fires on maturing, so in
-                                                                  // practice it lives on SeedlingHealth
+    public const float SiegePodHealth        = 1.5f;              // mature pool (it fires on maturing)
+    // The pod's health WHILE GROWING — its whole life, since it fires the moment it ripens.
+    // Its own number rather than the shared 0.5 SeedlingHealth, which one poke took off:
+    // 1.5 survives S1 + S2 (0.55) and falls to about three mids or two heavies inside the
+    // 6 s growth (2026-11-20).
+    public const float SiegePodSeedlingHealth = 1.5f;
     public const int   SiegePodPerPlayer     = 1;                 // alive at once, per player
     public const float SiegePodFireLinger    = 0.35f;             // render-only Fire pose after the shot (unhittable)
     public const float SiegePodMinDrag       = 0.5f * Chunk.TileSize;   // shorter drag ⇒ the default aim

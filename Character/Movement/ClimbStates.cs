@@ -80,6 +80,8 @@ public abstract class ClimbManeuverBase : MovementState
         var corridor = ctx.GetCorridor(_dir);
         if (!corridor.TryFirstRise(out var rise)) return false;
         if (rise.Delta < RiseBandMin || rise.Delta > RiseBandMax) return false;
+        // Bid only on a lip that has not just beaten a climb with this direction held.
+        if (abilities.FailedLipDir == _dir && abilities.FailedLip == rise.Pos) return false;
 
         // A climb lands to STAY. A landing under a low ceiling is fine when it
         // is a PLATEAU (the corridor's crouch-raised gate exists for exactly
@@ -121,7 +123,7 @@ public abstract class ClimbManeuverBase : MovementState
                                      MathF.Min(ctx.Body.Velocity.Y, -vy0));
         float entrySpeed = MathF.Max(_dir * ctx.Body.Velocity.X, cfg.MaxWalkSpeed);
 
-        ManeuverCorrector.Run(ctx, probe, _dir, entrySpeed, default, out int rowCount,
+        ManeuverCorrector.Run(ctx, probe, _dir, entrySpeed, out int rowCount,
                               FeasibilityIterations);
         if (Delivers(ctx, rowCount > 0 ? s.TickDv : null, entrySpeed, rise, targetY)) return true;
 
@@ -203,7 +205,6 @@ public abstract class ClimbManeuverBase : MovementState
         vars.MantleTargetY   = corridor.ClimbTargetY(rise.Column);
         vars.MantleEntryY    = ctx.Body.Position.Y;
         vars.EntrySpeed      = MathF.Max(_dir * ctx.Body.Velocity.X, cfg.MaxWalkSpeed);
-        vars.ManeuverChannelPrev = default;
         // The climb's clip, retargeted: Entry = where the climb starts; Gate = just
         // past the completion line (half a radius past the lip) and a couple of px
         // BELOW the standing line, so the arc ends inside StandingState's ground-
@@ -245,6 +246,16 @@ public abstract class ClimbManeuverBase : MovementState
         // Drop captured trajectories with the maneuver — the overlay must not keep
         // drawing a stale plan after the state hands the body off.
         if (ctx.Corrector is { } s) { s.ReferenceCount = 0; s.BeginFrame(); }
+
+        // Left without getting past the lip while the direction is still held: the climb
+        // did not deliver (bonked, timed out, slid back). Remember the lip so the family
+        // does not fire on it again every frame; releasing the direction clears it.
+        bool past = _dir * (ctx.Body.Position.X - vars.MantleCorner.X) > 0f;
+        if (!past && ctx.Intent.CurrentHorizontal == _dir)
+        {
+            abilities.FailedLip    = vars.MantleCorner;
+            abilities.FailedLipDir = _dir;
+        }
     }
 
     // The ballistic hop that just reaches the gate height + ArcJumpApexMargin.

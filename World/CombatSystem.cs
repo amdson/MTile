@@ -240,14 +240,15 @@ public sealed class CombatSystem
                     }
                 }
 
-                // ── Thorns ── a hit knocks off the thorn-patch spikes it overlaps. Runs
-                // AFTER the block pass above, so on the frame a swing first covers a thorn
-                // and the block it reinforces, the block takes the REDUCED number and the
-                // thorn comes off; any later frame of the same swing (tiles take damage every
-                // overlapping frame) and every later swing cut at full ("strip, then cut").
-                // Thorn cells only: hand-placed spikes keep today's behaviour.
-                if (chunks.Thorns.CellCount > 0 && hit.Damage > 0f)
-                    KnockOffThorns(in hit, chunks, hitVerts, hitAxes, gtx0, gtx1, gty0, gty1);
+                // ── Spikes ── an attack wears down every spike tile it overlaps, hand-placed
+                // and thorn-grown alike (TileSpikeWear): body damage, once per attack; pokes
+                // take two, mids and heavies one. Runs AFTER the block pass above, so on the
+                // frame a swing first covers a thorn and the block it reinforces, the block
+                // takes the REDUCED number; once the thorn is off, later frames and later
+                // swings cut at full ("strip, then cut"). A hit with no body number (a pure
+                // dig) clears spikes outright, as raw tile damage does everywhere else.
+                if (hit.Damage > 0f || hit.BodyDamage > 0f)
+                    HitSpikes(in hit, chunks, hitVerts, hitAxes, gtx0, gtx1, gty0, gty1);
 
                 if (bestStrike < float.MaxValue)
                 {
@@ -319,18 +320,19 @@ public sealed class CombatSystem
             if (!_liveHitIds.Contains(k) && !_heldHitIds.Contains(k)) _scratchPrune.Add(k);
         foreach (var k in _scratchPrune) _hitDedupe.Remove(k);
         _heldHitIds.Clear();
+        _resolveDuringApply = null;
     }
 
-    // ── Thorns ── knock off every thorn-patch spike cell the hitbox overlaps (and, for an
-    // occluded hit, can reach). DamageCell clears a spike on any positive damage.
-    // Removals of different cells commute, so the scan order cannot leak into the sim.
-    private static void KnockOffThorns(in Hitbox hit, ChunkMap chunks, Vector2[] hitVerts, Vector2[] hitAxes,
-                                       int gtx0, int gtx1, int gty0, int gty1)
+    // ── Spikes ── every spike tile the hitbox overlaps (and, for an occluded hit, can
+    // reach) absorbs this attack. Different cells commute, so the scan order cannot leak
+    // into the sim.
+    private static void HitSpikes(in Hitbox hit, ChunkMap chunks, Vector2[] hitVerts, Vector2[] hitAxes,
+                                  int gtx0, int gtx1, int gty0, int gty1)
     {
         for (int gtx = gtx0; gtx <= gtx1; gtx++)
         for (int gty = gty0; gty <= gty1; gty++)
         {
-            if (!chunks.Thorns.IsThornCell(gtx, gty)) continue;
+            if (chunks.GetCellState(gtx, gty) != TileState.Spike) continue;
             if (hit.Shape != null)
             {
                 var cellAABB = new BoundingBox(
@@ -339,7 +341,8 @@ public sealed class CombatSystem
                 if (!OverlapsPolyAABB(hitVerts, hitAxes, cellAABB)) continue;
             }
             if (hit.Occluded && !TileReach.IsCellReachable(chunks, hit.Origin, gtx, gty)) continue;
-            chunks.DamageCell(gtx, gty, hit.Damage);
+            if (hit.BodyDamage > 0f) chunks.HitSpike(gtx, gty, hit.HitId, hit.BodyDamage);
+            else                     chunks.DamageCell(gtx, gty, hit.Damage);
         }
     }
 
@@ -626,6 +629,7 @@ public sealed class CombatSystem
     // doesn't matter — it's a membership test (alreadyHit.Contains).
     public Dictionary<int, EntityId[]> CaptureDedupe()
     {
+        if (_hitDedupe.Count == 0) return null;
         var outMap = new Dictionary<int, EntityId[]>(_hitDedupe.Count);
         foreach (var (hitId, set) in _hitDedupe)
         {
@@ -651,11 +655,11 @@ public sealed class CombatSystem
     // replayed run would miss a connection and diverge (the combo gate latches off it).
     // _recoilByHitId is the same kind of inbox and carries real data now that the
     // stab's tile recoil is live — so it gets the same treatment below.
-    public Dictionary<int, int> CaptureHitConfirm() => new(_entityHitsByHitId);
+    public Dictionary<int, int> CaptureHitConfirm() => _entityHitsByHitId.Count == 0 ? null : new(_entityHitsByHitId);
 
-    public Dictionary<int, Vector2> CaptureRecoil() => new(_recoilByHitId);
+    public Dictionary<int, Vector2> CaptureRecoil() => _recoilByHitId.Count == 0 ? null : new(_recoilByHitId);
 
-    public Dictionary<int, float> CaptureHitstop() => new(_hitstopByHitId);
+    public Dictionary<int, float> CaptureHitstop() => _hitstopByHitId.Count == 0 ? null : new(_hitstopByHitId);
 
     public void RestoreHitstop(Dictionary<int, float> data)
     {

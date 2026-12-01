@@ -23,39 +23,8 @@ public static class ManeuverCorrector
 {
     private const float HingeWeight = 1e6f;   // stiffness constant, not a feel knob
 
-    // The one-call opt-in for a state's Update: run the loop on the real body and
-    // apply the plan — summed tick-0 correction into Body.AppliedForce (TickDv[0]
-    // is the per-tick total δv; dividing by dt restores forces exactly and
-    // converts velocity-update δv identically under semi-implicit Euler), leaky
-    // Δ anchors saved for next frame's continuity, ledger recorded. Mid-
-    // commitment: least-violation best-effort — the residual is a signal, never
-    // a silent clip. startGrounded: true for maneuvers that begin ON the surface
-    // (the dropdown slide), false for post-launch arcs (the climb family's hop).
-    public static void Apply(EnvironmentContext ctx, int dir, float targetSpeed,
-                             ref ChannelAnchors prevAnchors, bool startGrounded = false)
-    {
-        var s = ctx.Corrector;
-        if (s == null) return;   // hand-built test contexts without scratch: authored arc only
-
-        Run(ctx, ctx.Body, dir, targetSpeed, prevAnchors, out int rowCount,
-            capture: s.CaptureTrajectories, startGrounded: startGrounded);
-
-        if (rowCount > 0)
-        {
-            if (ctx.Dt > 0f) ctx.Body.AppliedForce += s.TickDv[0] / ctx.Dt;
-            int H = Math.Min(MovementConfig.Current.CorrectorHorizon, BallisticPredictor.MaxHorizon);
-            for (int c = 0; c < s.Problem.ChannelCount; c++)
-                prevAnchors[c] = s.Z[c * H];
-            s.Ledger.Record(s.Problem, s.Z, s.RowPush, s.Samples, ctx.Dt);
-        }
-        else
-        {
-            prevAnchors = default;
-        }
-    }
-
     public static float Run(EnvironmentContext ctx, PhysicsBody body, int dir,
-                            float entrySpeed, in ChannelAnchors prevAnchors, out int rowCount,
+                            float entrySpeed, out int rowCount,
                             int iterations = CorrectionSolver.DefaultInnerIterations,
                             bool capture = false, bool startGrounded = false)
     {
@@ -86,20 +55,11 @@ public static class ManeuverCorrector
             p.H = n; p.Dt = ctx.Dt;
             p.CoastVel = s.CoastVel;
             p.Rows = s.Rows; p.RowCount = rowCount;
-            // The maneuver channel stack (CorrectorChannels.BuildManeuver):
-            // legs/redirect near the ground, air control in flight. The entry
-            // hop still injects the maneuver's launch energy; the stack
-            // corrects the committed arc around it, with leaky per-channel Δ
-            // anchors carrying continuity across frames.
             p.ChannelCount = CorrectorChannels.BuildManeuver(s, n, rowCount, dir, entrySpeed);
-            for (int c = 0; c < p.ChannelCount; c++)
-                p.PrevApplied[c] = prevAnchors[c] * CorrectorChannels.AnchorLeak;
+            for (int c = 0; c < p.ChannelCount; c++) p.PrevApplied[c] = Vector2.Zero;
             p.DeltaWeight = cfg.CorrectorDeltaWeight;
             p.HingeWeight = HingeWeight;
             p.InnerIterations = iterations;
-            // Contact-push attribution on the final pass only (the applied plan).
-            // Always on — the caller's ledger record reads it (block-breaking
-            // bookkeeping), not just the capture overlay.
             p.RowPush = pass == 1 ? s.RowPush : null;
 
             residual = CorrectionSolver.Solve(p, s.Z, s.ZScratch);
@@ -117,8 +77,6 @@ public static class ManeuverCorrector
         }
         if (capture && rowCount > 0)
         {
-            // Solved capture (render-only): one extra rollout with the FINAL plan
-            // applied — the corrected trajectory the residual story is about.
             s.SolvedCount = BallisticPredictor.PredictGuided(
                 body, ctx.Chunks, dir, entrySpeed, startGrounded,
                 ctx.Gravity, ctx.Dt, H, s.SolvedTrajectory, s.TickDv);

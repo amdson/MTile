@@ -202,9 +202,7 @@ public struct EntityData
     // Projectile subtype state
     public int                 HitId;
     public float               ProjDamage;  // EnergyBall / RailBolt: per-hit body damage handed in by the spawning ActionSpec
-    public bool                Stuck;       // StickyGrenade
-    public float               StuckSince;  // StickyGrenade
-    public bool                Exploded;    // StickyGrenade, FighterMine
+    public bool                Exploded;    // FighterMine
     public float               MineRadius;  // FighterMine: blast reach (px)
     public float               MineArm;     // FighterMine: arming delay (s)
     public float               MineFuse;    // FighterMine: fuse (s)
@@ -235,6 +233,10 @@ public struct EntityData
     // Plants (Entities/Plants/PlantEntity.cs): every rollback-varying field of a plant,
     // in its own block rather than squatting on the projectile slots above.
     public PlantData Plant;
+
+    // Tutorial props (Entities/Tutorial/): every rollback-varying field of a prop. Slot
+    // meanings are per kind and documented on each class.
+    public TutorialData Tutorial;
 }
 
 // Everything a PlayerCharacter needs snapshotted EXCEPT its body pose (BodyStateComp)

@@ -35,9 +35,14 @@ public sealed class SpriteSkin : IDisposable
         public Color     BaseColor;             // the layer's unlit vertex colour (spec tint)
         public short[]           Indices;
         public Vector2[]         RigLocal;      // deformed vertex positions, rig-local
-        public SkinHandleLayout  Handles;       // bone-filtered
+        public SkinHandleLayout  Handles;       // bone-filtered (null for single-bone rigid layers)
         public Vector2[]         PosedHandles;
         public MlsDeformer       Mls;
+        // Single-bone rigid fast path (e.g. head): exact 4-vert similarity quad, skipping MLS.
+        public int               RigidBone = -1, RigidParent = -1;
+        public Vector2           RigidBindA, RigidBindDir;
+        public float             RigidBindInvLen2;
+        public Vector2[]         RestRig;
     }
 
     private readonly GraphicsDevice _gd;
@@ -334,10 +339,78 @@ public sealed class SpriteSkin : IDisposable
     // shared canvas (zero for carved layers, whose image IS the canvas). UVs stay in the
     // layer's own texture space — the offset shifts only the rig-space positions.
     // Requires the bind-pose _world to be resolved already.
+    private bool TrySingleRigidBone(SpriteSkinLayer spec, out int bone, out int parent)
+    {
+        bone = -1; parent = -1;
+        for (int i = 0; i < _skeleton.Count; i++)
+        {
+            if (!spec.IncludesBone(_skeleton.Bones[i].Name)) continue;
+            if (bone >= 0) return false;   // multiple bones → needs MLS deformation
+            bone = i;
+        }
+        if (bone < 0) return false;
+        parent = _skeleton.Bones[bone].Parent;
+        if (parent < 0) return false;
+        return (_world[bone].Translation - _world[parent].Translation).LengthSquared() > 1e-6f;
+    }
+
     private void BuildLayer(SpriteBindingDocument doc, SpriteSkinLayer spec,
                             Texture2D layerTex, bool ownsLayerTexture,
                             Color[] px, int w, int h, Point offset, int step, byte thresh)
     {
+        Color vertColor = Color.White;
+        if (!string.IsNullOrEmpty(spec.Tint))
+        {
+            var (tr, tg, tb) = ParseColor(spec.Tint);
+            vertColor = new Color(tr, tg, tb);
+        }
+
+        // Single-bone rigid layer (e.g. head): exact 4-vertex quad over opaque pixels,
+        // transformed directly by the bone's similarity transform without MLS.
+        if (TrySingleRigidBone(spec, out int rigidBone, out int rigidParent))
+        {
+            int minX = w, minY = h, maxX = -1, maxY = -1;
+            for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                if (px[y * w + x].A >= thresh)
+                {
+                    if (x < minX) minX = x; if (x > maxX) maxX = x;
+                    if (y < minY) minY = y; if (y > maxY) maxY = y;
+                }
+            if (maxX < 0)
+                throw new InvalidOperationException(
+                    $"SpriteSkin layer '{spec.Name}': no pixels over AlphaThreshold.");
+            // Include the outer edge of the furthest opaque pixel.
+            float x0 = minX, y0 = minY, x1 = maxX + 1, y1 = maxY + 1;
+            var corners = new[] { new Vector2(x0, y0), new Vector2(x1, y0), new Vector2(x1, y1), new Vector2(x0, y1) };
+            var rest = new Vector2[4];
+            var verts = new VertexPositionColorTexture[4];
+            for (int i = 0; i < 4; i++)
+            {
+                verts[i].Color = vertColor;
+                verts[i].TextureCoordinate = new Vector2(corners[i].X / layerTex.Width, corners[i].Y / layerTex.Height);
+                rest[i] = doc.ImageToRig(corners[i] + offset.ToVector2());
+            }
+            Vector2 bindA = _world[rigidParent].Translation;
+            Vector2 bindDir = _world[rigidBone].Translation - bindA;
+            var rigidLayer = new Layer
+            {
+                Name = spec.Name, Spec = spec, Texture = layerTex, OwnsTexture = ownsLayerTexture,
+                BaseColor = vertColor,
+                Verts = verts,
+                Indices = new short[] { 0, 1, 2, 0, 2, 3 },
+                RigLocal = new Vector2[4],
+                RigidBone = rigidBone, RigidParent = rigidParent,
+                RigidBindA = bindA, RigidBindDir = bindDir,
+                RigidBindInvLen2 = 1f / bindDir.LengthSquared(),
+                RestRig = rest,
+            };
+            _layers.Add(rigidLayer);
+            VertexCount   += 4;
+            TriangleCount += 2;
+            return;
+        }
+
         int cols = (w + step - 1) / step, rows = (h + step - 1) / step;
         var cornerIndex = new int[(cols + 1) * (rows + 1)];
         Array.Fill(cornerIndex, -1);
@@ -378,17 +451,11 @@ public sealed class SpriteSkin : IDisposable
         var layer = new Layer
         {
             Name = spec.Name, Spec = spec, Texture = layerTex, OwnsTexture = ownsLayerTexture,
+            BaseColor = vertColor,
             Indices = indices.ToArray(),
             Verts = new VertexPositionColorTexture[positions.Count],
             RigLocal = new Vector2[positions.Count],
         };
-        Color vertColor = Color.White;
-        if (!string.IsNullOrEmpty(spec.Tint))
-        {
-            var (tr, tg, tb) = ParseColor(spec.Tint);
-            vertColor = new Color(tr, tg, tb);
-        }
-        layer.BaseColor = vertColor;
         var restRig = new Vector2[positions.Count];
         for (int i = 0; i < positions.Count; i++)
         {
@@ -450,20 +517,44 @@ public sealed class SpriteSkin : IDisposable
         ComputeWorldLocal(pose);
         foreach (var layer in _layers)
         {
-            layer.Handles.Sample(_world, layer.PosedHandles);
-            layer.Mls.Deform(layer.PosedHandles, layer.RigLocal);
+            Vector2 centerRig;
+            if (layer.RigidBone >= 0)
+            {
+                Vector2 a1 = _world[layer.RigidParent].Translation;
+                Vector2 d1 = _world[layer.RigidBone].Translation - a1;
+                float c = (layer.RigidBindDir.X * d1.X + layer.RigidBindDir.Y * d1.Y) * layer.RigidBindInvLen2;
+                float s = (layer.RigidBindDir.X * d1.Y - layer.RigidBindDir.Y * d1.X) * layer.RigidBindInvLen2;
+                Vector2 sum = Vector2.Zero;
+                for (int i = 0; i < 4; i++)
+                {
+                    Vector2 rel = layer.RestRig[i] - layer.RigidBindA;
+                    Vector2 rl = new(a1.X + c * rel.X - s * rel.Y, a1.Y + s * rel.X + c * rel.Y);
+                    layer.RigLocal[i] = rl;
+                    sum += rl;
+                }
+                centerRig = sum * 0.25f;
+            }
+            else
+            {
+                layer.Handles.Sample(_world, layer.PosedHandles);
+                layer.Mls.Deform(layer.PosedHandles, layer.RigLocal);
+                Vector2 sum = Vector2.Zero;
+                for (int i = 0; i < layer.PosedHandles.Length; i++) sum += layer.PosedHandles[i];
+                centerRig = sum / layer.PosedHandles.Length;
+            }
+
+            // Sample terrain light once per layer (~1 tile wide) rather than per vertex.
+            Color col = layer.BaseColor;
+            if (light != null)
+            {
+                float b = light.BrightnessAtWorld(root.TransformPoint(centerRig));
+                col = new Color((byte)(col.R * b), (byte)(col.G * b), (byte)(col.B * b), col.A);
+            }
             for (int i = 0; i < layer.Verts.Length; i++)
             {
                 Vector2 p = root.TransformPoint(layer.RigLocal[i]);
                 layer.Verts[i].Position = new Vector3(p, 0f);
-                // Premultiplied textures: scale rgb only, alpha stays.
-                Color c = layer.BaseColor;
-                if (light != null)
-                {
-                    float b = light.BrightnessAtWorld(p);
-                    c = new Color((byte)(c.R * b), (byte)(c.G * b), (byte)(c.B * b), c.A);
-                }
-                layer.Verts[i].Color = c;
+                layer.Verts[i].Color = col;
             }
         }
         if (!fill) return;
@@ -477,27 +568,19 @@ public sealed class SpriteSkin : IDisposable
         _gd.RasterizerState   = RasterizerState.CullNone;
         _gd.SamplerStates[0]  = SamplerState.LinearClamp;
 
-        foreach (var layer in _order)
-        {
-            _effect.Texture = layer.Texture;
-            foreach (var pass in _effect.CurrentTechnique.Passes)
-            {
-                pass.Apply();
-                _gd.DrawUserIndexedPrimitives(PrimitiveType.TriangleList,
-                    layer.Verts, 0, layer.Verts.Length, layer.Indices, 0, layer.Indices.Length / 3);
-            }
-        }
+        DrawLayers();
 
         if (flash <= 0f) return;
 
-        // Hit flash: the same deformed geometry again, added on top. Driving
-        // DiffuseColor past 1 saturates the channels, so a full-strength flash blows the
-        // silhouette out to white instead of merely brightening its own colours. The
-        // textures are premultiplied (see the loader), hence One/One rather than
-        // BlendState.Additive, whose SourceAlpha factor would apply alpha twice and
-        // eat the edges.
         _gd.BlendState = AdditivePremultiplied;
         _effect.DiffuseColor = new Vector3(MathHelper.Clamp(flash, 0f, 1f) * FlashGain);
+        DrawLayers();
+        _effect.DiffuseColor = Vector3.One;
+        _gd.BlendState       = BlendState.AlphaBlend;
+    }
+
+    private void DrawLayers()
+    {
         foreach (var layer in _order)
         {
             _effect.Texture = layer.Texture;
@@ -508,8 +591,6 @@ public sealed class SpriteSkin : IDisposable
                     layer.Verts, 0, layer.Verts.Length, layer.Indices, 0, layer.Indices.Length / 3);
             }
         }
-        _effect.DiffuseColor = Vector3.One;
-        _gd.BlendState       = BlendState.AlphaBlend;
     }
 
     // Back-to-front draw order for this frame: the bound order, except that a layer owning

@@ -21,6 +21,107 @@ public static class TileQuery
 {
     private const int ChunkPixelSize = Chunk.Size * Chunk.TileSize;
 
+    // Zero-alloc ref-struct enumeration of solid tiles overlapping a world-space rect
+    // (same chunk-major, tx-major iteration order as SolidTilesInRect).
+    public readonly ref struct SolidTileEnumerable
+    {
+        private readonly ChunkMap _chunks;
+        private readonly float _left, _top, _right, _bottom;
+
+        public SolidTileEnumerable(ChunkMap chunks, float left, float top, float right, float bottom)
+        {
+            _chunks = chunks; _left = left; _top = top; _right = right; _bottom = bottom;
+        }
+
+        public SolidTileEnumerator GetEnumerator()
+            => new(_chunks, _left, _top, _right, _bottom);
+    }
+
+    public ref struct SolidTileEnumerator
+    {
+        private readonly ChunkMap _chunks;
+        private readonly float _left, _top, _right, _bottom;
+        private readonly int _cxMax, _cyMin, _cyMax;
+        private int _cx, _cy;
+        private Chunk _chunk;
+        private int _tx, _ty, _txMax, _tyMin, _tyMax;
+        private TileRef _current;
+
+        public SolidTileEnumerator(ChunkMap chunks, float left, float top, float right, float bottom)
+        {
+            _chunks = chunks;
+            _left = left; _top = top; _right = right; _bottom = bottom;
+            _cx    = (int)MathF.Floor(left   / ChunkPixelSize);
+            _cxMax = (int)MathF.Floor(right  / ChunkPixelSize);
+            _cyMin = (int)MathF.Floor(top    / ChunkPixelSize);
+            _cyMax = (int)MathF.Floor(bottom / ChunkPixelSize);
+            _cy    = _cyMin - 1;
+            _chunk = null;
+            _tx = 0; _ty = 0; _txMax = -1; _tyMin = 0; _tyMax = -1;
+            _current = default;
+        }
+
+        public TileRef Current => _current;
+
+        public bool MoveNext()
+        {
+            while (true)
+            {
+                if (_chunk != null)
+                {
+                    while (_tx <= _txMax)
+                    {
+                        while (_ty <= _tyMax)
+                        {
+                            int ty = _ty++;
+                            if (_chunk.Tiles[_tx, ty].IsSolid)
+                            {
+                                _current = new TileRef((_cx << 4) + _tx, (_cy << 4) + ty);
+                                return true;
+                            }
+                        }
+                        _tx++;
+                        _ty = _tyMin;
+                    }
+                    _chunk = null;
+                }
+
+                _cy++;
+                if (_cy > _cyMax)
+                {
+                    _cy = _cyMin;
+                    _cx++;
+                    if (_cx > _cxMax) return false;
+                }
+
+                if (!_chunks.TryGet(new Point(_cx, _cy), out var chunk)) continue;
+                float ox = _cx * ChunkPixelSize;
+                float oy = _cy * ChunkPixelSize;
+                int txMin = Math.Max(0,              (int)MathF.Floor((_left   - ox) / Chunk.TileSize));
+                int txMax = Math.Min(Chunk.Size - 1, (int)MathF.Floor((_right  - ox) / Chunk.TileSize));
+                int tyMin = Math.Max(0,              (int)MathF.Floor((_top    - oy) / Chunk.TileSize));
+                int tyMax = Math.Min(Chunk.Size - 1, (int)MathF.Floor((_bottom - oy) / Chunk.TileSize));
+                if (txMin > txMax || tyMin > tyMax) continue;
+
+                _chunk = chunk;
+                _tx = txMin; _txMax = txMax;
+                _ty = tyMin; _tyMin = tyMin; _tyMax = tyMax;
+            }
+        }
+    }
+
+    public static SolidTileEnumerable SolidTiles(ChunkMap chunks, BoundingBox region)
+        => new(chunks, region.Left, region.Top, region.Right, region.Bottom);
+
+    public static SolidTileEnumerable SolidTiles(ChunkMap chunks, float left, float top, float right, float bottom)
+        => new(chunks, left, top, right, bottom);
+
+    public static bool AnySolid(ChunkMap chunks, BoundingBox region)
+    {
+        foreach (var _ in SolidTiles(chunks, region)) return true;
+        return false;
+    }
+
     // Convenience overload: query solid tiles overlapping a BoundingBox-defined region.
     public static IEnumerable<TileRef> SolidTilesInRect(ChunkMap chunks, BoundingBox region)
         => SolidTilesInRect(chunks, region.Left, region.Top, region.Right, region.Bottom);
@@ -28,10 +129,10 @@ public static class TileQuery
     public static IEnumerable<TileRef> SolidTilesInRect(
         ChunkMap chunks, float left, float top, float right, float bottom)
     {
-        int cxMin = (int)Math.Floor(left   / ChunkPixelSize);
-        int cxMax = (int)Math.Floor(right  / ChunkPixelSize);
-        int cyMin = (int)Math.Floor(top    / ChunkPixelSize);
-        int cyMax = (int)Math.Floor(bottom / ChunkPixelSize);
+        int cxMin = (int)MathF.Floor(left   / ChunkPixelSize);
+        int cxMax = (int)MathF.Floor(right  / ChunkPixelSize);
+        int cyMin = (int)MathF.Floor(top    / ChunkPixelSize);
+        int cyMax = (int)MathF.Floor(bottom / ChunkPixelSize);
 
         for (int cx = cxMin; cx <= cxMax; cx++)
         for (int cy = cyMin; cy <= cyMax; cy++)
@@ -41,10 +142,10 @@ public static class TileQuery
             float ox = cx * ChunkPixelSize;
             float oy = cy * ChunkPixelSize;
 
-            int txMin = Math.Max(0,              (int)Math.Floor((left   - ox) / Chunk.TileSize));
-            int txMax = Math.Min(Chunk.Size - 1, (int)Math.Floor((right  - ox) / Chunk.TileSize));
-            int tyMin = Math.Max(0,              (int)Math.Floor((top    - oy) / Chunk.TileSize));
-            int tyMax = Math.Min(Chunk.Size - 1, (int)Math.Floor((bottom - oy) / Chunk.TileSize));
+            int txMin = Math.Max(0,              (int)MathF.Floor((left   - ox) / Chunk.TileSize));
+            int txMax = Math.Min(Chunk.Size - 1, (int)MathF.Floor((right  - ox) / Chunk.TileSize));
+            int tyMin = Math.Max(0,              (int)MathF.Floor((top    - oy) / Chunk.TileSize));
+            int tyMax = Math.Min(Chunk.Size - 1, (int)MathF.Floor((bottom - oy) / Chunk.TileSize));
 
             if (txMin > txMax || tyMin > tyMax) continue;
 
@@ -52,33 +153,15 @@ public static class TileQuery
             for (int ty = tyMin; ty <= tyMax; ty++)
             {
                 if (chunk.Tiles[tx, ty].IsSolid)
-                    yield return new TileRef(cx * Chunk.Size + tx, cy * Chunk.Size + ty);
+                    yield return new TileRef((cx << 4) + tx, (cy << 4) + ty);
             }
         }
     }
 
-
     public static bool IsSolidAt(ChunkMap chunks, float worldX, float worldY)
     {
-        int cx = (int)Math.Floor(worldX / ChunkPixelSize);
-        int cy = (int)Math.Floor(worldY / ChunkPixelSize);
-        if (!chunks.TryGet(new Point(cx, cy), out var chunk)) return false;
-        int tx = Math.Clamp((int)Math.Floor((worldX - cx * ChunkPixelSize) / Chunk.TileSize), 0, Chunk.Size - 1);
-        int ty = Math.Clamp((int)Math.Floor((worldY - cy * ChunkPixelSize) / Chunk.TileSize), 0, Chunk.Size - 1);
-        return chunk.Tiles[tx, ty].IsSolid;
+        int gtx = (int)MathF.Floor(worldX / Chunk.TileSize);
+        int gty = (int)MathF.Floor(worldY / Chunk.TileSize);
+        return chunks.IsSolidCell(gtx, gty);
     }
-
-    // ── Fluent query layer ────────────────────────────────────────────────
-    //
-    // Tiles returns a small builder struct that wraps the seed enumeration
-    // plus a ChunkMap reference. Callers chain Where(...) with named filters
-    // from TileFilters and close with a reduction (MaxBy / MinBy / FirstOrDefault / Any) or a
-    // plain foreach. The aim is one composable, individually-testable rule
-    // per Where — see Plans / discussion of the inset-corner bug for why
-    // inline foreach-and-if blocks were fragile.
-
-    // Solid tiles overlapping `region`. Only solids are enumerated: a tile has
-    // a clear existence boolean (IsSolid), so walking empty cells would be waste.
-    public static TileQueryChain Tiles(ChunkMap chunks, BoundingBox region)
-        => new(chunks, SolidTilesInRect(chunks, region));
 }

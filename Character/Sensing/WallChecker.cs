@@ -25,14 +25,23 @@ public static class WallChecker
         // For wallDir = +1 the nearest wall is the tile with the SMALLEST WorldLeft
         // outside the body's right face; for wallDir = -1 it's the largest WorldRight
         // outside the body's left face.
-        var chain = TileQuery.Tiles(chunks, probe)
-            .Where(TileFilters.OutsideBodyFace(bodyFace, wallDir));
-        var best = wallDir == 1
-            ? chain.MinBy(t => t.WorldLeft)
-            : chain.MaxBy(t => t.WorldRight);
-        if (best is not { } b) return false;
+        bool found = false;
+        float bestX = wallDir == 1 ? float.MaxValue : float.MinValue;
+        foreach (var t in TileQuery.SolidTiles(chunks, probe))
+        {
+            if (wallDir == 1)
+            {
+                if (t.WorldLeft >= bodyFace && t.WorldLeft < bestX)
+                { bestX = t.WorldLeft; found = true; }
+            }
+            else
+            {
+                if (t.WorldRight <= bodyFace && t.WorldRight > bestX)
+                { bestX = t.WorldRight; found = true; }
+            }
+        }
+        if (!found) return false;
 
-        float bestX = wallDir == 1 ? b.WorldLeft : b.WorldRight;
         contact = new FloatingSurfaceDistance(
             new Vector2(bestX, body.Position.Y),
             wallDir == 1 ? new Vector2(-1f, 0f) : new Vector2(1f, 0f),

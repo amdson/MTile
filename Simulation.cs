@@ -46,7 +46,24 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
     // Ids of the entities to rebuild during Restore, collected from the restored
     // EntityData store before re-registering the live-only ref stores (so the
     // re-registration doesn't structurally modify a store mid-query).
-    private readonly List<EntityId>    _restoreIdScratch = new();
+    private readonly List<EntityId>               _restoreIdScratch   = new();
+    private readonly Dictionary<EntityId, Entity> _restoreLiveScratch = new();
+    // Cached read-only projections for Entities / Bodies / Players so render/bot/sim
+    // callers don't allocate fresh List<>s every access. Invalidated on Spawn/Destroy/Restore.
+    private readonly List<Entity>          _entitiesCache = new();
+    private readonly List<PhysicsBody>     _bodiesCache   = new();
+    private readonly List<PlayerCharacter> _playersCache  = new();
+    private bool _entitiesDirty = true;
+    private bool _bodiesDirty   = true;
+    // Cached per-step callbacks (avoid allocating 4–6 closures/delegates every Step).
+    private Func<EntityId, IHittable>   _resolveHittable;
+    private Func<EntityId, PhysicsBody> _resolveBody;
+    private Action<EntityId>            _onGrabHeld;
+    private Action<EntityId>            _onThrown;
+    // Cached chunk coordinates for endless terrain streaming so stationary players
+    // skip the (2*rx+1)*(2*ry+1) dictionary scan every step. Invalidated on Restore.
+    private readonly List<Point> _lastStreamChunk = new();
+    private bool _streamCacheValid;
     // Per-frame intersection pass; owns the cross-frame (HitId,Target) dedupe table.
     private readonly CombatSystem _combat = new();
     // Spike-tile contact damage (BLOCK_OWNERSHIP_SPIKES §2). Instance-owned like
@@ -138,6 +155,10 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         _world.MarkLiveOnly<PhysicsBodyComponent>();
         _world.SetCloner<BodyStateComp>(b => new BodyStateComp { State = b.State.DeepCopy() });
         _world.SetCloner<PlayerData>(d => d.DeepCopy());
+        _resolveHittable = ResolveHittable;
+        _resolveBody     = ResolveBody;
+        _onGrabHeld      = id => { if (ResolveHittable(id) is PlayerCharacter pc) pc.Combat.MarkGrabbed(pc.Frame); };
+        _onThrown        = id => { if (ResolveHittable(id) is PlayerCharacter pc) pc.Combat.RegisterThrown(pc.Frame, FixedDt); };
     }
 
     // Register a player/entity in the World: mint its id, stamp it on the object, and
@@ -154,6 +175,8 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         // Snapshot() via CaptureState; the World captures them as the rollback substrate.
         _world.Add<PlayerData>(id);
         _world.Add<BodyStateComp>(id);
+        _playersCache.Add(p);
+        _bodiesDirty = true;
     }
 
     // Resolve an EntityId to its live IHittable for CombatSystem dispatch.
@@ -310,6 +333,12 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
     public event Action<EntityId, Vector2, float> OnChargedBlast;
     public void NotifyChargedBlast(EntityId id, Vector2 pos, float radius)
         => OnChargedBlast?.Invoke(id, pos, radius);
+    // IEntitySpawner — a tutorial checkpoint moved the respawn point (snapshotted).
+    public void SetRespawnPoint(Vector2 point) => _playerSpawn = point;
+    // IEntitySpawner — the primary player reached a TutorialExit. Raised from inside Step
+    // (again on a rollback replay); the host must defer acting on it until Step returns.
+    public event Action OnStageExit;
+    public void NotifyStageExit() => OnStageExit?.Invoke();
     // Cosmetic: a player's attack struck terrain (HitId, contact, into-surface dir) —
     // see CombatSystem.OnTerrainStrike. Raised every overlapping frame; dedupe by HitId.
     public event Action<int, Vector2, Vector2> OnTerrainStrike
@@ -336,26 +365,37 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
     public int Frame => _frame;
     public PlayerCharacter Player => _player;
     public IReadOnlyList<(PlayerCharacter Player, Controller Ctrl)> SecondaryPlayers => _secondaryPlayers;
-    // Render/test views, projected from the World on access (spawn order). Not on the
-    // sim hot path — Game1 reads them while drawing, tests while asserting.
+    // Render/test/sim read-only views, cached in spawn order and refreshed only when
+    // entities/bodies change (SpawnEntity / dead sweep / Restore). Zero per-access allocs.
     public IReadOnlyList<Entity> Entities
-    {
-        get { var l = new List<Entity>(); foreach (var r in _world.Query<EntityRef>()) l.Add(r.Component1.Obj); return l; }
-    }
-    IEnumerable<Entity> IEntitySpawner.LiveEntities => Entities;
-    IEnumerable<PlayerCharacter> IEntitySpawner.Players
     {
         get
         {
-            yield return _player;
-            foreach (var (p, _) in _secondaryPlayers) yield return p;
+            if (_entitiesDirty)
+            {
+                _entitiesCache.Clear();
+                foreach (var r in _world.Query<EntityRef>()) _entitiesCache.Add(r.Component1.Obj);
+                _entitiesDirty = false;
+            }
+            return _entitiesCache;
         }
     }
+    IEnumerable<Entity> IEntitySpawner.LiveEntities => Entities;
+    IEnumerable<PlayerCharacter> IEntitySpawner.Players => _playersCache;
     IReadOnlyDictionary<EntityKind, EnemyBlueprint> IEntitySpawner.BlueprintTable => Blueprints;
     public IReadOnlyList<(MovingRectangle Rect, Color Color)> Platforms => _platforms;
     public IReadOnlyList<PhysicsBody> Bodies
     {
-        get { var l = new List<PhysicsBody>(); foreach (var r in _world.Query<PhysicsBodyComponent>()) l.Add(r.Component1.Body); return l; }
+        get
+        {
+            if (_bodiesDirty)
+            {
+                _bodiesCache.Clear();
+                foreach (var r in _world.Query<PhysicsBodyComponent>()) _bodiesCache.Add(r.Component1.Body);
+                _bodiesDirty = false;
+            }
+            return _bodiesCache;
+        }
     }
     public HitboxWorld  Hitboxes  => _hitboxes;
     public HurtboxWorld Hurtboxes => _hurtboxes;
@@ -428,7 +468,7 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         RegisterPlayer(_player);
 
         // Optional second player for manual combat testing.
-        if (config.SpawnSecondPlayer)
+        if (config.SpawnSecondPlayer && !stage.Solo)
         {
             var offset = new Vector2(config.SecondPlayerOffsetX, config.SecondPlayerOffsetY);
             _secondSpawn = stage.SecondSpawn ?? (_playerSpawn + offset);
@@ -462,10 +502,35 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
     private void StreamTerrain()
     {
         if (_chunks.Generator is not WorldGenerator gen) return;
+        const float chunkPx = Chunk.Size * Chunk.TileSize;
         int rx = gen.Config.StreamRadiusX;
         int ry = gen.Config.StreamRadiusY;
-        _chunks.StreamAround(_player.Body.Position, rx, ry);
-        foreach (var (p, _) in _secondaryPlayers) _chunks.StreamAround(p.Body.Position, rx, ry);
+        int nPlayers = _playersCache.Count;
+        if (!_streamCacheValid || _lastStreamChunk.Count != nPlayers)
+        {
+            _lastStreamChunk.Clear();
+            for (int i = 0; i < nPlayers; i++)
+            {
+                var pos = _playersCache[i].Body.Position;
+                var cp = new Point((int)MathF.Floor(pos.X / chunkPx),
+                                   (int)MathF.Floor(pos.Y / chunkPx));
+                _lastStreamChunk.Add(cp);
+                _chunks.StreamAround(pos, rx, ry);
+            }
+            _streamCacheValid = true;
+            return;
+        }
+        for (int i = 0; i < nPlayers; i++)
+        {
+            var pos = _playersCache[i].Body.Position;
+            var cp = new Point((int)MathF.Floor(pos.X / chunkPx),
+                               (int)MathF.Floor(pos.Y / chunkPx));
+            if (cp != _lastStreamChunk[i])
+            {
+                _lastStreamChunk[i] = cp;
+                _chunks.StreamAround(pos, rx, ry);
+            }
+        }
     }
 
     // ── Stage-facing API (called from Stage.Populate) ───────────────────────────
@@ -479,6 +544,8 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         // Snapshot() via CaptureState; the World captures them as the rollback substrate.
         _world.Add<EntityData>(id);
         _world.Add<BodyStateComp>(id);
+        _entitiesDirty = true;
+        _bodiesDirty   = true;
     }
 
     public void AddPlatform(MovingRectangle rect, Color color)
@@ -548,8 +615,6 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         foreach (var tick in _stageTickers) tick(_elapsed);
 
         _chunks.TickSprouts(dt);
-        // Decay per-cell impact accumulator so stray small impulses bleed off.
-        _chunks.Impact.Tick(dt);
 
         // Combat frame phases: clear registries → publish hurtboxes → player update
         // (publishes hitboxes + force fields) → entity AI → CombatSystem.Apply →
@@ -578,20 +643,16 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         foreach (var r in _world.Query<EntityRef>()) _entityScratch.Add(r.Component1.Obj);
         foreach (var e in _entityScratch) e.Update(dt, _player, _hitboxes, this);
 
-        _combat.Apply(_chunks, _hitboxes, _hurtboxes, ResolveHittable);
+        _combat.Apply(_chunks, _hitboxes, _hurtboxes, _resolveHittable);
 
         // Force fields act this frame: applied after every publisher has updated
         // (so all of the frame's fields exist) and before the physics step (unlike
         // hitboxes, which resolve post-step). Targets are the hurtbox set.
         ForceFieldSystem.Apply(_fields, _hurtboxes,
-            id => _world.Has<PhysicsBodyComponent>(id) ? _world.Get<PhysicsBodyComponent>(id).Body : null,
+            _resolveBody,
             dt,
-            // Grab fields flag their victim grabbed (Phase 6): gate normal attacks/jump,
-            // leave only struggle attacks. Uses the victim's own frame so the gates
-            // that read GrabbedActive line up next step.
-            onGrabHeld: id => { if (ResolveHittable(id) is PlayerCharacter pc) pc.Combat.MarkGrabbed(pc.Frame); },
-            // Throw fields stun their victim so they exit the throw into Tumble.
-            onThrown:   id => { if (ResolveHittable(id) is PlayerCharacter pc) pc.Combat.RegisterThrown(pc.Frame, dt); },
+            onGrabHeld: _onGrabHeld,
+            onThrown:   _onThrown,
             coop: Coop, gravity: Gravity);
 
         // Player respawn on death.
@@ -630,13 +691,9 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         // rest and the impact speed is the pre-sweep approach (CapturePreStep). Before
         // the charged-break drain and the dead sweep, so an entity spiked to death is
         // swept this same frame.
-        _spikes.Apply(_chunks, _hurtboxes, ResolveHittable,
-            id => _world.Has<PhysicsBodyComponent>(id) ? _world.Get<PhysicsBodyComponent>(id).Body : null,
-            _hitIds, _frame);
+        _spikes.Apply(_chunks, _hurtboxes, _resolveHittable, _resolveBody, _hitIds, _frame);
         // Crystal waves: same slot and reasoning as the spikes above.
-        _crystals.Apply(_chunks, _hurtboxes, ResolveHittable,
-            id => _world.Has<PhysicsBodyComponent>(id) ? _world.Get<PhysicsBodyComponent>(id).Body : null,
-            _hitIds, Coop);
+        _crystals.Apply(_chunks, _hurtboxes, _resolveHittable, _resolveBody, _hitIds, Coop);
 
         // Charged blocks destroyed anywhere in this Step arm their blast. Drained HERE,
         // at the very end, because the step breaks tiles in three different places —
@@ -665,7 +722,12 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         _entityScratch.Clear();
         foreach (var r in _world.Query<EntityRef>())
             if (r.Component1.Obj.IsDead) _entityScratch.Add(r.Component1.Obj);
-        foreach (var e in _entityScratch) _world.Destroy(e.Id);
+        if (_entityScratch.Count > 0)
+        {
+            foreach (var e in _entityScratch) _world.Destroy(e.Id);
+            _entitiesDirty = true;
+            _bodiesDirty   = true;
+        }
     }
 
     // Cheap, pure, order-stable hash of the gameplay-significant sim state (GGPO_PLAN
@@ -708,95 +770,29 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         Mix((uint)_hitIds.Value);
         Mix((uint)_world.SlotCount);   // analogue of the old monotonic id counter
 
-        // Terrain. Previously absent, which made a terrain-only divergence invisible to
-        // the wire guard — and terrain is the half that never re-converges, since replay
-        // from a snapshot is the only correction the protocol has.
-        //
-        // The dense grid rides in as ChunkMap's incrementally-maintained TerrainHash (no
-        // per-frame scan). The sparse side-tables are folded in here because they tick
-        // every frame: each is XOR-accumulated so the fold is order-independent — these
-        // are Dictionary-backed, and a restore can reorder buckets while holding
-        // identical content, which an order-SENSITIVE fold would report as a desync.
-        ulong t = _chunks.TerrainHash;
-        static ulong CellF(int gtx, int gty, float v, ulong salt)
+        // Terrain fingerprint (co-located on ChunkMap, zero boxed enumerators) +
+        // sim-owned spike contact cooldowns.
+        ulong t = _chunks.ChecksumTerrain();
+        if (_spikes.Cooldowns.Count > 0)
         {
-            ulong k = (ulong)(uint)gtx * 0x9E3779B97F4A7C15UL
-                    ^ (ulong)(uint)gty * 0xC2B2AE3D27D4EB4FUL
-                    ^ (ulong)(uint)BitConverter.SingleToInt32Bits(v) * 0x165667B19E3779F9UL
-                    ^ salt;
-            k ^= k >> 33; k *= 0xFF51AFD7ED558CCDUL;
-            return k ^ (k >> 33);
-        }
-        foreach (var d in _chunks.Damage.Damaged) t ^= CellF(d.Key.gtx, d.Key.gty, d.Value, 0x01);
-        foreach (var d in _chunks.Foam.Entries)   t ^= CellF(d.Key.gtx, d.Key.gty, d.Value, 0x02);
-        foreach (var d in _chunks.Impact.Entries) t ^= CellF(d.Key.gtx, d.Key.gty, d.Value, 0x03);
-        // Spike seeds: the seed frame is the whole clock, so it rides the value slot.
-        // (Spike tiles and their team are dense-grid state, covered by TerrainHash.)
-        foreach (var d in _chunks.SpikeSeeds.Entries)
-            t ^= CellF(d.Key.gtx, d.Key.gty, d.Value, 0x09);
-        // Crystal wave (todo.txt #7). Cells: the seed frame is the clock (value slot);
-        // request frame, wave, base face and the root/broken flags ride the salt. Salts
-        // 0x0B-0x0D are this feature's.
-        foreach (var d in _chunks.Crystals.Entries)
-        {
-            var c = d.Value;
-            t ^= CellF(d.Key.gtx, d.Key.gty, c.SeededFrame,
-                       0x0B ^ ((ulong)(uint)c.RequestFrame << 8) ^ ((ulong)(uint)c.Wave.Index << 32)
-                            ^ ((ulong)(byte)c.Base << 48) ^ ((c.Root ? 1UL : 0UL) << 56)
-                            ^ ((ulong)(uint)(c.BrokenFrame + 1) * 0x9E3779B1UL)
-                            ^ ((ulong)(byte)c.Side.Faction << 60));
-        }
-        foreach (var d in _chunks.Crystals.TallyEntries)
-            t ^= CellF(d.Key.wave.Index, d.Key.victim.Index, d.Value.Dealt,
-                       0x0C ^ ((ulong)(uint)d.Value.LastHitFrame << 16));
-        foreach (var d in _chunks.Crystals.WaveEntries)
-            t ^= CellF(d.Key.Index, d.Key.Generation, d.Value.LastTouch,
-                       0x0D ^ ((ulong)(byte)d.Value.Side.Faction << 8) ^ ((ulong)(uint)d.Value.Side.Team << 16));
-        // Spike contact cooldowns (per-victim last-hit frame).
-        foreach (var d in _spikes.Cooldowns)
-            t ^= CellF(d.Key.Index, d.Key.Generation, d.Value, 0x07);
-        foreach (var d in _chunks.Mass.Entries)
-            t ^= CellF(d.Key.gtx, d.Key.gty, d.Value.Amount,
-                       0x04 ^ ((ulong)(uint)d.Value.Wave.Index << 16));
-        // Sprouts are a list, but fold them the same way: a rollback rebuilds it and the
-        // order it comes back in is not something the checksum should depend on. Wave
-        // provenance rides in the salt so two peers disagreeing on a sprout's avalanche
-        // (which changes WHEN it grows, via the schedule gate) surfaces immediately.
-        foreach (var s in _chunks.ActiveSprouts)
-            t ^= CellF(s.Gtx, s.Gty, s.Age,
-                       0x05 ^ ((ulong)(byte)s.Type << 8) ^ ((ulong)(uint)s.WaveId.Index << 16)
-                            ^ ((ulong)(byte)s.Source << 48));   // grow speed (todo #2)
-        // Wave cell provenance (todo #4): which wave grew each cell decides where a
-        // MassBall stops, so peers disagreeing on it would diverge at the next wall.
-        foreach (var d in _chunks.Waves.CellEntries)
-            t ^= CellF(d.Key.gtx, d.Key.gty, 0f,
-                       0x0A ^ ((ulong)(uint)d.Value.Index << 16) ^ ((ulong)(uint)d.Value.Generation << 40));
-        // Block ownership: owner + exact placed frame ride the salt (a float value would
-        // round the frame). Faded-but-unpruned claims are still state, so they count.
-        foreach (var d in _chunks.Ownership.Entries)
-            t ^= CellF(d.Key.gtx, d.Key.gty, 0f,
-                       0x08 ^ ((ulong)d.Value.Owner << 8) ^ ((ulong)(uint)d.Value.PlacedFrame << 16));
-        // ── Thorns ── patch membership per cell (salt 0x31) and each patch's record
-        // (salt 0x32: team, seed, clocks, spreading flag). Value slot unused.
-        foreach (var d in _chunks.Thorns.CellEntries)
-            t ^= CellF(d.Key.gtx, d.Key.gty, 0f, 0x31 ^ ((ulong)(uint)d.Value << 16));
-        foreach (var p in _chunks.Thorns.Patches)
-            t ^= CellF(p.SeedGtx, p.SeedGty, 0f,
-                       0x32 ^ ((ulong)p.Team << 8) ^ ((ulong)(uint)p.Id << 16)
-                            ^ ((ulong)(uint)p.NextGrowFrame * 0x9E3779B1UL)
-                            ^ ((ulong)(uint)p.PlantedFrame << 40) ^ ((p.Spreading ? 1UL : 0UL) << 63));
-        // ── Block-eater ── team, origin side and infected frame ride the salt; the patch
-        // identity (heart cell + plant frame) rides the value slot as a mixed int.
-        foreach (var d in _chunks.BlockEater.Entries)
-        {
-            var c = d.Value;
-            t ^= CellF(d.Key.gtx, d.Key.gty, (float)(c.HeartGtx * 73856093 ^ c.HeartGty * 19349663 ^ c.PlantFrame),
-                       0x1E ^ ((ulong)c.Team << 8) ^ ((ulong)c.From << 12) ^ ((ulong)(uint)c.InfectedFrame << 16));
+            foreach (var d in _spikes.Cooldowns)
+            {
+                ulong k = (ulong)(uint)d.Key.Index * 0x9E3779B97F4A7C15UL
+                        ^ (ulong)(uint)d.Key.Generation * 0xC2B2AE3D27D4EB4FUL
+                        ^ (ulong)(uint)BitConverter.SingleToInt32Bits(d.Value) * 0x165667B19E3779F9UL
+                        ^ 0x07UL;
+                k ^= k >> 33; k *= 0xFF51AFD7ED558CCDUL;
+                t ^= k ^ (k >> 33);
+            }
         }
 
         Mix((uint)t); Mix((uint)(t >> 32));
         return h;
     }
+
+    // Drop confirmed dense-grid journal history strictly before `mark` (called by
+    // RollbackSession once frames are confirmed so long matches stay bounded).
+    public void TrimTerrainJournal(int mark) => _chunks.TrimJournalBefore(mark);
 
     // ── Snapshot / restore (roadmap goal 4 §H) ──────────────────────────────────
     // Capture everything the sim reads or writes EXCEPT terrain: players (+ their
@@ -853,7 +849,8 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
 
         // Snapshot the live entity set (by id) BEFORE the World restore clears the
         // registry stores — used to restore-in-place where an id still matches.
-        var live = new Dictionary<EntityId, Entity>();
+        var live = _restoreLiveScratch;
+        live.Clear();
         foreach (var r in _world.Query<EntityRef>()) live[r.Component1.Obj.Id] = r.Component1.Obj;
 
         // Restore the World's id bookkeeping (slot generations + free list) and clear
@@ -863,6 +860,9 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
 
         // Terrain: rewind the dense-grid journal + restore the sparse structures.
         _chunks.RestoreTerrain(snap.Terrain);
+        _streamCacheValid = false;
+        _entitiesDirty    = true;
+        _bodiesDirty      = true;
 
         // Players (count is fixed across the sim's life). Re-register the live-only refs
         // at each player's stable id, then restore state FROM the World components the

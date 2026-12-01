@@ -78,6 +78,7 @@ public class Game1 : Game
     private HudRenderer _hud;
     private readonly DepthsHud _depthsHud = new();
     private readonly BossBarHud _bossBars = new();
+    private readonly MarkerRenderer _markers = new();
     private PrimitiveBatch _prims;
     private DensityField _density;
     private SkeletonMetaballRenderer _metaballs;
@@ -170,7 +171,6 @@ public class Game1 : Game
     public static Func<Point> HighDpiPointsHook;
     private float _dpiScale = 1f;
     private Point _dpiClient;
-    private RenderTarget2D _hudTarget;
     private RenderTarget2D _backdropTarget;
 
     private void SyncHighDpi()
@@ -229,6 +229,8 @@ public class Game1 : Game
     // rebuilds the sim from _activeStage for a pristine re-entry of the scenario.
     // _activeStage starts as the config stage and switches to each new save.
     private string _activeStage;
+    // Stage.NextStage queued by Simulation.OnStageExit; loaded at the start of the next Update.
+    private string _pendingStageExit;
 
     // Fight viewer (`MTile.Desktop -- --fight Fights/<name>.fight.json`): the saved
     // bout being re-simulated on screen, and the fighters its stage spawned (entry
@@ -573,17 +575,12 @@ public class Game1 : Game
         if (_fight != null) _recorder.StartRecording();
 
         // Offline only: if the stage spawned a second player, spoof its input with a bot.
+        // The stage may pick the bot (Stage.BotOpponent, else GameConfig.BotOpponent) and
+        // slow its attacks (Stage.BotAttackCooldownScale; Net/Bot/AttackPacing.cs).
         _botInput = _net == null && _sim.SecondaryPlayers.Count > 0 && !stage.IdleSecondary
-            ? (_config.BotOpponent switch
-              {
-                  "Bulldog" => MTile.Net.BulldogBot.Create(0, 1234),
-                  "Rampart" => MTile.Net.RampartBot.Create(0, 1234),
-                  "Riposte" => MTile.Net.RiposteBot.Create(0, 1234),
-                  "Citadel" => MTile.Net.CitadelBot.Create(0, 1234),
-                  "Ranger"  => MTile.Net.RangerBot.Create(0, 1234),
-                  _         => MTile.Net.BotDuel.Brawler(0, 1234),
-              })
+            ? MTile.Net.BotRoster.Create(stage.BotOpponent ?? _config.BotOpponent, 0, 1234)
             : null;
+        if (_botInput is MTile.Net.IAttackPacedBot paced) paced.AttackCooldownScale = stage.BotAttackCooldownScale;
 
         // Cosmetic feedback hooks. The sim raises these during Step; they land in the
         // presentation log rather than spawning particles on the spot, because Step runs
@@ -632,6 +629,10 @@ public class Game1 : Game
             _events.Emit(_sim.Frame,
                          new PresentationId(PresentationKind.ChargedBlast, id.Index, id.Generation),
                          pos, (int)radius);
+        // Stage exit (TutorialExit): offline only, deferred to the next Update's start.
+        _pendingStageExit = null;
+        if (_net == null && stage.NextStage != null)
+            _sim.OnStageExit += () => _pendingStageExit = stage.NextStage;
 
         if (_config.FreezeFrame) ApplyFreezeFrame();
     }
@@ -774,7 +775,7 @@ public class Game1 : Game
         _debugFont.DefaultCharacter ??= '?';
         _draw = new DrawContext(_spriteBatch, _pixel);
         _debugOverlay = new DebugOverlayRenderer(_draw);
-        _hud = new HudRenderer(_draw, _debugFont, GraphicsDevice);
+        _hud = new HudRenderer(_draw, _debugFont);
         _prims = new PrimitiveBatch(GraphicsDevice);
         // Half-res field (downscale 2) — cheaper and softer; 8-bit Color until banding
         // proves we need HalfVector4 (RENDERING_UPGRADE_PLAN spike #0).
@@ -918,6 +919,7 @@ public class Game1 : Game
                     return _attachments.ReplacesEffect(_secondaryAnimators[i], "knife");
             return false;
         };
+        _attackGlow.ReplacedBySwingFx = a => _vfx.CanDraw(a.SwingEffect);
         _attackGlow.AnimatorFor = p =>
         {
             for (int i = 0; i < _sim.SecondaryPlayers.Count && i < _secondaryAnimators.Count; i++)
@@ -988,6 +990,8 @@ public class Game1 : Game
     protected override void Update(GameTime gameTime)
     {
         _prof.BeginFrame();
+        // A TutorialExit fired during last update's Step: load the next stage now, outside it.
+        if (_pendingStageExit != null) { var next = _pendingStageExit; _pendingStageExit = null; LoadStage(Stages.Get(next)); }
         var keyboardState = Keyboard.GetState();
 
         if (GamePad.GetState(PlayerIndex.One).Buttons.Back == ButtonState.Pressed ||
@@ -1036,6 +1040,22 @@ public class Game1 : Game
                 if (_config.FreezeFrame) _activeStage = fresh.Stage;
                 LoadStage(Stages.Get(_activeStage));
                 if (!_config.FreezeFrame) Toast($"reloaded stage '{_activeStage}'");
+            }
+        }
+
+        // Swing-sheet picker: Shift+] steps the slash crescent through its catalog variants,
+        // Shift+[ the stab streak (Assets/AnimationEffects/vfx.json). Render-only.
+        if (keyboardState.IsKeyDown(Keys.LeftShift) || keyboardState.IsKeyDown(Keys.RightShift))
+        {
+            string effect = keyboardState.IsKeyDown(Keys.OemCloseBrackets) && !_prevKeys.IsKeyDown(Keys.OemCloseBrackets)
+                    ? SlashLikeAction.CrescentEffect
+                : keyboardState.IsKeyDown(Keys.OemOpenBrackets) && !_prevKeys.IsKeyDown(Keys.OemOpenBrackets)
+                    ? StabAction.StreakEffect
+                : null;
+            if (effect != null && _vfx != null)
+            {
+                string now = VfxVariants.Cycle(effect, _vfx.Names, +1, out int i, out int n);
+                Toast($"{effect}: {now} ({i + 1}/{n})");
             }
         }
 
@@ -1332,6 +1352,7 @@ public class Game1 : Game
 
         GraphicsDevice.Clear(Color.Black);
 
+        if (_chunkRenderer?.Light != null) _chunkRenderer.Light.Ambient = Stages.Get(_activeStage).AmbientLight;
         using (_prof.Measure(_sBackdrop))
         {
             if (_background != null && _dpiScale != 1f)
@@ -1674,111 +1695,81 @@ public class Game1 : Game
         _prof.End(_sGlow, tGlow);
 
         long tHud = _prof.Begin();
-        // High-DPI: the HUD classes lay themselves out against GraphicsDevice.Viewport in
-        // raw screen units, so they draw into a points-sized target (where the viewport is
-        // what they have always seen) and that is stretched over the frame afterwards.
-        // The few world-space HUD draws get the camera scaled down to match.
+        // World-space overlays that belong to fight/creative modes draw first in world space.
+        if (_fight != null)
+            FightHud.DrawWorld(_spriteBatch, _pixel, camTransform, _fightBots);
+        if (_creative.Active)
+            _creative.DrawWorld(_spriteBatch, _pixel, _camera, _screenCenter);
+
+        // Single screen-space HUD pass: under high-DPI, lay out in logical points and scale
+        // straight to the backbuffer via Matrix.CreateScale(_dpiScale), avoiding a RenderTarget
+        // allocation, RT switch, full-screen clear, and full-screen blit every frame.
         bool hudScaled = _dpiScale != 1f;
-        var hudCam = camTransform;
-        if (hudScaled)
-        {
-            if (_hudTarget == null || _hudTarget.Width != _dpiClient.X || _hudTarget.Height != _dpiClient.Y)
-            {
-                _hudTarget?.Dispose();
-                _hudTarget = new RenderTarget2D(GraphicsDevice, _dpiClient.X, _dpiClient.Y);
-            }
-            GraphicsDevice.SetRenderTarget(_hudTarget);
-            GraphicsDevice.Clear(Color.Transparent);
-            hudCam = camTransform * Matrix.CreateScale(1f / _dpiScale, 1f / _dpiScale, 1f);
-        }
-        _hud.Draw(LocalPlayer, LocalAnimator, _mouseScreen, OtherPlayers(), _config.ShowDebugText);
-        _bossBars.Draw(_spriteBatch, _debugFont, _pixel, GraphicsDevice.Viewport, _sim.Entities,
+        var hudVp = hudScaled ? new Viewport(0, 0, _dpiClient.X, _dpiClient.Y) : GraphicsDevice.Viewport;
+        var hudCam = hudScaled ? camTransform * Matrix.CreateScale(1f / _dpiScale, 1f / _dpiScale, 1f) : camTransform;
+        var hudTransform = hudScaled ? Matrix.CreateScale(_dpiScale, _dpiScale, 1f) : Matrix.Identity;
+
+        _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp,
+                           null, null, null, hudTransform);
+
+        var entities = _sim.Entities;
+        _hud.Draw(hudVp, LocalPlayer, LocalAnimator, _mouseScreen, OtherPlayers(), _config.ShowDebugText);
+        _bossBars.Draw(_spriteBatch, _debugFont, _pixel, hudVp, entities,
                        (float)gameTime.ElapsedGameTime.TotalSeconds);
         if (string.Equals(_activeStage, "depths", StringComparison.OrdinalIgnoreCase))
-            _depthsHud.Draw(_spriteBatch, _debugFont, GraphicsDevice.Viewport, _sim);
+            _depthsHud.Draw(_spriteBatch, _debugFont, hudVp, _sim);
         if (_config.DrawFighterNames)
-            FightHud.DrawNameLabels(_spriteBatch, _debugFont, hudCam, _sim.Entities);
+            FightHud.DrawNameLabels(_spriteBatch, _debugFont, hudCam, entities);
+        _markers.Draw(_draw, _debugFont, hudCam, hudVp,
+                      Stages.Get(_activeStage).Markers, _activeStage, LocalPlayer.Body.Position,
+                      (float)gameTime.ElapsedGameTime.TotalSeconds);
         if (_fight != null)
-        {
-            FightHud.DrawWorld(_spriteBatch, _pixel, hudCam, _fightBots);
-            FightHud.Draw(_spriteBatch, _debugFont, _pixel, GraphicsDevice.Viewport, _fight, _fightBots, _sim,
+            FightHud.Draw(_spriteBatch, _debugFont, _pixel, hudVp, _fight, _fightBots, _sim,
                           _recorder.IsRecording);
-        }
         _recorder.DrawHud(_spriteBatch, _debugFont);
         string stepLine = _stepper.HudLine(_sim.Frame);
         if (stepLine != null)
         {
-            var stepPos = new Vector2(8, 56);   // above the anim-trace indicator
-            _spriteBatch.Begin();
+            var stepPos = new Vector2(8, 56);
             _spriteBatch.DrawString(_debugFont, stepLine, stepPos + new Vector2(1, 1), Color.Black);
             _spriteBatch.DrawString(_debugFont, stepLine, stepPos, Color.Cyan);
-            _spriteBatch.End();
         }
         if (_animTrace.Active)
         {
-            var tracePos = new Vector2(8, 76);   // below the recorder's HUD line
-            _spriteBatch.Begin();
-            _spriteBatch.DrawString(_debugFont, "[TRACE]  Ctrl+L stop+save",
-                                    tracePos + new Vector2(1, 1), Color.Black);
-            _spriteBatch.DrawString(_debugFont, "[TRACE]  Ctrl+L stop+save",
-                                    tracePos, new Color(255, 90, 70));
-            _spriteBatch.End();
+            var tracePos = new Vector2(8, 76);
+            _spriteBatch.DrawString(_debugFont, "[TRACE]  Ctrl+L stop+save", tracePos + new Vector2(1, 1), Color.Black);
+            _spriteBatch.DrawString(_debugFont, "[TRACE]  Ctrl+L stop+save", tracePos, new Color(255, 90, 70));
         }
         if (_creative.Active)
-        {
-            float pixelZoom = _camera.Zoom;
-            _camera.Zoom = pixelZoom / _dpiScale;
-            _creative.DrawWorld(_spriteBatch, _pixel, _camera, _screenCenter / _dpiScale);
-            _camera.Zoom = pixelZoom;
-            _creative.DrawHud(_spriteBatch, _debugFont, _pixel, GraphicsDevice.Viewport.Width);
-        }
-        _prof.End(_sHud, tHud);
+            _creative.DrawHud(_spriteBatch, _debugFont, _pixel, hudVp.Width);
 
         if (_config.DebugFrameTimings && _config.ShowDebugText)
         {
-            // Two lines: the per-pass breakdown (mean ms over the window, worst appended
-            // only for passes that spike), then the scene counters that explain it.
             string probe = _prof.Report + (_shownSlow ? "  CATCH-UP" : "");
-            string counts = $"particles {_particles.Count}  entities {_sim.Entities.Count}  F11 dumps to console";
+            string counts = $"particles {_particles.Count}  entities {entities.Count}  F11 dumps to console";
             var probePos = new Vector2(8, 96);
-            _spriteBatch.Begin();
             _spriteBatch.DrawString(_debugFont, probe, probePos + new Vector2(1, 1), Color.Black);
             _spriteBatch.DrawString(_debugFont, probe, probePos, _shownSlow ? new Color(255, 90, 70) : Color.LimeGreen);
             _spriteBatch.DrawString(_debugFont, counts, probePos + new Vector2(1, 17), Color.Black);
             _spriteBatch.DrawString(_debugFont, counts, probePos + new Vector2(0, 16), Color.Gray);
-            _spriteBatch.End();
         }
 
-        // Stage save/reload feedback line (Ctrl+M / F5), below the frame-time probe.
         if (_toastTtl > 0f && _toast != null)
         {
             var toastPos = new Vector2(8, 136);
-            _spriteBatch.Begin();
             _spriteBatch.DrawString(_debugFont, _toast, toastPos + new Vector2(1, 1), Color.Black);
             _spriteBatch.DrawString(_debugFont, _toast, toastPos, Color.Gold);
-            _spriteBatch.End();
         }
 
-        // Netcode alert. Sticky rather than a Toast: a desync is not an event you can
-        // miss and shrug off — it means the two players are no longer in the same world,
-        // and nothing in the protocol recovers from it, so the banner stays up for the
-        // rest of the match. Drawn last so it sits over everything.
         if (_netAlert != null)
         {
             var pos = new Vector2(8, 156);
-            _spriteBatch.Begin();
             _spriteBatch.DrawString(_debugFont, _netAlert, pos + new Vector2(1, 1), Color.Black);
             _spriteBatch.DrawString(_debugFont, _netAlert, pos, _netAlertColor);
-            _spriteBatch.End();
         }
 
-        if (hudScaled)
-        {
-            GraphicsDevice.SetRenderTarget(shotTarget);   // null = the backbuffer
-            _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp);
-            _spriteBatch.Draw(_hudTarget, GraphicsDevice.Viewport.Bounds, Color.White);
-            _spriteBatch.End();
-        }
+        _spriteBatch.End();
+        _prof.End(_sHud, tHud);
 
         if (shotTarget != null && _screenshots.EndCapture(shotTarget, _spriteBatch, GraphicsDevice))
             Exit();
@@ -1804,9 +1795,13 @@ public class Game1 : Game
         foreach (var skin in _spriteSkins.Values) skin?.Dispose();
         _spriteSkins.Clear();
         _pixel?.Dispose();
+        _backdropTarget?.Dispose();
         _density?.Dispose();
         _metaballs?.Dispose();
+        _glowField?.Dispose();
         _movementConfigWatcher?.Dispose();
+        _animConfigWatcher?.Dispose();
+        _refClipWatcher?.Dispose();
         base.UnloadContent();
     }
 }

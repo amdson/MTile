@@ -8,6 +8,7 @@ namespace MTile.Net;
 // DashManeuver; only the trigger differs.
 public sealed class BulldogPunish : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     public float MinGap = 44f, MaxGap = 150f, SlashDist = 46f;
     private const int EnterTimeout = 12;
 

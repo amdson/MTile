@@ -100,6 +100,13 @@ public sealed class HeadlessEntityWorld : IEntitySpawner, IChunkProvider
 
 public static class SimRunner
 {
+    // Height of a standing body's centre above the floor once the stand has settled
+    // (measured: 20.17 px with the shipped fold hover). A fixture that needs the body
+    // STANDING at frame 0 starts here. Starting at 2·Radius (24 px) instead leaves it
+    // 3.8 px high, and it only sinks at ~3.5 px/s — about 65 frames at 60 fps — so a
+    // short "settle" still has the head above a head-height lip when the script acts.
+    public const float StandRest = 20.17f;
+
     public static SimFrame[] Run(SimConfig cfg)
     {
         var player  = new PlayerCharacter(cfg.StartPosition);

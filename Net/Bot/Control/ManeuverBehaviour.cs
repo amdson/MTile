@@ -28,6 +28,7 @@ public sealed class ManeuverBehaviour : BotBehaviour
     public override Category  Category => _category;
     public override MoveClaim Move     => _move;
     public override int       Cooldown => Maneuver.Cooldown;
+    public override bool      IsAttack => Maneuver.IsAttack;
 
     public override Bet Bet(BotView v) => Maneuver.Bet(v);
 

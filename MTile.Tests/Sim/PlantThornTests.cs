@@ -390,10 +390,10 @@ public class PlantThornCombatTests(ITestOutputHelper output)
     }
 
     // One combat frame with a single tile-only hitbox.
-    private static void Swing(ChunkMap chunks, BoundingBox region, float damage, Vector2? origin = null)
+    private static void Swing(ChunkMap chunks, BoundingBox region, float damage, Vector2? origin = null, int hitId = 1)
     {
         var hitboxes = new HitboxWorld();
-        hitboxes.Publish(new Hitbox(region, 1, damage, Vector2.Zero, Faction.Player2, EntityId.None,
+        hitboxes.Publish(new Hitbox(region, hitId, damage, Vector2.Zero, Faction.Player2, EntityId.None,
                                     targets: HitTargets.TilesOnly, origin: origin));
         new CombatSystem().Apply(chunks, hitboxes, new HurtboxWorld(), _ => null);
     }
@@ -418,13 +418,19 @@ public class PlantThornCombatTests(ITestOutputHelper output)
         Assert.Equal(0.4f * ThornPatches.ReinforceDamageScale + 0.4f, map.Damage.Get(10, FloorRow), 4);
     }
 
+    // One rule for every spike (TileSpikeWear): a hand-placed spike wears like a thorn. A
+    // poke leaves it, on every frame of that attack; a second attack takes it off.
     [Fact]
-    public void Swing_OverHandPlacedSpike_LeavesItAsToday()
+    public void Swing_OverHandPlacedSpike_WearsItLikeAThorn()
     {
         var map = Arena();
         Assert.True(map.TryRequestSpike(10, FloorRow - 1, Teams.Player));
-        Swing(map, Cells(10, FloorRow - 1, 10, FloorRow), 0.4f);
+        var region = Cells(10, FloorRow - 1, 10, FloorRow - 1);
+        float poke = TileSpikeWear.Toughness * 0.7f;
+        Swing(map, region, poke);
+        Swing(map, region, poke);                                          // same attack, next frame
         Assert.Equal(TileState.Spike, map.GetCellState(10, FloorRow - 1));
-        Assert.Equal(0.4f, map.Damage.Get(10, FloorRow), 4);
+        Swing(map, region, poke, hitId: 2);
+        Assert.Equal(TileState.Empty, map.GetCellState(10, FloorRow - 1));
     }
 }

@@ -45,6 +45,7 @@ public struct TelegraphShape
     public string  Tag;
     public float   Progress;
     public bool    Mirror;
+    public float   Scale;      // multiplies the catalog entry's size (1 = as authored)
     public int     Fallback;
 }
 
@@ -159,12 +160,12 @@ public sealed class TelegraphList
     // sprite's stand-in, drawn only when the art can't load, so a source keeps working
     // (and stays headless-testable) whether or not its art exists.
     public int Sprite(string art, string tag, float progress, Vector2 at, float rotation,
-                      Color tint, bool mirror = false)
+                      Color tint, bool mirror = false, float scale = 1f)
     {
         int mark = _count;
         ref var s = ref Next();
         s.Kind = TelegraphKind.Sprite; s.Art = art; s.Tag = tag; s.Progress = progress;
-        s.A = at; s.Rotation = rotation; s.Color = tint; s.Mirror = mirror;
+        s.A = at; s.Rotation = rotation; s.Color = tint; s.Mirror = mirror; s.Scale = scale;
         return mark;
     }
 

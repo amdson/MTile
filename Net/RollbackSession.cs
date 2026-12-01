@@ -57,7 +57,6 @@ public sealed class RollbackSession
     private readonly List<(int Frame, ulong Checksum)> _pendingClaims = new();
 
     private int _frame;             // next frame to simulate (and the sim's current frame)
-    private int _highestRemote;     // highest remote frame ever received (diagnostics only)
     private int _confirmedThrough;  // highest frame F with remote[0..F] all confirmed
     // Peer's cumulative ack of OUR inputs — the highest frame it has confirmed from us.
     // -1 until it tells us, so the first packet still starts at frame 0.
@@ -121,7 +120,6 @@ public sealed class RollbackSession
             _local .Set(f, default, imputed: false);
             _remote.Set(f, default, imputed: false);
         }
-        _highestRemote    = InputFrameDelay - 1;
         _confirmedThrough = InputFrameDelay - 1;
         for (int i = 0; i < BufferLen; i++) _checksumFrames[i] = -1;
     }
@@ -159,7 +157,11 @@ public sealed class RollbackSession
             {
                 for (int f = rollbackTo; f < _frame; f++)
                 {
-                    _snaps.Set(f, _sim.Snapshot());
+                    // rollbackTo was just restored from _snaps[rollbackTo], so don't
+                    // re-capture it. Frames <= _confirmedThrough have all remote inputs
+                    // confirmed and will never be rolled back to again.
+                    if (f > rollbackTo && f > _confirmedThrough)
+                        _snaps.Set(f, _sim.Snapshot());
                     _sim.Step(InputFor(0, f), InputFor(1, f));
                     RecordChecksum(f);
                 }
@@ -167,6 +169,10 @@ public sealed class RollbackSession
             finally { SimTrace.Enabled = trace; }
             // sim is now back at _frame with the corrected timeline.
         }
+        // Trim confirmed dense-grid journal history once we know the earliest frame that
+        // could still be rolled back to (ConfirmedFrame + 1).
+        if (_snaps.TryGet(ConfirmedFrame + 1, out var keepSnap) && keepSnap.Terrain != null)
+            _sim.TrimTerrainJournal(keepSnap.Terrain.JournalMark);
         // Our checksums for confirmed frames are now current → safe to compare.
         CheckPendingChecksums();
         return rolledBack;
@@ -254,8 +260,6 @@ public sealed class RollbackSession
             for (int i = 0; i < pkt.Inputs.Length; i++)
             {
                 int frame = pkt.FirstFrame + i;
-                if (frame > _highestRemote) _highestRemote = frame;
-
 
                 if (frame >= _frame)
                 {

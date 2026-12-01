@@ -42,7 +42,7 @@ public class TileSpikeSeeds
     public static CrystalPhase PhaseOf(int seededFrame, int now) => Lifecycle.PhaseAt(now - seededFrame);
 
     // Order unspecified; consumers must be order-independent (checksum XOR, renderer).
-    public IEnumerable<KeyValuePair<(int gtx, int gty), int>> Entries => _cells;
+    public Dictionary<(int gtx, int gty), int> Entries => _cells;
 
     // Drop every seed whose lifecycle reached Grown at frame `now`, arming its spike.
     // Removals of different cells commute, so dictionary order cannot leak.
@@ -55,7 +55,7 @@ public class TileSpikeSeeds
         foreach (var cell in _due) _cells.Remove(cell);
     }
 
-    public Dictionary<(int gtx, int gty), int> Capture() => new(_cells);
+    public Dictionary<(int gtx, int gty), int> Capture() => _cells.Count == 0 ? null : new(_cells);
 
     public void Restore(Dictionary<(int gtx, int gty), int> src)
     {

@@ -29,6 +29,7 @@ internal static class BulldogKit
 // finish the string unless it plainly whiffed and the opponent left reach.
 public sealed class BulldogString : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     public float Reach = 40f, VerticalReach = 28f;
     public float FollowReach = 56f;
     public int   Tap2 = 13, Tap3 = 28, MaxFrames = 60;
@@ -103,6 +104,7 @@ public sealed class BulldogString : BotManeuver
 // "Have I got them" is our own GrabAction's victim slot, not the opponent's flags.
 public sealed class BulldogGrab : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     public float Reach = 34f, VerticalReach = 24f, WallSearch = 140f;
     public double MixShare = 0.0;
 
@@ -193,6 +195,7 @@ public sealed class BulldogGrab : BotManeuver
 // as the finisher on a low-HP opponent.
 public sealed class BulldogStab : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     public float MinGap = 36f, MaxGap = 80f, VerticalReach = 26f, FinisherHp = 1.0f;
     public double MixShare = 0.6;
 
@@ -239,6 +242,7 @@ public sealed class BulldogStab : BotManeuver
 // gesture), one branch of the mix — it beats a guard facing the old side.
 public sealed class BulldogCrossUp : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     public float LaunchRangeX = 50f, KickReachX = 44f;
     public int   JumpHoldFrames = 30, MaxFrames = 80;
     public double MixLo = 0.22, MixHi = 0.36;
@@ -304,6 +308,7 @@ public sealed class BulldogCrossUp : BotManeuver
 // a 9 f tail, so it is the safe branch of the mix (and the answer to a low target).
 public sealed class BulldogLowPoke : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     public float Reach = 46f;
     // CrouchSlash's arc is 1.45 x the base radius: it connects out to ~70 px centre to
     // centre, past every standing normal — the long poke at the edge of their reach.

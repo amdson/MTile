@@ -78,16 +78,7 @@ public partial class Index : IDisposable
     // Solo only: which bot drives a second player ("" = none, the default). The names
     // are GameConfig.BotOpponent's — Game1 maps them to the bot brains.
     private string _bot = "";
-    private static readonly (string Name, string Label)[] BotChoices =
-    {
-        ("",        "None"),
-        ("Brawler", "Brawler (stock)"),
-        ("Bulldog", "Bulldog (rushdown)"),
-        ("Rampart", "Rampart (terrain zoner)"),
-        ("Riposte", "Riposte (counter-fighter)"),
-        ("Citadel", "Citadel (terrain + melee)"),
-        ("Ranger",  "Ranger (rushdown that chases)"),
-    };
+    private static readonly (string Name, string Label)[] BotChoices = MTile.Net.BotRoster.Choices;
     // "Sharp rendering" (high-DPI): render at the display's physical pixels. On by
     // default, remembered in localStorage, overridable with ?sharp=0|1. tickJS sizes the
     // canvas and reports the CSS size + scale each frame; Game1 reads them through its

@@ -32,6 +32,7 @@ public static class StageSaver
         TileType.Sand => 'S',
         TileType.Foam => 'F',
         TileType.Hardened => 'H',
+        TileType.Root => 'R',
         _             => 'X',
     };
 

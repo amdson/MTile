@@ -166,11 +166,7 @@ public static class AmbientCorrector
     {
         var s = ctx.Corrector;
         if (s == null || !MovementConfig.Current.AmbientCorrectorEnabled || !fold.Fold)
-        {
-            vars.AmbientPrevDv = Vector2.Zero;
-            vars.AmbientChannelPrev = default;
             return;
-        }
         LatticeTracker.Apply(ctx, s, fold, uses, ctx.Intent.CurrentHorizontal, ref vars);
     }
 }

@@ -274,7 +274,8 @@ public class EnemyPounceSlamAction : EnemyActionState
             Faction.Enemy, ctx.Self.Id, SlamColor,
             targets: HitTargets.EntitiesOnly,
             origin: ctx.Self.Body.Position,
-            clank: ClankKind.Blunt));
+            clank: ClankKind.Blunt,
+            stunSeconds: CombatState.CreatureStunFor(impulse)));   // grows with fall speed; stock tops out at 353: none
     }
 
     // Speed-proportional tell, read straight off the live body velocity — the
@@ -382,14 +383,16 @@ public class EnemyLashAction : EnemyActionState
         var center = ctx.Self.Body.Position + dir * (Reach * 0.5f);
         var aabb   = poly.GetBoundingBox(center, rotation);
 
+        var kb = dir * Knockback + new Vector2(0f, -UpBias);
         ctx.Hitboxes?.Publish(new Hitbox(
             aabb, v.HitId, Damage * ctx.Self.Strength,
-            dir * Knockback + new Vector2(0f, -UpBias),
+            kb,
             Faction.Enemy, ctx.Self.Id, LashColor,
             targets: HitTargets.EntitiesOnly,
             shape: poly, shapePos: center, shapeRotation: rotation,
             origin: ctx.Self.Body.Position,
-            clank: ClankKind.Blade));
+            clank: ClankKind.Blade,
+            stunSeconds: CombatState.CreatureStunFor(kb)));   // varies with the aim; stock tops out at 410: none
     }
 
     // Windup extends a thin probe along the frozen axis, growing to full reach

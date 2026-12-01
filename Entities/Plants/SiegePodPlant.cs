@@ -55,6 +55,8 @@ public sealed class SiegePodPlant : PlantEntity
     public bool  Charging    => _phase == Growing && !Dormant && Growth >= ChargeStart;
     public float Charge01    => MathHelper.Clamp((Growth - ChargeStart) / PlantTuning.SiegePodChargeSeconds, 0f, 1f);
 
+    protected override float SeedlingHealth => PlantTuning.SiegePodSeedlingHealth;
+
     public SiegePodPlant(PlantSite site, EntityId owner, Faction faction, int team, Vector2 drag)
         : base(site, owner, faction, team, PlantTuning.SiegePodHealth)
     {
@@ -161,7 +163,7 @@ public sealed class SiegePodPlant : PlantEntity
     {
         SiegePodFigure.PodPose p;
         float g = Growth01, stage = 0f;
-        float pool = MathF.Min(PlantTuning.SeedlingHealth, MaxHealth);
+        float pool = MathF.Min(SeedlingHealth, MaxHealth);
         if (_phase == Fired)
         {
             p = SiegePodFigure.PodPose.Fire;

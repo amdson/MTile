@@ -31,6 +31,55 @@ public sealed class VfxDefinition
     public float ArtForward { get; set; }
 }
 
+// Which catalog entry an effect name currently draws. Effects are referred to by one stable
+// name from code and clips ("slash_crescent"); a variant is another catalog entry named
+// <effect>_<x>, and choosing one redirects the stable name to it everywhere that name is
+// drawn (telegraph sprites, clip attachments, one-shot spawns). Render-only and
+// process-wide, like the catalog itself - never read by the sim.
+public static class VfxVariants
+{
+    private static readonly Dictionary<string, string> _chosen = Initial();
+
+    // MTILE_VFX_VARIANT="slash_crescent=slash_crescent_a,stab_streak=stab_streak_b" preselects
+    // variants for an unattended capture (MTILE_SCREENSHOT / MTILE_SHOT), where no key can be pressed.
+    private static Dictionary<string, string> Initial()
+    {
+        var chosen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (OperatingSystem.IsBrowser()) return chosen;
+        foreach (var pair in (Environment.GetEnvironmentVariable("MTILE_VFX_VARIANT") ?? "").Split(','))
+        {
+            var kv = pair.Split('=');
+            if (kv.Length == 2 && kv[0].Trim().Length > 0) chosen[kv[0].Trim()] = kv[1].Trim();
+        }
+        return chosen;
+    }
+
+    public static string Resolve(string name)
+        => name != null && _chosen.TryGetValue(name, out var to) ? to : name;
+
+    // The effect itself first, then its variants in name order.
+    public static List<string> Of(string effect, IEnumerable<string> catalogNames)
+    {
+        var list = new List<string>();
+        foreach (var n in catalogNames)
+            if (n.StartsWith(effect + "_", StringComparison.OrdinalIgnoreCase)) list.Add(n);
+        list.Sort(StringComparer.OrdinalIgnoreCase);
+        list.Insert(0, effect);
+        return list;
+    }
+
+    // Step the effect to its next (or previous) variant, wrapping; returns the entry now drawn.
+    public static string Cycle(string effect, IEnumerable<string> catalogNames, int step, out int index, out int count)
+    {
+        var list = Of(effect, catalogNames);
+        count = list.Count;
+        int at = list.FindIndex(n => string.Equals(n, Resolve(effect), StringComparison.OrdinalIgnoreCase));
+        index = ((Math.Max(at, 0) + step) % count + count) % count;
+        if (index == 0) _chosen.Remove(effect); else _chosen[effect] = list[index];
+        return list[index];
+    }
+}
+
 // One-shot sprite effects in world space, named in a data catalog and fired from the
 // presentation seam (Game1.PresentThisFrame, HitFeelSystem). Render-only: aged by real
 // dt, never read by the sim, so random variation here is fine.
@@ -57,8 +106,8 @@ public sealed class VfxPlayer : IDisposable
     private readonly HashSet<string> _warned = new();
     private readonly List<Instance> _live = new();
     private readonly Random _rng = new();
-    private readonly VertexPositionColorTexture[] _quad = new VertexPositionColorTexture[4];
-    private static readonly short[] Indices = { 0, 1, 2, 0, 2, 3 };
+    private VertexPositionColorTexture[] _verts = Array.Empty<VertexPositionColorTexture>();
+    private short[] _indices = Array.Empty<short>();
 
     public VfxPlayer(GraphicsDevice device, SpriteSheetLibrary sheets, string catalogPath = CatalogPath)
     {
@@ -93,11 +142,18 @@ public sealed class VfxPlayer : IDisposable
         }
     }
 
-    public bool Has(string name) => _catalog.ContainsKey(name);
+    public bool Has(string name) => _catalog.ContainsKey(VfxVariants.Resolve(name));
+    public IEnumerable<string> Names => _catalog.Keys;
+
+    // In the catalog AND its sheet loaded — what DrawInBatch needs to succeed, so a caller
+    // can decide up front whether this art replaces an older visual.
+    public bool CanDraw(string name)
+        => name != null && _catalog.TryGetValue(VfxVariants.Resolve(name), out var def) && _sheets.Get(def.Sheet) != null;
 
     // `dir` orients the effect per its Align; `tint` multiplies over the catalog tint.
     public void Spawn(string name, Vector2 pos, Vector2 dir, float scale = 1f, Color? tint = null)
     {
+        name = VfxVariants.Resolve(name);
         if (!_catalog.TryGetValue(name, out var def))
         {
             if (_warned.Add(name)) Console.WriteLine($"VFX '{name}': not in the catalog.");
@@ -159,23 +215,59 @@ public sealed class VfxPlayer : IDisposable
         _device.RasterizerState = RasterizerState.CullNone;
         _device.SamplerStates[0] = SamplerState.LinearClamp;
 
+        EnsureBatchCapacity(_live.Count);
         Span<Vector2> corners = stackalloc Vector2[4];
         Span<Vector2> uvs = stackalloc Vector2[4];
+        Texture2D currentTex = null;
+        int quadCount = 0;
+
+        void Flush()
+        {
+            if (quadCount == 0) return;
+            _effect.Texture = currentTex;
+            foreach (var pass in _effect.CurrentTechnique.Passes)
+            {
+                pass.Apply();
+                _device.DrawUserIndexedPrimitives(PrimitiveType.TriangleList, _verts, 0, quadCount * 4, _indices, 0, quadCount * 2);
+            }
+            quadCount = 0;
+        }
+
         foreach (var v in _live)
         {
+            if (!ReferenceEquals(v.Sheet.Texture, currentTex))
+            {
+                Flush();
+                currentTex = v.Sheet.Texture;
+            }
             int frame = v.Sheet.Data.FrameAtProgress(v.Sequence, v.Age / v.Life);
             v.Sheet.Quad(frame, v.Def.PixelSize * v.Scale, corners, uvs);
             var xf = Matrix.CreateScale(1f, v.MirrorY, 1f) * Matrix.CreateRotationZ(v.Rotation)
                    * Matrix.CreateTranslation(v.Pos.X, v.Pos.Y, 0);
+            int baseV = quadCount * 4;
             for (int i = 0; i < 4; i++)
-                _quad[i] = new VertexPositionColorTexture(
+                _verts[baseV + i] = new VertexPositionColorTexture(
                     new Vector3(Vector2.Transform(corners[i], xf), 0), v.Color, uvs[i]);
-            _effect.Texture = v.Sheet.Texture;
-            foreach (var pass in _effect.CurrentTechnique.Passes)
-            {
-                pass.Apply();
-                _device.DrawUserIndexedPrimitives(PrimitiveType.TriangleList, _quad, 0, 4, Indices, 0, 2);
-            }
+            quadCount++;
+        }
+        Flush();
+    }
+
+    private void EnsureBatchCapacity(int quads)
+    {
+        if (_verts.Length >= quads * 4) return;
+        int cap = Math.Max(quads, Math.Max(16, (_verts.Length / 4) * 2));
+        _verts   = new VertexPositionColorTexture[cap * 4];
+        _indices = new short[cap * 6];
+        for (int i = 0; i < cap; i++)
+        {
+            int bv = i * 4, bi = i * 6;
+            _indices[bi]     = (short)bv;
+            _indices[bi + 1] = (short)(bv + 1);
+            _indices[bi + 2] = (short)(bv + 2);
+            _indices[bi + 3] = (short)bv;
+            _indices[bi + 4] = (short)(bv + 2);
+            _indices[bi + 5] = (short)(bv + 3);
         }
     }
 
@@ -192,9 +284,9 @@ public sealed class VfxPlayer : IDisposable
     // whose placement the caller recomputes every frame, like a telegraph's weapon.
     // False when the entry or its sheet is unavailable, so the caller can fall back.
     public bool DrawInBatch(SpriteBatch batch, string name, string tag, float progress, Vector2 at,
-                            float rotation, bool mirror, Color tint)
+                            float rotation, bool mirror, Color tint, float scale = 1f)
     {
-        if (name == null || !_catalog.TryGetValue(name, out var def)) return false;
+        if (name == null || !_catalog.TryGetValue(VfxVariants.Resolve(name), out var def)) return false;
         var sheet = _sheets.Get(def.Sheet);
         if (sheet == null) return false;
         var seq = sheet.Data.Sequence(tag ?? def.Tag);
@@ -202,7 +294,7 @@ public sealed class VfxPlayer : IDisposable
         var color = new Color(ParseTint(def.Tint).ToVector3() * tint.ToVector3() * (tint.A / 255f));
         color.A = (byte)MathF.Round(tint.A * (1f - Math.Clamp(def.Glow, 0f, 1f)));
         SheetBatch.Draw(batch, sheet, frame, at, rotation - MathHelper.ToRadians(def.ArtForward),
-                        def.PixelSize / sheet.Data.Scale, mirror, color);
+                        def.PixelSize * scale / sheet.Data.Scale, mirror, color);
         return true;
     }
 

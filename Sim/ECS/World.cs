@@ -14,17 +14,22 @@ namespace MTile;
 // reserved so EntityId.None (Index 0) is never a live entity.
 public sealed class World
 {
+    // Dense per-component-type integer IDs so Store<T>() is a flat array lookup
+    // instead of a Dictionary<Type, IComponentStore> hash lookup.
+    private static int _nextStoreId;
+    private static class StoreId<T> where T : struct
+    {
+        public static readonly int Id = System.Threading.Interlocked.Increment(ref _nextStoreId) - 1;
+    }
+
     // Per-slot generation + liveness. Index 0 is reserved (see above), so both lists
     // start with a dummy entry.
     private readonly List<int>  _generations = new() { 0 };
     private readonly List<bool> _alive       = new() { false };
     private readonly Stack<int> _free        = new();   // recyclable slot indices
-    private readonly Dictionary<Type, IComponentStore> _stores = new();
-    // Component types whose store holds class references (e.g. PhysicsBodyComponent,
-    // EntityRef) and therefore can't be value-snapshotted — capturing the array would
-    // alias live objects. These are skipped by Capture and cleared by Restore; their
-    // owner (Simulation) rebuilds them from the rehydrated entities after a restore.
-    private readonly HashSet<Type> _liveOnly = new();
+    private IComponentStore[]   _stores      = new IComponentStore[16];
+    private bool[]              _liveOnly    = new bool[16];
+    private readonly List<int>  _activeIds   = new();
     private int _aliveCount;
 
     public int Count => _aliveCount;
@@ -61,9 +66,10 @@ public sealed class World
     public void Destroy(EntityId e)
     {
         if (!IsAlive(e)) return;
-        // Drop every component this entity owned. Iterating all stores is fine — each
+        // Drop every component this entity owned. Iterating active stores is fine — each
         // RemoveEntity is a no-op for stores the entity wasn't in.
-        foreach (var store in _stores.Values) store.RemoveEntity(e.Index);
+        for (int i = 0; i < _activeIds.Count; i++)
+            _stores[_activeIds[i]].RemoveEntity(e.Index);
         _alive[e.Index] = false;
         _aliveCount--;
         _free.Push(e.Index);
@@ -105,12 +111,24 @@ public sealed class World
 
     internal ComponentStore<T> Store<T>() where T : struct
     {
-        if (!_stores.TryGetValue(typeof(T), out var s))
+        int id = StoreId<T>.Id;
+        if (id >= _stores.Length) GrowStores(id + 1);
+        var s = _stores[id];
+        if (s == null)
         {
             s = new ComponentStore<T>();
-            _stores[typeof(T)] = s;
+            _stores[id] = s;
+            _activeIds.Add(id);
         }
         return (ComponentStore<T>)s;
+    }
+
+    private void GrowStores(int minLen)
+    {
+        int len = _stores.Length;
+        while (len < minLen) len *= 2;
+        Array.Resize(ref _stores, len);
+        Array.Resize(ref _liveOnly, len);
     }
 
     // Mark a component type as live-only: its store holds class references that can't
@@ -119,7 +137,7 @@ public sealed class World
     public void MarkLiveOnly<T>() where T : struct
     {
         Store<T>();
-        _liveOnly.Add(typeof(T));
+        _liveOnly[StoreId<T>.Id] = true;
     }
 
     // Register a deep-clone hook for a snapshotted component type. Needed when the
@@ -133,11 +151,18 @@ public sealed class World
     // ── Snapshot / restore ───────────────────────────────────────────────────────
     public WorldSnapshot Capture()
     {
-        var stores = new Dictionary<Type, object>(_stores.Count);
-        foreach (var (type, store) in _stores)
+        int maxId = -1;
+        for (int i = 0; i < _activeIds.Count; i++)
         {
-            if (_liveOnly.Contains(type)) continue;   // rebuilt by owner on restore
-            stores[type] = store.Capture();
+            int id = _activeIds[i];
+            if (!_liveOnly[id] && id > maxId) maxId = id;
+        }
+        var stores = maxId >= 0 ? new object[maxId + 1] : Array.Empty<object>();
+        for (int i = 0; i < _activeIds.Count; i++)
+        {
+            int id = _activeIds[i];
+            if (_liveOnly[id]) continue;   // rebuilt by owner on restore
+            stores[id] = _stores[id].Capture();
         }
         return new WorldSnapshot
         {
@@ -163,13 +188,13 @@ public sealed class World
         // Stack.ToArray() yields top-first; push back-to-front to restore pop order.
         for (int i = snap.Free.Length - 1; i >= 0; i--) _free.Push(snap.Free[i]);
 
-        foreach (var (type, store) in _stores)
+        var snapStores = snap.Stores;
+        for (int i = 0; i < _activeIds.Count; i++)
         {
-            // Live-only stores aren't in the snapshot — clear them; the owner rebuilds
-            // from the rehydrated entities. Value stores restore from their blob, or
-            // clear if absent from the snapshot.
-            if (_liveOnly.Contains(type)) store.Clear();
-            else if (snap.Stores.TryGetValue(type, out var s)) store.RestoreFrom(s);
+            int id = _activeIds[i];
+            var store = _stores[id];
+            if (_liveOnly[id]) store.Clear();
+            else if (id < snapStores.Length && snapStores[id] != null) store.RestoreFrom(snapStores[id]);
             else store.Clear();
         }
     }

@@ -142,7 +142,6 @@ public class AvalancheRideTests(ITestOutputHelper output)
         {
             ctrl.InjectInput(new PlayerInput());
             terrain.TickSprouts(AvalancheHarness.Dt);
-            terrain.Impact.Tick(AvalancheHarness.Dt);
 
             hitboxes.Clear();
             hurtboxes.Clear();

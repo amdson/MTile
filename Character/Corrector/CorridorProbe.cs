@@ -139,12 +139,17 @@ public static class CorridorProbe
     // the previous column's open interval [prevTop, prevBot]. Selection among reachable runs:
     // floor closest to prevFloor (the corridor follows the ground the body is on); ties go to
     // the later (lower) run.
+    // A run the body cannot fit in (floor-to-ceiling below minGap — the slot under an
+    // overhanging block) loses to any reachable run it CAN fit in, whatever its floor: the
+    // corridor goes over an overcrop rather than dead-ending in the gap beneath it. A pinched
+    // run is still returned when it is the only one, so the caller reports the Pinch.
     private static RunPick PickRun(ChunkMap chunks, float colX, int rowTop, int rowBot,
-        float windowTop, float windowBottom, float prevTop, float prevBot, float prevFloor)
+        float windowTop, float windowBottom, float prevTop, float prevBot, float prevFloor,
+        float minGap)
     {
         var pick = new RunPick();
         float bestDist = float.PositiveInfinity;
-        bool  haveBest = false;
+        bool  haveBest = false, bestFits = false;
         const int NoRun = int.MinValue;   // row indices can be negative — -1 is a real row
         int runStart = NoRun;
         for (int gty = rowTop; gty <= rowBot + 1; gty++)
@@ -175,10 +180,11 @@ public static class CorridorProbe
             float dist = float.IsPositiveInfinity(floorY)
                 ? float.PositiveInfinity              // bottomless: any run with real ground wins
                 : MathF.Abs(floorY - prevFloor);
+            bool fits = float.IsNegativeInfinity(ceilY) || floorY - ceilY >= minGap;
             // <= so a tie goes to the later (lower) run.
-            if (!haveBest || dist <= bestDist)
+            if (!haveBest || (fits && !bestFits) || (fits == bestFits && dist <= bestDist))
             {
-                bestDist = dist; pick.Floor = floorY; pick.Ceil = ceilY; haveBest = true;
+                bestDist = dist; pick.Floor = floorY; pick.Ceil = ceilY; haveBest = true; bestFits = fits;
             }
         }
         return pick;
@@ -233,7 +239,7 @@ public static class CorridorProbe
             float bodyColX = MathF.Floor(body.Position.X / Chunk.TileSize) * Chunk.TileSize
                            + Chunk.TileSize * 0.5f;
             var seed = PickRun(chunks, bodyColX, rowTop, rowBot,
-                c.WindowTop, c.WindowBottom, prevTop, prevBot, prevFloor);
+                c.WindowTop, c.WindowBottom, prevTop, prevBot, prevFloor, cfg.CorridorMinGap);
             if (seed.Found && !float.IsPositiveInfinity(seed.Floor))
                 prevFloor = seed.Floor;
         }
@@ -244,7 +250,7 @@ public static class CorridorProbe
             float colX = col * Chunk.TileSize + Chunk.TileSize * 0.5f;
 
             var pick = PickRun(chunks, colX, rowTop, rowBot,
-                c.WindowTop, c.WindowBottom, prevTop, prevBot, prevFloor);
+                c.WindowTop, c.WindowBottom, prevTop, prevBot, prevFloor, cfg.CorridorMinGap);
             bool found = pick.Found, anyRiseRun = pick.AnyRiseRun;
             float bestFloor = pick.Floor, bestCeil = pick.Ceil;
 

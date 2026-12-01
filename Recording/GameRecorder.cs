@@ -318,10 +318,8 @@ public sealed class GameRecorder
 
         var color = State == Mode.Recording ? Color.OrangeRed : Color.Aqua;
         var pos   = new Vector2(8, 44);   // below Game1's state/action HUD lines
-        sb.Begin();
         sb.DrawString(font, text, pos + new Vector2(1, 1), Color.Black);
         sb.DrawString(font, text, pos, color);
-        sb.End();
     }
 
     private bool _cursorValid => _cursor >= 0 && _cursor < _frames.Count;

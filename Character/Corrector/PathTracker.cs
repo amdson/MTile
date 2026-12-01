@@ -260,7 +260,8 @@ public static class PathTracker
             pr.DeltaWeight = 0f;
             pr.HingeWeight = HingeWeight;
             pr.InnerIterations = set.Iterations;
-            pr.RowPush = s.RowPush;
+            // Contact-push attribution is only consumed on the final pass (ApplyTick0).
+            pr.RowPush = (pass == BeadPasses - 1 || !havePath) ? s.RowPush : null;
 
             CorrectionSolver.Solve(pr, s.Z, s.ZScratch);
             // The applied tick, exactly (the sweeps under-deliver: a channel a
@@ -297,8 +298,7 @@ public static class PathTracker
         // The path is guidance; the tiles are the constraint (LatticeTracker's
         // wall rows, same margin).
         int wallRows = ClearanceConstraintBuilder.Build(ctx.Chunks, body.Polygon, s.DeliverySamples, H,
-            LatticePathPlanner.Clearance, ClearanceConstraintBuilder.DefaultDeepViolation, s.Rows, out _,
-            verticalFacesOnly: false);
+            LatticePathPlanner.Clearance, ClearanceConstraintBuilder.DefaultDeepViolation, s.Rows, out _);
         wallRows = Math.Min(wallRows, ClearanceConstraintBuilder.MaxEvents - (3 * H + 1));
         var set = new PathTrackSettings
         {

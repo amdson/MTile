@@ -55,7 +55,7 @@ public class LedgeRegrabDriftTests(ITestOutputHelper output)
         var cfg = new SimConfig
         {
             Terrain       = BuildLedgeTerrain(),
-            StartPosition = new Vector2(WallLeft - HalfW, GroundTop - 2f * PlayerCharacter.Radius),
+            StartPosition = new Vector2(WallLeft - HalfW, GroundTop - SimRunner.StandRest),
             Script        = script,
             Frames        = 200,
             Dt            = Dt,
@@ -103,7 +103,7 @@ public class LedgeRegrabDriftTests(ITestOutputHelper output)
         var cfg = new SimConfig
         {
             Terrain       = BuildLedgeTerrain(),
-            StartPosition = new Vector2(WallLeft - HalfW, GroundTop - 2f * PlayerCharacter.Radius),
+            StartPosition = new Vector2(WallLeft - HalfW, GroundTop - SimRunner.StandRest),
             Script        = script,
             Frames        = 120,
             Dt            = Dt,

@@ -74,7 +74,6 @@ public class StandingJitterTests
             beforeFrame?.Invoke(f, terrain);
             ctrl.InjectInput(new PlayerInput());
             terrain.TickSprouts(Dt);
-            terrain.Impact.Tick(Dt);
             player.Update(ctrl, terrain, new HitboxWorld(), new HurtboxWorld(), Dt);
             PhysicsWorld.StepSwept(bodies, terrain, Dt, Gravity);
             samples.Add(new FrameSample(

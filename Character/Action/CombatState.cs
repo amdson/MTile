@@ -385,6 +385,20 @@ public class CombatState
     public  const float DefaultStunSeconds   = 0.6f;
     private const float StunImmunitySeconds  = 0.5f;
 
+    // Creature stun line for the publish sites whose impulse is DATA, not a constant: the
+    // ActionSpec pool actions (melee / shove / contact / lunge / slam / lash / pounce, and
+    // the fighter mine), whose knockback each fighter package may set, and some of which
+    // vary per hit (the lash with its aim, the pounce with its fall speed). Until the stun
+    // split (2026-11-24) PlayerCharacter.OnHit inferred a stun for every un-audited
+    // creature hit that moved the player at least this hard; the constant-impulse sites now
+    // declare theirs outright, and these sites ask this, at publish, from the impulse they
+    // publish - so every existing kit stuns exactly where it did. Divided by the player's
+    // mass (HitResolver.ReferenceMass = PlayerCharacter.Mass), as the old dv was. A spec
+    // that wants a declared stun instead of this line is an owner decision (BACKLOG 3.20).
+    public  const float CreatureStunDv = 210f;
+    public static float CreatureStunFor(Vector2 knockbackImpulse)
+        => (knockbackImpulse / HitResolver.ReferenceMass).Length() >= CreatureStunDv ? DefaultStunSeconds : 0f;
+
     // Hitstop tuning. Deliberately much shorter than hitstun — this is a freeze-frame
     // punch, not a disadvantage window — scaled the same way (impulse-derived, clamped)
     // so a light tap barely pauses and a heavy hit holds noticeably longer.

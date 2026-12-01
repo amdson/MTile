@@ -89,7 +89,7 @@ public class AnimSolverConfig
     // QR of J instead of normal equations (Plans/PERF_AUDIT.md Finding 1b), which works with
     // cond(J) rather than its square; until then the cadence path stays scalar.
     public bool StaticVectorize  { get; set; } = true;
-    public bool CadenceVectorize { get; set; } = false;
+    public bool CadenceVectorize { get; set; } = true;
     public float VertOffsetLimit { get; set; } = 24f;   // |δ| cap (world px)
     public float HorizOffsetLimit { get; set; } = 4f;   // |d.x| cap (world px) — small sway, and the hard backstop on travel absorption
     public float MaxPhaseStep    { get; set; } = 0.25f; // max Δφ advanced per frame (< one stance window)

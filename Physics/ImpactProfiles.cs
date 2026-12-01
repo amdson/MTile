@@ -13,10 +13,6 @@ namespace MTile;
 public sealed class ImpactProfile
 {
     public float Mass                   { get; set; } = 1f;
-    public float ImpulseThreshold       { get; set; } = 200f;
-    public float DamagePerUnitImpulse   { get; set; } = 0.01f;
-    public float BreakThreshold         { get; set; } = 1100f;
-    public float NormalRetainOnBreak    { get; set; } = 0.6f;
     public float BounceRestitution      { get; set; } = 0f;
     public float BounceImpulseThreshold { get; set; } = 200f;
 
@@ -26,10 +22,6 @@ public sealed class ImpactProfile
     public ImpactDamage ToImpactDamage() => new()
     {
         Mass                   = Mass,
-        ImpulseThreshold       = ImpulseThreshold,
-        DamagePerUnitImpulse   = DamagePerUnitImpulse,
-        BreakThreshold         = BreakThreshold,
-        NormalRetainOnBreak    = NormalRetainOnBreak,
         BounceRestitution      = BounceRestitution,
         BounceImpulseThreshold = BounceImpulseThreshold,
     };
@@ -58,28 +50,17 @@ public static class ImpactProfiles
     {
         [Player] = new()
         {
-            // See impact_profiles.json for the per-field rationale + the
-            // PlayerImpactByVelocityTests spec these values are tuned to.
             Mass                   = 2.5f,
-            ImpulseThreshold       = 100f,   // > Mass·gravity·dt (50) so sitting on a tile doesn't chip via the post-step contact walk
-            DamagePerUnitImpulse   = 0.0008f,
-            BreakThreshold         = 800f,
             BounceRestitution      = 0.35f,
             BounceImpulseThreshold = 300f,
         },
         [Ball] = new()
         {
-            Mass                 = 2.5f,
-            ImpulseThreshold     = 200f,
-            DamagePerUnitImpulse = 0.1f,
+            Mass = 2.5f,
         },
         [EnergyBall] = new()
         {
-            Mass                 = 1.2f,
-            ImpulseThreshold     = 50f,
-            DamagePerUnitImpulse = 0.04f,
-            BreakThreshold       = 80f,
-            NormalRetainOnBreak  = 0.55f,
+            Mass = 1.2f,
         },
     };
 

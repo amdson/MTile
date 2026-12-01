@@ -25,7 +25,17 @@ public class LedgeGrabState : MovementState
     {
         _wall  = Owned(body, WallOwner);
         _floor = Owned(body, FloorOwner);
+        _gripCorner = default;
+        _hasGrip    = false;
     }
+
+    // The gripped corner for the animation layer's hand pins (HangDriver). Render-only, the
+    // ClimbStates idiom: a pure copy of the snapshotted abilities.GrabbedCorner, refreshed in
+    // Enter/Update, so a rollback's replay rebuilds it; ResetTransient clears it so a restore
+    // can never show a stale pre-rollback corner (worst case one frame with free hands).
+    private Vector2 _gripCorner;
+    private bool    _hasGrip;
+    public override bool TryAnimationGrip(out Vector2 target) { target = _gripCorner; return _hasGrip; }
 
     // How long a fresh hang holds against away/Down exits (CheckConditions).
     private const float HangSettleSeconds = 0.1f;
@@ -66,21 +76,28 @@ public class LedgeGrabState : MovementState
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState abilities)
     {
         // Path A: approach from side — a buffered Up press (IntentType.UpPress), wall +
-        // ledge corner above head detected
+        // ledge corner above head detected. Check cheap O(1) gates before spatial probes.
         if (FacesLip(abilities, _wallDir)
-            && ctx.TryGetWall(_wallDir, out _) && ctx.TryGetLedgeCorner(_wallDir, out _)
-            && ctx.Intents.Peek(IntentType.UpPress, ctx.CurrentFrame, out _, ctx.UpBufferFrames))
+            && ctx.Intents.Peek(IntentType.UpPress, ctx.CurrentFrame, out _, ctx.UpBufferFrames)
+            && ctx.TryGetWall(_wallDir, out _) && ctx.TryGetLedgeCorner(_wallDir, out var sideLip)
+            && Affordances.Hangable(ctx.Chunks, sideLip.InnerEdge, -_wallDir))
             return true;
         // Path B: drop from above — Down just pressed, exposed corner at foot level
-        if (abilities.DownJustPressed && ctx.TryGetExposedCorner(_wallDir, out _))
+        // — and a drop below it deep enough to hang in (not a low step).
+        if (abilities.DownJustPressed && ctx.TryGetExposedCorner(_wallDir, out var dropLip)
+            && Affordances.Hangable(ctx.Chunks, dropLip.InnerEdge, -_wallDir))
             return true;
         // Path C: re-grab after an abandoned pull — the pull ended (Up released, or
         // MaxLipManeuverTime ran out) before the body made it over the corner, so the hands
         // are still on the lip. Re-entering the hang lets its spring/damper absorb the
         // pull's velocity through the contact, instead of the body exiting airborne
         // with a jump-sized vy (Plans/LEDGE_PULL_INPUT_MATRIX.md rows D-H, N).
+        // ...unless the body is already high enough to crawl over (LedgePullState.CrawlsOver):
+        // then the pull just ends and the body carries on over the lip instead of being
+        // hauled back to the hang.
         if (ctx.PreviousState(0) is LedgePullState pull && pull.WallDir == _wallDir
-            && !PullCompleted(ctx, abilities))
+            && !PullCompleted(ctx, abilities)
+            && !LedgePullState.CrawlsOver(ctx, abilities))
             return true;
         // Path D: chain from a dropdown — Down released with the slide committed.
         // Dropdown.Exit made the offer (DropChainDir + GrabbedCorner) because the
@@ -166,6 +183,8 @@ public class LedgeGrabState : MovementState
         abilities.Facing           = _wallDir;
 
         EnsureContacts(ctx, abilities);
+        _gripCorner = abilities.GrabbedCorner;
+        _hasGrip    = true;
     }
 
     public override void Exit(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)
@@ -176,6 +195,7 @@ public class LedgeGrabState : MovementState
         _floor = null;
         abilities.IsLedgeGrabbing = false;
         abilities.GrabWallDir     = 0;
+        _hasGrip = false;
     }
 
     // Idempotent pin acquisition, rebuilt from the (snapshotted) GrabbedCorner.
@@ -209,6 +229,8 @@ public class LedgeGrabState : MovementState
         vars.TimeInState += ctx.Dt;
         var cfg = MovementConfig.Current;
         var corner = abilities.GrabbedCorner;
+        _gripCorner = corner;
+        _hasGrip    = true;
 
         // The hang is a 2D anchor — hands gripping a fixed corner — so spring-damp the
         // body toward the hang point on BOTH axes (symmetric: Radius below the corner
@@ -294,6 +316,8 @@ public class LedgePullState : MovementState
         if (abilities.IsLedgeGrabbing)
         {
             if (abilities.GrabWallDir != _wallDir) return false;
+            // A pull that cannot deliver must not start: the body has to fit on top.
+            if (!Affordances.Standable(ctx.Chunks, abilities.GrabbedCorner, _wallDir)) return false;
             // Fresh press from the hang: tap-to-grab, tap-again-to-pull.
             if (ctx.Intents.Peek(IntentType.UpPress, ctx.CurrentFrame, out _, ctx.UpBufferFrames)) return true;
             // Hold-to-climb: the press that grabbed, still held at LedgeAutoPullHoldTime
@@ -306,6 +330,16 @@ public class LedgePullState : MovementState
         return LedgeGrabState.FacesLip(abilities, _wallDir) && FromAbove(ctx);
     }
 
+    // An abandoned pull (Up released, or timed out) normally re-grabs and sags back to the
+    // hang (LedgeGrabState path C). Not when the body has already risen far enough to make
+    // it over: its bottom within CrawlOverSlack of the lip top — the pull's remaining
+    // upward speed covers that much. Then the pull simply ends and the body carries on
+    // over the lip. Height only; no input gate. First-guess threshold (2026-11-24), to be
+    // tuned by feel.
+    internal const float CrawlOverSlack = 0.8f * PlayerCharacter.Radius;
+    internal static bool CrawlsOver(EnvironmentContext ctx, PlayerAbilityState abilities)
+        => ctx.Body.Position.Y + PlayerCharacter.Radius <= abilities.GrabbedCorner.Y + CrawlOverSlack;
+
     // Entry without a hang: the body is already where the pull would carry it —
     // airborne beside a lip, above the hang line, not yet past the corner
     // (ExposedUpperCornerChecker.TryFindPullable's band) — and Up was just pressed
@@ -316,7 +350,8 @@ public class LedgePullState : MovementState
         => ctx.PreviousState(0) is not ClimbManeuverBase
            && !ctx.TryGetGround(out _)
            && ctx.Intents.Peek(IntentType.UpPress, ctx.CurrentFrame, out _, ctx.UpBufferFrames)
-           && ExposedUpperCornerChecker.TryFindPullable(ctx.Body, ctx.Chunks, _wallDir, out _);
+           && ExposedUpperCornerChecker.TryFindPullable(ctx.Body, ctx.Chunks, _wallDir, out var lip)
+           && Affordances.Standable(ctx.Chunks, lip.InnerEdge, _wallDir);
 
     // The pull owns the corner while it executes — and for the one frame after it exits,
     // since the selection loop calls Suppresses on PreviousState(0). Both rules below

@@ -56,9 +56,9 @@ public sealed class BackWallRenderer
     private const int NotchPx = (Chunk.TileSize * TerrainInk.CornerWash + TerrainInk.WashTexels - 1) / TerrainInk.WashTexels;
 
     private readonly GroundLine _ground = new();
-    // Wall cells found by the fill pass (cell + opacity), reused by the shadow pass so
-    // each pass stays on one texture. Grows to the high-water mark, then no allocs.
-    private readonly List<(int X, int Y, float A)> _wallCells = new();
+    // Wall cells found by the fill pass (cell + opacity + fill color), reused by Pass 2
+    // so Pass 1 stays on Atlas.Texture and Pass 2 (notches + inner shadows) stays on _pixel.
+    private readonly List<(int X, int Y, float A, Color Color)> _wallCells = new();
     private int[] _line = Array.Empty<int>();
 
     private static readonly Color WallColor = BuildWallColor();
@@ -113,42 +113,47 @@ public sealed class BackWallRenderer
                     _spriteBatch.Draw(Atlas.Texture, dest, GrainSource(WallMaterial, gtx, gty), color);
                 else
                     _spriteBatch.Draw(_pixel, dest, color);
-                _wallCells.Add((gtx, gty, a));
-                if (FillNotches)
-                {
-                    const int N = NotchPx;
-                    int left = gtx * T, top = gty * T;
-                    if (light.KindAt(gtx, gty + 1) == TerrainLightField.Solid) _spriteBatch.Draw(_pixel, new Rectangle(left, top + T, T, N), color);
-                    if (light.KindAt(gtx, gty - 1) == TerrainLightField.Solid) _spriteBatch.Draw(_pixel, new Rectangle(left, top - N, T, N), color);
-                    if (light.KindAt(gtx + 1, gty) == TerrainLightField.Solid) _spriteBatch.Draw(_pixel, new Rectangle(left + T, top, N, T), color);
-                    if (light.KindAt(gtx - 1, gty) == TerrainLightField.Solid) _spriteBatch.Draw(_pixel, new Rectangle(left - N, top, N, T), color);
-                }
+                _wallCells.Add((gtx, gty, a, color));
             }
 
-        // Pass 2: inner shadow where the wall meets terrain that is still standing, so a
-        // carved face reads as having thickness. All on the pixel texture.
+        // Pass 2: notches under solid neighbours + inner shadow where the wall meets solid
+        // terrain. Both draw exclusively on _pixel, keeping Pass 1 and Pass 2 batch-clean.
         for (int i = 0; i < _wallCells.Count; i++)
         {
-            var (gtx, gty, a) = _wallCells[i];
+            var (gtx, gty, a, color) = _wallCells[i];
+            int left = gtx * T, top = gty * T;
+            bool solidUp    = light.KindAt(gtx, gty - 1) == TerrainLightField.Solid;
+            bool solidDown  = light.KindAt(gtx, gty + 1) == TerrainLightField.Solid;
+            bool solidLeft  = light.KindAt(gtx - 1, gty) == TerrainLightField.Solid;
+            bool solidRight = light.KindAt(gtx + 1, gty) == TerrainLightField.Solid;
+
+            if (FillNotches)
+            {
+                const int N = NotchPx;
+                if (solidDown)  _spriteBatch.Draw(_pixel, new Rectangle(left, top + T, T, N), color);
+                if (solidUp)    _spriteBatch.Draw(_pixel, new Rectangle(left, top - N, T, N), color);
+                if (solidRight) _spriteBatch.Draw(_pixel, new Rectangle(left + T, top, N, T), color);
+                if (solidLeft)  _spriteBatch.Draw(_pixel, new Rectangle(left - N, top, N, T), color);
+            }
+
             var band    = Color.Black * (EdgeShadowAlpha * a);
             var contact = Color.Black * (EdgeContactAlpha * a);
-            int left = gtx * T, top = gty * T;
-            if (light.KindAt(gtx, gty - 1) == TerrainLightField.Solid)
+            if (solidUp)
             {
                 _spriteBatch.Draw(_pixel, new Rectangle(left, top, T, W), band);
                 _spriteBatch.Draw(_pixel, new Rectangle(left, top, T, 1), contact);
             }
-            if (light.KindAt(gtx, gty + 1) == TerrainLightField.Solid)
+            if (solidDown)
             {
                 _spriteBatch.Draw(_pixel, new Rectangle(left, top + T - W, T, W), band);
                 _spriteBatch.Draw(_pixel, new Rectangle(left, top + T - 1, T, 1), contact);
             }
-            if (light.KindAt(gtx - 1, gty) == TerrainLightField.Solid)
+            if (solidLeft)
             {
                 _spriteBatch.Draw(_pixel, new Rectangle(left, top, W, T), band);
                 _spriteBatch.Draw(_pixel, new Rectangle(left, top, 1, T), contact);
             }
-            if (light.KindAt(gtx + 1, gty) == TerrainLightField.Solid)
+            if (solidRight)
             {
                 _spriteBatch.Draw(_pixel, new Rectangle(left + T - W, top, W, T), band);
                 _spriteBatch.Draw(_pixel, new Rectangle(left + T - 1, top, 1, T), contact);

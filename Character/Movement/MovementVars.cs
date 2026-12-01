@@ -1,44 +1,6 @@
-using System;
 using Microsoft.Xna.Framework;
 
 namespace MTile;
-
-// Per-channel Δu anchors for the ambient fold solve — the last APPLIED tick-0
-// correction of each channel in the stand-fold stack (CorrectionSolver's
-// Δ-smoothness chain is anchored here, so corrections stay continuous across
-// frames). A flat inline struct rather than an array so MovementVars stays a
-// plain value-copy snapshot blob (no reference-typed state to deep-copy).
-// Sized to CorrectionSolver.MaxChannels.
-public struct ChannelAnchors
-{
-    public Vector2 C0, C1, C2, C3, C4, C5, C6, C7, C8, C9;
-
-    public Vector2 this[int i]
-    {
-        readonly get => i switch
-        {
-            0 => C0, 1 => C1, 2 => C2, 3 => C3, 4 => C4, 5 => C5, 6 => C6, 7 => C7, 8 => C8, 9 => C9,
-            _ => throw new IndexOutOfRangeException(),
-        };
-        set
-        {
-            switch (i)
-            {
-                case 0: C0 = value; break;
-                case 1: C1 = value; break;
-                case 2: C2 = value; break;
-                case 3: C3 = value; break;
-                case 4: C4 = value; break;
-                case 5: C5 = value; break;
-                case 6: C6 = value; break;
-                case 7: C7 = value; break;
-                case 8: C8 = value; break;
-                case 9: C9 = value; break;
-                default: throw new IndexOutOfRangeException();
-            }
-        }
-    }
-}
 
 // Two-phase progression for CoveredJumpState. Lifted to namespace scope (was a
 // private nested enum) so it can live in MovementVars — the snapshot blob.
@@ -85,13 +47,6 @@ public struct MovementVars
     public Vector2 MantleCorner;    // Mantle: the step lip being climbed (from the corridor probe)
     public float MantleTargetY;     // Mantle: body-center Y to deliver into the landing gate
     public float MantleEntryY;      // Mantle: body-center Y at entry (for AnimationProgress)
-    public ChannelAnchors ManeuverChannelPrev; // Corrector climb family: per-channel Δu anchors
-                                    // of the maneuver stack (rollback-critical, like the
-                                    // ambient anchors below)
-    public Vector2 AmbientPrevDv;   // AmbientCorrector: the ambient Δu anchor (same role)
-    public ChannelAnchors AmbientChannelPrev; // AmbientCorrector fold: per-channel Δu anchors
-                                    // (rollback-critical: an unsnapshotted anchor desyncs the
-                                    // Δ-smoothness chain on restore)
     public int   JumpHoldFrames;    // The jump channel (§11): frames of push left (0 = no
                                     // channel). Created by JumpingState.Enter, zeroed on
                                     // release; rollback state.

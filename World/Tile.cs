@@ -79,6 +79,12 @@ public enum TileType : byte
     // Solid cell. Painting/placing it goes through ChunkMap.TryRequestTile like any
     // material, which routes it to TryRequestSpike.
     Spike,
+    // Root wood: the tutorial's unbreakable wall material (Plans/TUTORIAL_PLAN.md §5).
+    // Same rules as Hardened in every respect — order-of-magnitude HP, not placeable,
+    // refused by the peel/grab, stops the siege lance, never infected by the block-eater,
+    // never produced by terrain generation — only its colour differs. Authored with 'R'.
+    // Appended last so every existing byte value (saves, snapshots) keeps its meaning.
+    Root,
 }
 
 // Enum-wide facts about TileType that several subsystems need to agree on. Lives here
@@ -89,18 +95,21 @@ public static class TileTypes
     // Width of every fixed-size per-material array in the codebase (material tallies,
     // the orb texture table). TileType is a contiguous byte enum starting at 0, so this
     // is its cardinality — asserted against Enum.GetValues by TileTypeTests.
-    public const int Count = 6;
+    public const int Count = 7;
 
     // Can the player select this material in the block picker and build with it? The
     // gate lives on PlayerCharacter.ActiveBlockType, which every placement verb
     // (build, paint, mass deposit, eruption ball) reads, so one guard covers them all.
-    public static bool IsPlaceable(TileType t) => t != TileType.Hardened;
+    public static bool IsPlaceable(TileType t) => !IsUnbreakableWall(t);
 
     // Can a block grab take this material? Non-grabbable cells are never admitted to a
     // peel group and are skipped by the legacy drag-rip, so they neither come loose nor
     // anchor a group they aren't part of — a hardened cell embedded in dirt still reads
     // as an outward edge to its neighbors, which is what makes it feel set in place.
-    public static bool IsGrabbable(TileType t) => t != TileType.Hardened;
+    public static bool IsGrabbable(TileType t) => !IsUnbreakableWall(t);
+
+    // The bedrock-grade wall materials (Hardened, Root): one rule set, two looks.
+    public static bool IsUnbreakableWall(TileType t) => t is TileType.Hardened or TileType.Root;
 }
 
 public struct Tile

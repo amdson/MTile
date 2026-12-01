@@ -24,6 +24,30 @@
   },
   "slash_up":   { "Sheet": "fx_slash_up",   "Seconds": 0.25, "PixelSize": 0.065, "Align": "None", "Glow": 0.4 },
   "slash_down": { "Sheet": "fx_slash_down", "Seconds": 0.25, "PixelSize": 0.065, "Align": "None", "Glow": 0.4 },
+  // Swing sheets, declared by the attack itself (ActionState.SwingEffect) and drawn through
+  // its Telegraph: flat opaque white, frame picked from the action's own clock. Pivot = the
+  // body centre (crescent: the arc's circle centre; streak: the base of the spike).
+  // slash_crescent: the arc radius is 298 art px; 0.11 makes it 0.7 of a slash's reach at
+  // ArcRadiusScale 1 (1.5 x BaseArcRadius = 47 px) - SlashLikeAction pushes it forward by
+  // the other 0.3 and scales it per variant.
+  "slash_crescent": { "Sheet": "fx_slash_crescent", "PixelSize": 0.11, "Align": "Direction" },
+  // stab_streak: hung on the stab clip's knife point (the weapon hand), +X along the blade.
+  // The full spike is 456 art px = 50 world px from the hand at 0.11.
+  "stab_streak":    { "Sheet": "fx_stab_streak",    "PixelSize": 0.11,  "Align": "Direction" },
+  // Candidate sheets for the two swing effects above (gpt-6.1-terra round 2, sources and
+  // prompts in .probe/crescents/round2/). Any entry named <effect>_<x> is a VARIANT of
+  // <effect>: in game, Shift+] steps the slash through them and Shift+[ the stab
+  // (Game1, VfxVariants) - nothing else refers to these names. Sizes follow the same rule
+  // as the original for the slash (arc = 0.7 of the reach); the stab variants carry a burst
+  // at the hand, so they are sized by eye to keep that burst about head-sized.
+  "slash_crescent_a": { "Sheet": "fx_slash_a", "PixelSize": 0.089, "Align": "Direction" },   // comet arc
+  "slash_crescent_b": { "Sheet": "fx_slash_b", "PixelSize": 0.084, "Align": "Direction" },   // streaked swoosh
+  "slash_crescent_c": { "Sheet": "fx_slash_c", "PixelSize": 0.094, "Align": "Direction" },   // dry brush
+  "slash_crescent_d": { "Sheet": "fx_slash_d", "PixelSize": 0.101, "Align": "Direction" },   // jagged cleave
+  "slash_crescent_e": { "Sheet": "fx_slash_e", "PixelSize": 0.091, "Align": "Direction" },   // double arc + echo
+  "stab_streak_a":    { "Sheet": "fx_stab_a",  "PixelSize": 0.06, "Align": "Direction" },   // lance with burst
+  "stab_streak_b":    { "Sheet": "fx_stab_b",  "PixelSize": 0.07, "Align": "Direction" },   // dry brush thrust
+  "stab_streak_c":    { "Sheet": "fx_stab_c",  "PixelSize": 0.065, "Align": "Direction" },   // piercing shock
   // The Spearman's spear, drawn by its telegraph (Spear.Draw) every frame along the live
   // aim, pivot at the tip. Tags: held, charge, lock, thrust, spent, regrow. Drawn
   // pointing up (Codex gpt-6-luna strip, scripts/import-strip.py --anchor tip-up).

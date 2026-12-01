@@ -121,23 +121,44 @@ public static class LatticeTracker
         bool havePath = count >= 2;
         bool hoverColumn = !havePath && fold.Hover && anchored;
         if (!havePath && !hoverColumn && !planning)
-        {
-            vars.AmbientPrevDv = Vector2.Zero; vars.AmbientChannelPrev = default;
             return;                                              // free air, no plan: nothing to track
-        }
 
         // ── Nominal: the exact free rollout; masks/caps: the current state, held ──
+        var granted = MovementResources.Available(ctx) & uses;
+        bool legs  = granted.Has(MovementResource.Legs);
+        bool hands = granted.Has(MovementResource.Hands);
+        bool handCorner = hands && ctx.HandCorner;
+        bool pushLeft = false, pushRight = false;
+        if (hands) ctx.Walls(out pushLeft, out pushRight);
+
+        // Free-air early-out: in the standard "full" channel stack, if neither legs,
+        // jump, nor any usable hand channel is active, every channel mask is false and
+        // the QP solve is identically zero. Skip ClearanceConstraintBuilder + PathTracker.
+        if (cfg.CorrectorScenario == "full"
+            && !legs && vars.JumpHoldFrames <= 0
+            && !(hands && (handCorner || (pushLeft && dir <= 0) || (pushRight && dir >= 0))))
+        {
+            s.Ledger.Clear();
+            if (s.CaptureTrajectories)
+            {
+                PathTracker.FreeRollout(s, body, ctx.Gravity, H, dt);
+                int m = Math.Min(count, BallisticPredictor.MaxHorizon);
+                for (int i = 0; i < m; i++) s.SolvedTrajectory[i] = s.LatticePath[i];
+                s.SolvedCount = m;
+                for (int k = 0; k < H; k++) s.BallisticTrajectory[k] = s.DeliverySamples[k];
+                s.BallisticCount = H;
+            }
+            return;
+        }
+
         PathTracker.FreeRollout(s, body, ctx.Gravity, H, dt);
         PathTracker.HoldSamples(s, body, H, floorFound ? floorY : float.PositiveInfinity, anchored);
-        // Plantable corners in hand reach (the cave-mouth lip; rising, a lip
-        // above the head) — the one place the engine acts in free air. See
-        // the Redirect mask below.
-        // Every tick's sample is the same held state, so one scan serves all.
-        bool handCorner = ctx.HandCorner;
-        for (int k = 0; k < H; k++) s.CornerPlant[k] = handCorner;
-        // Contact-push surfaces (walls, a hole's lips) — same held state.
-        ctx.Walls(out bool pushLeft, out bool pushRight);
-        for (int k = 0; k < H; k++) { s.ContactPushLeft[k] = pushLeft; s.ContactPushRight[k] = pushRight; }
+        for (int k = 0; k < H; k++)
+        {
+            s.CornerPlant[k]      = handCorner;
+            s.ContactPushLeft[k]  = pushLeft;
+            s.ContactPushRight[k] = pushRight;
+        }
 
         // ── Reference polyline: the plan's nodes, and nothing else ────────
         // The body is NOT a vertex. It is a point near the route, projected
@@ -199,8 +220,7 @@ public static class LatticeTracker
         // refused plan's ray, a jump's column) is hit, not braked for.
         // Margin = the engine's one clearance number.
         int wallRows = ClearanceConstraintBuilder.Build(ctx.Chunks, body.Polygon, s.DeliverySamples, H,
-            LatticePathPlanner.Clearance, ClearanceConstraintBuilder.DefaultDeepViolation, s.Rows, out _,
-            verticalFacesOnly: false);
+            LatticePathPlanner.Clearance, ClearanceConstraintBuilder.DefaultDeepViolation, s.Rows, out _);
         // Reserve: band 2H + arc H + speed rows 2H (zero input) + progress.
         wallRows = Math.Min(wallRows, ClearanceConstraintBuilder.MaxEvents - (5 * H + 1));
 
@@ -219,18 +239,15 @@ public static class LatticeTracker
         {
             Cfg = cfg, Fold = fold, Dir = dir, Speed = speed,
             Origin = body.Position, Planning = planning,
-            Granted = MovementResources.Available(ctx) & uses,
+            Granted = granted,
             DriveCap = driveCap, VRelX = vRelX, FloorVx = floorProbe.SurfaceVelocity.X, VelX = body.Velocity.X,
             JumpTicks = vars.JumpHoldFrames,
             JumpRiseCap = cfg.JumpTopSpeed + MathF.Max(0f, -vars.JumpSourceVy),
             T0 = t0, SupportVy = supportVy, WalkSpeed = cfg.MaxWalkSpeed * ctx.Modifiers.MaxWalkSpeed, AirSpeed = cfg.MaxAirSpeed * ctx.Modifiers.MaxAirSpeed,   // the PLAYER's cap: these arcs are flown on air control
         };
         PathTracker.Solve(s, settings, ref policy);
-        var pr = s.Problem;
 
         // ── Apply tick 0 of the last solve ────────────────────────────────
-        for (int c = 0; c < pr.ChannelCount; c++) vars.AmbientChannelPrev[c] = s.Z[c * H];
-        vars.AmbientPrevDv = s.TickDv[0];
         PathTracker.ApplyTick0(s, body, dt);
 
         if (s.CaptureTrajectories)

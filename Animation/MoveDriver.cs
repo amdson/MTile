@@ -201,7 +201,7 @@ public static class MoveDrivers
             new CrouchDriver(),
             new TagClipDriver(AnimTag.WallSlide,  AnimClip.WallSlide),
             new TagClipDriver(AnimTag.LedgePull,  AnimClip.LedgePull),
-            new TagClipDriver(AnimTag.LedgeGrab,  AnimClip.Hang),    // stable vs. the grab spring's Vy ringing
+            new HangDriver(rig),
             new LaunchClipDriver(AnimTag.LedgeJump, AnimClip.LedgeJump, LaunchClipDriver.LedgeJumpWindow),
             new TagClipDriver(AnimTag.Dropdown,   AnimClip.Dropdown),
             new TagClipDriver(AnimTag.Stunned,    AnimClip.Hitstun),
@@ -228,6 +228,45 @@ public sealed class TagClipDriver : IMoveDriver
     public ClipChoice Select(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
         => new(_clip, _time);
     public void Contribute(in CharacterAnimSample s, float t, in AnimHistory h, FrameInputs dst) { }
+}
+
+// The ledge hang: the Hang clip (clock-driven — stable vs. the grab spring's Vy ringing) plus
+// fixed-point pins holding the hands on the gripped corner (sample.GripTarget, exposed by
+// LedgeGrabState.TryAnimationGrip). The body bobs on the grab spring while the corner does not,
+// so without the pins the hands float with the body; with them the arms' Δθ absorbs the bob.
+// Bones are resolved by name and a rig missing one simply pins fewer hands.
+public sealed class HangDriver : IMoveDriver
+{
+    // Both hands, on the same point (a side view: two hands gripping one edge overlap).
+    // Measured at the hang point (body Radius below and Radius back from the corner), the
+    // unpinned Hang clip leaves the hands 4 px low and 3-14 px short of the corner (arm_r the
+    // closer on both rigs). That gap is past the arms' reach, so the solve lifts the rig ~7 px
+    // (δ) and ~1-2 px toward the wall (d.x) whichever hand is pinned — pinning both costs no
+    // extra translation and only ≤0.4 rad of arm Δθ, where pinning arm_r alone leaves arm_l
+    // floating 6-11 px off the corner. Default solver weights; no per-frame overrides.
+    private static readonly string[] GripBoneNames = { "arm_r_lower", "arm_l_lower" };
+    private readonly int[] _gripBones;
+
+    public HangDriver(Skeleton rig)
+    {
+        var found = new List<int>(GripBoneNames.Length);
+        foreach (var name in GripBoneNames)
+        {
+            int b = rig.IndexOf(name);
+            if (b >= 0) found.Add(b);
+        }
+        _gripBones = found.ToArray();
+    }
+
+    public bool Matches(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
+        => s.Tag == AnimTag.LedgeGrab;
+    public ClipChoice Select(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
+        => new(AnimClip.Hang, ClipTimeMode.Clock);
+    public void Contribute(in CharacterAnimSample s, float t, in AnimHistory h, FrameInputs dst)
+    {
+        if (!s.HasGrip) return;
+        foreach (int b in _gripBones) dst.Pins.Add((b, s.GripTarget));
+    }
 }
 
 // Grounded locomotion — the terminal catch-all. Owns the speed/facing fan-out over the
@@ -480,11 +519,28 @@ public sealed class AirborneDriver : IMoveDriver
     // the leg extension (jump.json's keys up to 0.10-0.15 s), not the long straight-legged rise.
     public const float LeapAfterTakeoff = 0.12f;
 
+    // LegTuck: terrain is inside the space the dangling legs occupy (sample.LegSquash — rising
+    // past a lip, sailing into a low corridor mouth), so the knees come up instead of the
+    // shins passing through the floor. Entered past TuckEnter px of burial — more than the
+    // ride-height ripple a take-off or a touchdown leaves for a frame — and held until the
+    // legs have TuckExit px of slack back AND the fold-in has played (TuckMinHold), so a lip
+    // skimmed at the threshold cannot flicker. Outranks Leap/Apex/Jump/Fall; tagged launches
+    // (double jump, wall jump, dash) sit above this driver and keep their own clips.
+    public const float TuckEnter   = 3f;
+    public const float TuckExit    = 0.5f;
+    public const float TuckMinHold = 0.14f;   // keep == legtuck.json Duration
+    // Where the Jump clip resumes when the legs unfold while still rising: past its crouch
+    // and push-off, which already happened (fraction of jump.json's Duration).
+    public const float JumpAfterTuck = 0.6f;
+
     public bool Matches(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
         => !s.Grounded;
     public ClipChoice Select(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
     {
         float vy = s.Velocity.Y;
+        bool tucked = st.Clip == AnimClip.LegTuck;
+        if (tucked ? s.LegSquash > TuckExit || st.ClipTime < TuckMinHold : s.LegSquash > TuckEnter)
+            return new(AnimClip.LegTuck, ClipTimeMode.Clock);
         // A RUNNING jump has no float: where a standing jump tucks into Apex, it opens straight
         // out of the take-off into the Leap — a stride split sailing forward — and holds it for
         // LeapWindow before settling into the generic Fall. Going Jump → Leap directly is the
@@ -500,7 +556,9 @@ public sealed class AirborneDriver : IMoveDriver
                 : vy < 0f && vy > -ApexSpeed && st.Clip != AnimClip.Apex))
             return new(AnimClip.Leap, ClipTimeMode.Clock);
         bool apex = vy < 0f ? vy > -ApexSpeed : st.Clip == AnimClip.Apex && vy < ApexSpeed;
-        return new(apex ? AnimClip.Apex : vy < 0f ? AnimClip.Jump : AnimClip.Fall, ClipTimeMode.Clock);
+        if (!apex && vy < 0f)
+            return new(AnimClip.Jump, ClipTimeMode.Clock, startT: tucked ? JumpAfterTuck : -1f);
+        return new(apex ? AnimClip.Apex : AnimClip.Fall, ClipTimeMode.Clock);
     }
     public void Contribute(in CharacterAnimSample s, float t, in AnimHistory h, FrameInputs dst) { }
 }

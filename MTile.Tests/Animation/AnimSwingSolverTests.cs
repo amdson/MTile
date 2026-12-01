@@ -15,8 +15,7 @@ public class AnimSwingSolverTests
     public void SwingResidual_MeasuresTheRenderedPoint_AndItsRootDerivatives(int facing)
     {
         var rig = SkeletonExamples.Load("biped");
-        var p = new SolveProblem(rig) { Cfg = new AnimSolverConfig(), InvCharLen = 1f / 20,
-            BaseBlend = Enumerable.Repeat(1f, rig.Count).ToArray() };
+        var p = new SolveProblem(rig) { Cfg = new AnimSolverConfig(), InvCharLen = 1f / 20 };
         var e = new PoseEval(rig, p.Vars) { Root = Affine2.FromTRS(new Vector2(12, 20), 0, new Vector2(facing * .6f, .6f)) };
         int foot = rig.IndexOf("leg_l_lower");
         e.Pose.ComputeWorld(e.Root);

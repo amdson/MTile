@@ -11,7 +11,7 @@ namespace MTile.Net;
 // own ring of DELAYED visible samples (position, visible action/pose, flinch, grounded),
 // ReactionFrames behind the truth. The opponent's HP (HUD) and our own state are read
 // live. Randomness only through the seeded stream; no statics with state.
-public sealed class RiposteBot : IRemoteInputSource
+public sealed class RiposteBot : IRemoteInputSource, IAttackPacedBot
 {
     public static readonly DuelBot Create = (self, seed) => new RiposteBot(seed, self);
 
@@ -20,6 +20,9 @@ public sealed class RiposteBot : IRemoteInputSource
     public readonly Dictionary<string, int> Starts = new();
 
     public readonly SpikeGuard Spikes = new();
+    // Attack cadence (Net/Bot/AttackPacing.cs): 1 = stock. Set before the first Poll.
+    private readonly AttackPacing _pacing = new();
+    public float AttackCooldownScale { get => _pacing.Scale; set => _pacing.Scale = value; }
     public BotManeuver Active => _active;
     public RiposteModel Model => _sense.Model;
     public RiposteParry Parry => (RiposteParry)_maneuvers[1];
@@ -73,6 +76,7 @@ public sealed class RiposteBot : IRemoteInputSource
         _sense.AfterPerceive(v, hurt);
 
         foreach (var m in _maneuvers) if (m.CooldownLeft > 0) m.CooldownLeft--;
+        _pacing.Tick();
 
         // Reactive maneuvers may interrupt a running non-reactive one (a parry beats
         // finishing a walk-back).
@@ -89,7 +93,7 @@ public sealed class RiposteBot : IRemoteInputSource
             float bestScore = 0f;
             foreach (var m in _maneuvers)
             {
-                if (m.CooldownLeft > 0) continue;
+                if (m.CooldownLeft > 0 || _pacing.Blocks(m.IsAttack)) continue;
                 float s = m.Score(v);
                 if (s > bestScore) { best = m; bestScore = s; }
             }
@@ -129,7 +133,7 @@ public sealed class RiposteBot : IRemoteInputSource
 
     private void Finish()
     {
-        _active.CooldownLeft = _active.Cooldown;
+        _active.CooldownLeft = _pacing.CooldownOnFinish(_active.Cooldown, _active.IsAttack);
         _active = null;
     }
 

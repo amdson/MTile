@@ -10,6 +10,7 @@ namespace MTile.Net;
 // holds the swipe on the way over. Owns locomotion (it does its own Space press).
 public sealed class AirHammerManeuver : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     public float LaunchRangeX = 70f;     // grounded: how far a hop can still get above them
     public float AlignX       = 20f;     // airborne: close enough above to start the swipe
     // Height needed over the target (Dy, Y-down: target below = positive). The wind-up is
@@ -75,6 +76,7 @@ public sealed class AirHammerManeuver : BotManeuver
 // AirWhipKick.Enter flips Facing to the swipe side, which is the kick.
 public sealed class AirWhipKickManeuver : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     public float LaunchRangeX = 55f;     // hop from here: crosses over the target
     public float KickReachX   = 44f;     // behind-us gap at which the kick connects (reach ~50)
     public int   JumpHoldFrames = 30;    // near-full hop, same reason as the hammer

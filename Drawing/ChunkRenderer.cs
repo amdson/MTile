@@ -16,6 +16,7 @@ public sealed partial class ChunkRenderer
     private readonly GraphicsDevice _graphicsDevice;
     private readonly BackWallRenderer _backWall;
     private BlockEaterRenderer _blockEater;   // Block-eater tile art, created on first draw
+    private RootBlightRenderer _rootBlight;   // Root-blight doomed-cell art, created on first draw
     // Optional grain atlas for tile fills; null → flat palette fills.
     public TileTextureAtlas Atlas;
     // Launched-avalanche fill zone to shade (Game1 sets it; null → none).
@@ -74,6 +75,8 @@ public sealed partial class ChunkRenderer
         DrawOwnership(chunks);
         // Block-eater vines over infected cells (Drawing/BlockEaterRenderer.cs).
         (_blockEater ??= new BlockEaterRenderer(_spriteBatch, _pixel)).Draw(chunks, _camera, _graphicsDevice.Viewport, time);
+        // Root hairs closing over doomed blocks in blight zones (Drawing/RootBlightRenderer.cs).
+        (_rootBlight ??= new RootBlightRenderer(_spriteBatch, _pixel)).Draw(chunks, _camera, _graphicsDevice.Viewport, time);
         DrawSpikes(chunks);
         DrawSpikeSeeds(chunks);
         DrawThorns(chunks);   // ── Thorns ── (Drawing/ThornRenderer.cs)

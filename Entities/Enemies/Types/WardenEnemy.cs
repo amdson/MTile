@@ -188,7 +188,8 @@ public class WardenSmashAction : EnemyActionState
             new Vector2(v.LockedFacing * Knockback.X, Knockback.Y),
             Faction.Enemy, ctx.Self.Id, StrikeColor,
             targets: HitTargets.EntitiesOnly,
-            origin: ctx.Self.Body.Position));
+            origin: ctx.Self.Body.Position,
+            stunSeconds: CombatState.DefaultStunSeconds));   // |(620,-260)| = 672: dv 269
     }
 
     // Windup: the exact strike slab, outlined, filling in as the swing comes — so

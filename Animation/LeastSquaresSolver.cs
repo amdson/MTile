@@ -42,14 +42,13 @@ public sealed class LeastSquaresSolver
     private readonly float[] _jacT;
     private readonly float[] _g;               // [maxVars]  gradient  Jᵀr
     private readonly float[] _jtj, _A;         // [maxVars*maxVars]  JᵀJ and the damped copy
-    private readonly double[] _jtjD, _AD;      // the same, when DoubleAccum is on
-    private readonly double[] _gD, _stepD;
     private readonly float[] _step, _xTrial;   // [maxVars]
-    // QR path scratch (see QrStep): column-major J copy + rhs, the stacked 2n×n system, and
-    // the column norms that form the damping metric.
-    private readonly float[] _qrA, _qrB, _qrS, _qrSb, _qrColSq;
-    private readonly float[] _dInv, _gScaled;  // [maxVars] Jacobi column scaling
     private readonly bool[]  _fixed;           // [maxVars] active-set mask: variable held this iteration
+    // Benchmark-only diagnostic scratch (DoubleAccum, UseQr, JacobiScale) — lazily allocated
+    // only if a study actually enables one of those switches.
+    private double[] _jtjD, _AD, _gD, _stepD;
+    private float[]  _qrA, _qrB, _qrS, _qrSb, _qrColSq;
+    private float[]  _dInv, _gScaled;
 
     // Work counters for the last Minimize call. The wall-clock cost of a solve is almost
     // entirely (residual evals + Jacobian evals) × the cost of one pose rebuild, because
@@ -98,22 +97,37 @@ public sealed class LeastSquaresSolver
         _r = new float[maxRes]; _rTrial = new float[maxRes];
         _jac  = new float[maxRes * maxVars];
         _jacT = new float[maxVars * maxRes];
-        _qrA  = new float[maxVars * maxRes];
-        _qrB  = new float[maxRes];
-        _qrS  = new float[maxVars * 2 * maxVars];
-        _qrSb = new float[2 * maxVars];
-        _qrColSq = new float[maxVars];
-        _dInv    = new float[maxVars];
-        _fixed   = new bool[maxVars];
-        _gScaled = new float[maxVars];
+        _fixed = new bool[maxVars];
         _g = new float[maxVars];
         _jtj = new float[maxVars * maxVars];
         _A   = new float[maxVars * maxVars];
-        _jtjD = new double[maxVars * maxVars];
-        _AD   = new double[maxVars * maxVars];
-        _gD   = new double[maxVars];
-        _stepD = new double[maxVars];
         _step = new float[maxVars]; _xTrial = new float[maxVars];
+    }
+
+    private void EnsureDoubleScratch()
+    {
+        if (_jtjD != null) return;
+        _jtjD  = new double[_maxVars * _maxVars];
+        _AD    = new double[_maxVars * _maxVars];
+        _gD    = new double[_maxVars];
+        _stepD = new double[_maxVars];
+    }
+
+    private void EnsureQrScratch()
+    {
+        if (_qrA != null) return;
+        _qrA     = new float[_maxVars * _maxRes];
+        _qrB     = new float[_maxRes];
+        _qrS     = new float[_maxVars * 2 * _maxVars];
+        _qrSb    = new float[2 * _maxVars];
+        _qrColSq = new float[_maxVars];
+    }
+
+    private void EnsureJacobiScratch()
+    {
+        if (_dInv != null) return;
+        _dInv    = new float[_maxVars];
+        _gScaled = new float[_maxVars];
     }
 
     // Minimize in place from the starting x (finite-difference Jacobian). Returns the
@@ -269,34 +283,15 @@ public sealed class LeastSquaresSolver
 
             // QR path skips the JᵀJ build entirely — it factors J once, here, and then only
             // re-solves a small n×n system per damping value.
-            if (useQr) QrFactor(m, n);
+            if (useQr) { EnsureQrScratch(); QrFactor(m, n); }
             else
             {
-            // --- normal equations: g = Jᵀr,  JtJ = JᵀJ ---
-            //
-            // This is the solver's hot loop: O(n²·m/2) multiply-adds, ~80% of the LM's
-            // algebra time (Plans/PERF_AUDIT.md Finding 1a). Two things were wrong with
-            // doing it straight off the row-major J:
-            //
-            //   1. Each column walk strides by _maxVars, so a column of J is scattered.
-            //   2. `s` is ONE serial accumulator — every add waits on the previous one's
-            //      ~4-cycle latency, so the loop runs at latency speed, not throughput.
-            //
-            // Transposing first makes each column contiguous, which then lets
-            // Vector<float> carry Count independent accumulators and break the chain.
-            // Transposing costs O(n·m) against the O(n²·m/2) it feeds — for a 23-variable
-            // rig that is ~1/6 of the work it saves. Measured 2.5–3.4× on the desktop;
-            // wasm has 4 lanes rather than AVX2's 8, so expect proportionally less there.
-            //
-            // The lane split changes the summation ORDER, so JᵀJ is no longer bit-identical
-            // to the scalar version. That is acceptable HERE and nowhere near the sim: the
-            // animation solver is render-only and never feeds Simulation.Step, so it cannot
-            // move a rollback checksum. Do not copy this reasoning into Character/.
             for (int a = 0; a < n; a++)
                 for (int i = 0; i < m; i++) _jacT[a * _maxRes + i] = _jac[i * _maxVars + a];
 
             if (DoubleAccum)
             {
+                EnsureDoubleScratch();
                 // Same sums, same order as the scalar path — only the accumulator widens.
                 // Deliberately NOT vectorized: the question here is what the accumulator
                 // width is worth, and lane-splitting would confound it with reordering.
@@ -358,9 +353,12 @@ public sealed class LeastSquaresSolver
                 for (int a = 0; a < n; a++)
                 { float d = _jtj[a * n + a]; if (d > dMax) dMax = d; if (d < dMin) dMin = d; }
                 LastDiagRatio = dMin > 0f ? dMax / dMin : float.PositiveInfinity;
-                // Column scale factors, fixed across the damping retries (JᵀJ does not change).
-                for (int a = 0; a < n; a++)
-                    _dInv[a] = 1f / MathF.Sqrt(MathF.Max(_jtj[a * n + a], 1e-6f));
+                if (JacobiScale)
+                {
+                    EnsureJacobiScratch();
+                    for (int a = 0; a < n; a++)
+                        _dInv[a] = 1f / MathF.Sqrt(MathF.Max(_jtj[a * n + a], 1e-6f));
+                }
             }
 
             // --- damped step, accept/reject by cost (the LM trust loop) ---

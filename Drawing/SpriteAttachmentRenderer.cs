@@ -96,8 +96,10 @@ public sealed class SpriteAttachmentRenderer : IDisposable
     private readonly Dictionary<string, Loaded> _assets = new(StringComparer.Ordinal);
     private readonly Dictionary<object, Dictionary<AnimAttachment, History>> _histories = new();
     private readonly VertexPositionColorTexture[] _quad = new VertexPositionColorTexture[4];
-    private readonly VertexPositionColorTexture[] _ribbon = new VertexPositionColorTexture[4];
     private static readonly short[] Indices = { 0, 1, 2, 0, 2, 3 };
+    // Batched ribbon geometry for DrawTrail: all sub-quads of a trail in one draw call.
+    private VertexPositionColorTexture[] _trailVerts = Array.Empty<VertexPositionColorTexture>();
+    private short[] _trailIndices = Array.Empty<short>();
     private readonly List<AttachmentSample> _samples = new();
 
     // An attachment's Effect names either a vfx.json catalog entry (any sheet format, sized
@@ -118,6 +120,7 @@ public sealed class SpriteAttachmentRenderer : IDisposable
     private Loaded Load(string name)
     {
         if (string.IsNullOrWhiteSpace(name)) return null;
+        name = VfxVariants.Resolve(name);   // the variant chosen in game, if any (cached per variant)
         if (_assets.TryGetValue(name, out var cached)) return cached;
         try
         {
@@ -167,15 +170,33 @@ public sealed class SpriteAttachmentRenderer : IDisposable
     public void Draw(Matrix camera, SkeletonPose pose, in Affine2 root,
                      IReadOnlyList<AttachmentSample> samples, object owner = null, float dt = 0)
     {
-        var world = pose.ComputeWorld(root);
-        int facing = root.M11 * root.M22 - root.M12 * root.M21 < 0 ? -1 : 1;
         Dictionary<AnimAttachment, History> history = null;
+        bool hasTrail = false;
         if (owner != null)
         {
-            if (!_histories.TryGetValue(owner, out history))
+            if (_histories.TryGetValue(owner, out history))
+            {
+                float clampedDt = Math.Clamp(dt, 0, 1);
+                foreach (var h in history.Values)
+                {
+                    h.Trail.Age(clampedDt, h.Lifetime);
+                    if (h.Trail.Points.Count > 1) hasTrail = true;
+                }
+            }
+            else if (samples.Count > 0)
+            {
                 _histories[owner] = history = new();
-            foreach (var h in history.Values) h.Trail.Age(Math.Clamp(dt, 0, 1), h.Lifetime);
+            }
         }
+        if (samples.Count == 0 && !hasTrail)
+        {
+            if (history != null)
+                foreach (var h in history.Values) h.Trail.EndFrame();
+            return;
+        }
+
+        var world = pose.ComputeWorld(root);
+        int facing = root.M11 * root.M22 - root.M12 * root.M21 < 0 ? -1 : 1;
         Prepare(camera);
         // First feed all histories, then draw the trail under the current blades.
         foreach (var sample in samples)
@@ -248,9 +269,14 @@ public sealed class SpriteAttachmentRenderer : IDisposable
 
     private void DrawTrail(History h)
     {
-        _effect.TextureEnabled = false;
-        _device.BlendState = BlendState.Additive;
         var points = h.Trail.Points;
+        if (points.Count < 2) return;
+
+        // 2 quads (sheet + edge band) × 6 Catmull-Rom steps per point segment.
+        int maxQuads = (points.Count - 1) * 6 * 2;
+        EnsureTrailCapacity(maxQuads);
+        int v = 0, q = 0;
+
         for (int i = 1; i < points.Count; i++)
         {
             var a = points[i - 1]; var b = points[i];
@@ -268,23 +294,51 @@ public sealed class SpriteAttachmentRenderer : IDisposable
                 var end = Vector2.CatmullRom(prev.Base, a.Base, b.Base, next.Base, t);
                 var endTip = Vector2.CatmullRom(prev.Tip, a.Tip, b.Tip, next.Tip, t);
                 float wb = Opacity(t);
-                _ribbon[0] = Vertex(start, TrailSheet * (wa * .1f));
-                _ribbon[1] = Vertex(tip, TrailSheet * (wa * .8f));
-                _ribbon[2] = Vertex(endTip, TrailSheet * (wb * .8f));
-                _ribbon[3] = Vertex(end, TrailSheet * (wb * .1f));
-                Submit(_ribbon);
+                _trailVerts[v++] = Vertex(start,  TrailSheet * (wa * .1f));
+                _trailVerts[v++] = Vertex(tip,    TrailSheet * (wa * .8f));
+                _trailVerts[v++] = Vertex(endTip, TrailSheet * (wb * .8f));
+                _trailVerts[v++] = Vertex(end,    TrailSheet * (wb * .1f));
+                q++;
                 // Edge band: the outer slice of the blade, solid at the tip, fading inward.
                 var inA = Vector2.Lerp(tip, start, EdgeBand);
                 var inB = Vector2.Lerp(endTip, end, EdgeBand);
-                _ribbon[0] = Vertex(inA, TrailEdge * 0f);
-                _ribbon[1] = Vertex(tip, TrailEdge * wa);
-                _ribbon[2] = Vertex(endTip, TrailEdge * wb);
-                _ribbon[3] = Vertex(inB, TrailEdge * 0f);
-                Submit(_ribbon);
+                _trailVerts[v++] = Vertex(inA,    TrailEdge * 0f);
+                _trailVerts[v++] = Vertex(tip,    TrailEdge * wa);
+                _trailVerts[v++] = Vertex(endTip, TrailEdge * wb);
+                _trailVerts[v++] = Vertex(inB,    TrailEdge * 0f);
+                q++;
                 start = end; tip = endTip; wa = wb;
             }
         }
+        if (q == 0) return;
+
+        _effect.TextureEnabled = false;
+        _device.BlendState = BlendState.Additive;
+        foreach (var pass in _effect.CurrentTechnique.Passes)
+        {
+            pass.Apply();
+            _device.DrawUserIndexedPrimitives(PrimitiveType.TriangleList, _trailVerts, 0, v, _trailIndices, 0, q * 2);
+        }
         _device.BlendState = BlendState.AlphaBlend;
+    }
+
+    private void EnsureTrailCapacity(int quads)
+    {
+        int needVerts = quads * 4;
+        if (_trailVerts.Length >= needVerts) return;
+        int capQuads = Math.Max(quads, Math.Max(64, (_trailVerts.Length / 4) * 2));
+        _trailVerts   = new VertexPositionColorTexture[capQuads * 4];
+        _trailIndices = new short[capQuads * 6];
+        for (int i = 0; i < capQuads; i++)
+        {
+            int bv = i * 4, bi = i * 6;
+            _trailIndices[bi]     = (short)bv;
+            _trailIndices[bi + 1] = (short)(bv + 1);
+            _trailIndices[bi + 2] = (short)(bv + 2);
+            _trailIndices[bi + 3] = (short)bv;
+            _trailIndices[bi + 4] = (short)(bv + 2);
+            _trailIndices[bi + 5] = (short)(bv + 3);
+        }
     }
     private void Submit(VertexPositionColorTexture[] vertices)
     {

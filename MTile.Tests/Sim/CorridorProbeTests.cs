@@ -195,8 +195,11 @@ public class CorridorProbeTests(ITestOutputHelper output)
         Assert.Equal(3f * T, c.MinGap());                      // 3 tiles — clears the body's diameter
     }
 
+    // A slot the body cannot fit in is not the corridor when a run it CAN fit in is
+    // reachable: the path goes over the overcrop (2026-11-24 — it used to dead-end as a
+    // Pinch in the gap, so nothing in the climb family ever bid on an overhanging block).
     [Fact]
-    public void OneHighGap_TruncatesPinch()
+    public void OneHighGap_UnderAClimbableRoof_GoesOverTheRoof()
     {
         var terrain = SimTerrain.FromAscii(@"
             OOOOOOOOXXXXXXXXXXXX
@@ -206,9 +209,31 @@ public class CorridorProbeTests(ITestOutputHelper output)
         var c = Scan(terrain, StandingAt(LeadX(7, +1), 3f * T), +1);
         Dump(c);
 
-        Assert.Equal(CorridorTruncation.Pinch, c.Truncation);
+        Assert.Equal(CorridorTruncation.Horizon, c.Truncation);
+        Assert.True(c.TryFirstRise(out var rise));
+        Assert.Equal(new Vector2(8f * T, 0f), rise.Pos);       // the roof's top lip
+        Assert.Equal(3f * T, rise.Delta);
+    }
+
+    // ...and still a Pinch when over the top is not an option (the roof runs up out of reach).
+    [Fact]
+    public void OneHighGap_UnderATallWall_TruncatesPinchOrTallRise()
+    {
+        var terrain = SimTerrain.FromAscii(@"
+            OOOOOOOOXXXXXXXXXXXX
+            OOOOOOOOXXXXXXXXXXXX
+            OOOOOOOOXXXXXXXXXXXX
+            OOOOOOOOXXXXXXXXXXXX
+            OOOOOOOOXXXXXXXXXXXX
+            OOOOOOOOXXXXXXXXXXXX
+            OOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXXXXXXXXXXX", originTileX: 0, originTileY: 0);
+        var c = Scan(terrain, StandingAt(LeadX(7, +1), 7f * T), +1);
+        Dump(c);
+
+        Assert.NotEqual(CorridorTruncation.Horizon, c.Truncation);
         Assert.Equal(c.ColumnIndexOf(8), c.TruncationColumn);
-        Assert.Equal(8f * T, c.ColumnEdgeX(c.TruncationColumn));
+        Assert.False(c.TryFirstRise(out _));
     }
 
     // ── Drop deeper than the window: not a corridor, a cliff ──────────────

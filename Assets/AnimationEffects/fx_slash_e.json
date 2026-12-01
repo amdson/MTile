@@ -1,0 +1,131 @@
+{
+ "frames": [
+  {
+   "filename": "fx_slash_e 0",
+   "frame": {
+    "x": 1,
+    "y": 1,
+    "w": 208,
+    "h": 54
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 14,
+    "y": 0,
+    "w": 208,
+    "h": 54
+   },
+   "sourceSize": {
+    "w": 250,
+    "h": 243
+   },
+   "duration": 17
+  },
+  {
+   "filename": "fx_slash_e 1",
+   "frame": {
+    "x": 211,
+    "y": 1,
+    "w": 249,
+    "h": 242
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 249,
+    "h": 242
+   },
+   "sourceSize": {
+    "w": 250,
+    "h": 243
+   },
+   "duration": 50
+  },
+  {
+   "filename": "fx_slash_e 2",
+   "frame": {
+    "x": 462,
+    "y": 1,
+    "w": 234,
+    "h": 232
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 14,
+    "y": 11,
+    "w": 234,
+    "h": 232
+   },
+   "sourceSize": {
+    "w": 250,
+    "h": 243
+   },
+   "duration": 33
+  },
+  {
+   "filename": "fx_slash_e 3",
+   "frame": {
+    "x": 698,
+    "y": 1,
+    "w": 214,
+    "h": 226
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 30,
+    "y": 9,
+    "w": 214,
+    "h": 226
+   },
+   "sourceSize": {
+    "w": 250,
+    "h": 243
+   },
+   "duration": 33
+  }
+ ],
+ "meta": {
+  "app": "scripts/import-strip.py",
+  "image": "fx_slash_e.png",
+  "format": "RGBA8888",
+  "size": {
+   "w": 913,
+   "h": 244
+  },
+  "scale": "0.5",
+  "frameTags": [
+   {
+    "name": "fx_slash_e",
+    "from": 0,
+    "to": 3,
+    "direction": "forward"
+   }
+  ],
+  "slices": [
+   {
+    "name": "pivot",
+    "color": "#0000ffff",
+    "keys": [
+     {
+      "frame": 0,
+      "bounds": {
+       "x": 65,
+       "y": 121,
+       "w": 1,
+       "h": 1
+      },
+      "pivot": {
+       "x": 0,
+       "y": 0
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

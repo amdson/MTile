@@ -288,30 +288,33 @@ public sealed class NoPenetrationConstraint : ISolveConstraint
 
     public int Residuals(SolveProblem p, PoseEval e, ReadOnlySpan<float> x, Span<float> r)
     {
+        if (p.Surfaces.Count == 0) return 0;
         float dy = x[IdxDy], dx = x[IdxDx];
         float sw = MathF.Sqrt(p.Cfg.TierNoPen) * p.InvCharLen;
-        int bones = p.Skeleton.Count;
-        for (int b = 0; b < bones; b++)
+        int count = p.SurfaceBonesFrozen ? p.SurfaceBoneCount : p.Skeleton.Count;
+        for (int i = 0; i < count; i++)
         {
-            r[b] = 0f;
-            if (p.Surfaces.Count == 0) continue;
+            int b = p.SurfaceBonesFrozen ? p.SurfaceBones[i] : i;
+            r[i] = 0f;
             Vector2 tip = e.Pose.WorldOf(b).Translation;
             if (Potential(p.Surfaces, p.Contacts, b, new Vector2(tip.X + dx, tip.Y + dy), out float pen, out _))
-                r[b] = sw * Shape(p.Cfg, pen, out _);
+                r[i] = sw * Shape(p.Cfg, pen, out _);
         }
-        return bones;
+        return count;
     }
 
     public int Jacobian(SolveProblem p, PoseEval e, ReadOnlySpan<float> x, Span<float> jac, int stride, int row0)
     {
+        if (p.Surfaces.Count == 0) return 0;
         float dy = x[IdxDy], dx = x[IdxDx];
         float sw = MathF.Sqrt(p.Cfg.TierNoPen) * p.InvCharLen;
-        int nv = p.Vars, bones = p.Skeleton.Count;
+        int nv = p.Vars;
+        int count = p.SurfaceBonesFrozen ? p.SurfaceBoneCount : p.Skeleton.Count;
         var colX = e.ColX.AsSpan(0, nv);
         var colY = e.ColY.AsSpan(0, nv);
-        for (int b = 0; b < bones; b++)
+        for (int i = 0; i < count; i++)
         {
-            if (p.Surfaces.Count == 0) continue;
+            int b = p.SurfaceBonesFrozen ? p.SurfaceBones[i] : i;
             Vector2 tip = e.Pose.WorldOf(b).Translation;
             if (!Potential(p.Surfaces, p.Contacts, b, new Vector2(tip.X + dx, tip.Y + dy), out float pen, out Vector2 g))
                 continue;                                     // inactive → zero row (solver pre-zeroes)
@@ -319,13 +322,13 @@ public sealed class NoPenetrationConstraint : ISolveConstraint
             if (slope == 0f) continue;
             float kx = sw * slope * g.X, ky = sw * slope * g.Y;
             SolveObjective.PointJacobianColumns(p, e, b, tip, colX, colY);   // ∂(world tip)/∂x (d added below)
-            int row = row0 + b;
+            int row = row0 + i;
             for (int v = 0; v < nv; v++)
                 jac[row * stride + v] = kx * colX[v] + ky * colY[v];
             jac[row * stride + IdxDx] += kx;                  // q.X rides d.x
             jac[row * stride + IdxDy] += ky;                  // q.Y rides δ
         }
-        return bones;
+        return count;
     }
 
     // FD-oracle guard: is q within `band` px of a kink of the potential (activation, the
@@ -474,17 +477,21 @@ public sealed class PosePriorConstraint : ISolveConstraint
     public int Residuals(SolveProblem p, PoseEval e, ReadOnlySpan<float> x, Span<float> r)
     {
         var cfg = p.Cfg;
+        float swCore = MathF.Sqrt(cfg.CorePosePrior);
+        float swLimb = MathF.Sqrt(cfg.LimbPosePrior);
         int bones = p.Skeleton.Count;
         for (int i = 0; i < bones; i++)
-            r[i] = MathF.Sqrt(p.IsCore[i] ? cfg.CorePosePrior : cfg.LimbPosePrior) * x[IdxTheta0 + i];
+            r[i] = (p.IsCore[i] ? swCore : swLimb) * x[IdxTheta0 + i];
         return bones;
     }
     public int Jacobian(SolveProblem p, PoseEval e, ReadOnlySpan<float> x, Span<float> jac, int stride, int row0)
     {
         var cfg = p.Cfg;
+        float swCore = MathF.Sqrt(cfg.CorePosePrior);
+        float swLimb = MathF.Sqrt(cfg.LimbPosePrior);
         int bones = p.Skeleton.Count;
         for (int i = 0; i < bones; i++)
-            jac[(row0 + i) * stride + (IdxTheta0 + i)] = MathF.Sqrt(p.IsCore[i] ? cfg.CorePosePrior : cfg.LimbPosePrior);
+            jac[(row0 + i) * stride + (IdxTheta0 + i)] = p.IsCore[i] ? swCore : swLimb;
         return bones;
     }
 }

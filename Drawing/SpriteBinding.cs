@@ -63,7 +63,7 @@ public sealed class SpriteSkinLayer
             if (string.IsNullOrEmpty(p)) continue;
             if (p.EndsWith("*", StringComparison.Ordinal))
             {
-                if (bone.StartsWith(p.Substring(0, p.Length - 1), StringComparison.OrdinalIgnoreCase)) return true;
+                if (bone.AsSpan().StartsWith(p.AsSpan(0, p.Length - 1), StringComparison.OrdinalIgnoreCase)) return true;
             }
             else if (string.Equals(p, bone, StringComparison.OrdinalIgnoreCase)) return true;
         }

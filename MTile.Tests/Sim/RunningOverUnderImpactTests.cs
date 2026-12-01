@@ -125,7 +125,6 @@ public class RunningOverUnderImpactTests
             curFrame = f;
             ctrl.InjectInput(new PlayerInput { Right = true });
             terrain.TickSprouts(Dt);
-            terrain.Impact.Tick(Dt);
             player.Update(ctrl, terrain, new HitboxWorld(), new HurtboxWorld(), Dt);
 
             float fyApplied = player.Body.AppliedForce.Y;

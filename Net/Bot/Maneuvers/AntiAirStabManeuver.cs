@@ -20,6 +20,7 @@ namespace MTile.Net;
 // Not applicable to grounded targets or ones already below us.
 public sealed class AntiAirStabManeuver : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     public int   LeadFrames = 28;
     public float Gravity    = 600f;
     public float ReachX     = 34f;    // horizontal slack at the predicted point

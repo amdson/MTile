@@ -24,7 +24,10 @@ Options:
                     when an arm or weapon reaches far out) | tip-up (a prop drawn
                     pointing up — x = bbox center, y = the MEDIAN frame top for all
                     frames, so partial frames (breaking, regrowing) keep their place
-                    on the strip and the pivot sits on the full prop's tip line).
+                    on the strip and the pivot sits on the full prop's tip line) |
+                    cell (the strip is N equal-width cells already registered to one
+                    another — generated sheets drawn around a shared pivot; the anchor
+                    is --pivot X,Y inside every cell, and the cell edges are the cuts).
                     Default center.
   --downsample K    integer box-filter reduction. Records meta.scale = 1/K so effect
                     definitions keep sizing in ORIGINAL art pixels.
@@ -38,6 +41,9 @@ Options:
                     component joins the frame its center falls in. The fallback when
                     the automatic merge picks wrong — check the printed frame spans.
   --out DIR         output directory (default Assets/AnimationEffects).
+  --pivot X,Y       with --anchor cell: the anchor inside each cell, in source px
+                    (or one X,Y per cell, separated by ';').
+  --durations MS,.. per-frame durations in milliseconds (overrides --ms).
   --key HEX         chroma-key a flat background color out first (e.g. ff00ff) —
                     for generated art, which rarely comes with real transparency.
 
@@ -223,7 +229,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('src'); ap.add_argument('name')
     ap.add_argument('--frames', type=int, required=True)
-    ap.add_argument('--anchor', default='center', choices=['center', 'right', 'left', 'top', 'bottom', 'feet', 'tip-up'])
+    ap.add_argument('--anchor', default='center', choices=['center', 'right', 'left', 'top', 'bottom', 'feet', 'tip-up', 'cell'])
+    ap.add_argument('--pivot')
+    ap.add_argument('--durations')
     ap.add_argument('--downsample', type=int, default=1)
     ap.add_argument('--ms', type=int, default=40)
     ap.add_argument('--tag')
@@ -239,6 +247,15 @@ def main():
         k = a.key.lstrip('#')
         chroma_key(px, (int(k[0:2], 16), int(k[2:4], 16), int(k[4:6], 16)))
     gw, label, comps = components(w, h, px, a.gap)
+    cell_pivot = None
+    if a.anchor == 'cell':
+        if not a.pivot: sys.exit('--anchor cell needs --pivot X,Y')
+        # One "X,Y" for every cell, or one per cell separated by ';' (hand-drawn sheets
+        # whose frames drifted inside their cells).
+        cell_pivot = [tuple(float(v) for v in pv.split(',')) for pv in a.pivot.split(';')]
+        if len(cell_pivot) == 1: cell_pivot *= a.frames
+        if len(cell_pivot) != a.frames: sys.exit('--pivot needs one X,Y, or one per frame separated by ;')
+        if not a.cuts: a.cuts = ','.join(str(w * i / a.frames) for i in range(1, a.frames))
     if a.cuts:
         cuts = sorted(float(c) / CELL for c in a.cuts.split(','))
         if len(cuts) + 1 != a.frames:
@@ -297,8 +314,11 @@ def main():
     strip_cy = sum(f['cy'] * f['sa'] for f in frames) / total
     tops = sorted(f['y'] for f in frames)
     median_top = tops[len(tops) // 2]
-    for f in frames:
+    for fi, f in enumerate(frames):
         x0, y0, x1, y1 = f['x'], f['y'], f['x'] + f['w'], f['y'] + f['h']
+        if cell_pivot:
+            f['ax'], f['ay'] = (w * fi / a.frames + cell_pivot[fi][0]) / k, cell_pivot[fi][1] / k
+            continue
         if a.anchor == 'tip-up':
             f['ax'], f['ay'] = (x0 + x1) / 2, median_top
             continue
@@ -335,6 +355,8 @@ def main():
             d = ((f['py'] + y) * sheet_w + f['px']) * 4
             sheet[d:d + f['w'] * 4] = f['img'][y * f['w'] * 4:(y + 1) * f['w'] * 4]
 
+    durations = [int(v) for v in a.durations.split(',')] if a.durations else [a.ms] * len(frames)
+    if len(durations) != len(frames): sys.exit('--durations needs one value per frame')
     os.makedirs(a.out, exist_ok=True)
     png_name = a.name + '.png'
     write_png(os.path.join(a.out, png_name), sheet_w, sheet_h, sheet)
@@ -346,7 +368,7 @@ def main():
             'spriteSourceSize': {'x': round(px_ - (f['ax'] - f['x'])), 'y': round(py_ - (f['ay'] - f['y'])),
                                  'w': f['w'], 'h': f['h']},
             'sourceSize': {'w': cw, 'h': ch},
-            'duration': a.ms,
+            'duration': durations[i],
         } for i, f in enumerate(frames)],
         'meta': {
             'app': 'scripts/import-strip.py', 'image': png_name, 'format': 'RGBA8888',

@@ -27,5 +27,9 @@
   // Hardened rock — bedrock-grade, 10x stone. Not player-placeable (so BuildCost is
   // unreachable; the absurd value is a tripwire, not a price) and refused outright by
   // the block grab. Authored into levels with 'H'; terrain gen never emits it.
-  "Hardened": { "MaxHP": 120.0, "BuildCost": 1000000.0 }
+  "Hardened": { "MaxHP": 120.0, "BuildCost": 1000000.0 },
+
+  // Root wood — the tutorial's wall material. Hardened's numbers exactly: same rules
+  // (unplaceable, ungrabbable, lance-proof, never eaten), its own colour. Level char 'R'.
+  "Root": { "MaxHP": 120.0, "BuildCost": 1000000.0 }
 }

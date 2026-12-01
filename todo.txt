@@ -5,6 +5,7 @@
 
 
 - fix missing arm while hanging
+
 - fix mass ball hitbox (does it even have one?)
 
 
@@ -31,8 +32,16 @@ M. Open follow-ups from the 2026-11-05 combat frame-data pass (branch combat-fra
   "hopping must not be optimal" if the air 0.9x cap + ground armor + damage spread are not enough.
 - K3 ground HITSTUN reduction (user suggested, flagged): every true-combo / safe-on-hit number was measured on a grounded
   victim; if wanted keep it <= ~15% and re-size the hitstun overrides. Knockback reduction is in.
-- Finish the stun split for creatures: audit the ~45 enemy / projectile Hitbox publish sites, give each a StunSeconds
-  where a stun is wanted, then delete the CreatureStunDv (210 px/s) compatibility rule in PlayerCharacter.OnHit.
+- Creature stun split (landed 2026-11-24, uncommitted): every creature / projectile hitbox now declares its StunSeconds
+  and the CreatureStunDv fallback in PlayerCharacter.OnHit is gone. Two decisions left (BACKLOG 3.20):
+  - LATE GUARD: should a late guard still cancel a creature's stun? The old rule scaled the hit by the guard, so a late
+    guard against a heavy creature hit never stunned; a declared stun now lands through it, as player stuns always
+    have. Affects Warden, Warlord cleave + shockwave, Quillback tail, Pulser, Stormcaller palm, Wardstep melee, and the
+    tutorial pellet (its "only a parry stops it" lesson now stuns on a late guard). Restoring the old behaviour needs a
+    faction check in OnHit - the special case the split removed.
+  - Fighter-spec actions (melee / shove / contact / lunge / slam / lash / pounce / mine) still apply the 210 px/s line,
+    moved to publish time (CombatState.CreatureStunFor) because their knockback is spec data. Make stun an explicit
+    ActionSpec field instead?
 - Ranger ships the default learner, but on the new kit the calibrated-priors-without-learning variant is stronger
   (628 vs 598 of 720; hand policy 531.5) - the online ledger drifts from a good prior (BACKLOG 5.22). Decide: switch
   Game1's "Ranger" to RangerBot.NoLearn-with-calibration, or fix the learning.
@@ -42,26 +51,25 @@ M. Open follow-ups from the 2026-11-05 combat frame-data pass (branch combat-fra
 - HitEvictionTests.GuardReturnsAfterReleasingTheButton: red on main (gesture bug), retimed to the real stab, still red -
   the stab-launched victim never re-raises guard inside the run; untraced.
 
-
-V. Graphics depth pass - the game reads "flat" (2026-11-13 frame review: the background out-contrasts the play layer,
-   terrain is a uniform grid, nothing grounds the characters). All render-only; nothing here may touch the sim.
-   In priority order (payoff per effort):
-- V1. (built 2026-11-14, tune by eye) Push the background back: desaturate + fog-tint the parallax layers ~30-40%, more for farther layers
-  (atmospheric perspective). The haze on the right of the forest already does this; make it the rule.
-- V2. (built 2026-11-14, tune by eye) Edge-aware terrain: strong outline only where a tile borders air; interior
-  edges keep a thin line in a darker shade of the tile's own material (ChunkRenderer).
-- V3. (built 2026-11-14 as sky-light propagation, Drawing/TerrainLightField.cs; tune by eye) Terrain depth darkening: shade tiles by distance to the nearest air cell, so interiors fall toward dark and
-  freshly carved faces read bright.
-- V4. (built 2026-11-14, tune by eye) Surface cap: lighter top edge (grass / highlight) on exposed tops, darker underside.
-- V5. (built 2026-11-14, tune by eye) Blob shadows: soft dark ellipse under each character and entity, shrinking with height.
 - V6. Character rim light or outline, so they read against any background.
-- V7. (built 2026-11-14 as a per-column ground line + light rule, no stored record of dug cells; tune by eye) Back wall: where tiles are carved out below the surface, show a dark version of the material rather than sky,
-  so holes read as caves.
-- V8. (built 2026-11-14, tune by eye) Break up tile repetition: per-tile texture variation by position hash, large-scale noise across tile borders.
 - V9. Foreground parallax layer: dark, blurred silhouettes (branches, grass) passing in front of the play layer.
 - V10. Ambient motion: drifting motes / leaves, swaying grass on tile tops, dust on landing and tile breaks.
 - V11. Light sources: attacks / glows / crystals emit into TerrainLightField (sky light only today) so they light
   nearby terrain. Replaces the separate render-target light-map idea.
 - V12. Bloom on the existing glow effects, subtle vignette, one colour grade across all layers.
-- V13. (built 2026-11-14, tune by eye) Grass caps on dirt (Drawing/GrassField.cs, render-only): starting dirt is grassed,
-  new dirt starts bare and catches grass from a grassy neighbour (~10 s) or self-seeds (~45 s); buried grass dies.
+
+
+
+- something cool should happen when a powerful attack hits a shield and is blocked. 
+- inventory sounds for missing sounds in game
+- systematically look for chances to add feedback to the game (e.g. a muted thump when hitting a shield but not a perfect parry, )
+- animation for planting seeds
+- a tutorial level for moving, jumping, parkour, then basic attacks, tilt attacks, stab attacks, etc 
+  - some fun mini games. 
+- decorative blocks, more block types. minecraft/terraria style water/lava. 
+- make down slash much flatter (right now the move has a broad hitbox. it should be narrow, and flattened to the ground)
+- fix ledge pull into a two-high space
+- keep hand in contact with ledge corner during ledge hang
+- make ledge pull reset window shorter (shorter pulls should automatically end ledge pull on up arrow release)
+- add a dedicated animation for pulling legs up
+- animation for hitting the dummies

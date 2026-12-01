@@ -556,7 +556,7 @@ public class MovementConfig
         TileType.Stone => PeelWeightStone,
         TileType.Dirt  => PeelWeightDirt,
         TileType.Sand  => PeelWeightSand,
-        TileType.Hardened => PeelWeightHardened,
+        TileType.Hardened or TileType.Root => PeelWeightHardened,
         _              => PeelWeightFoam,
     };
 

@@ -41,6 +41,7 @@ public sealed class StepBackManeuver : BotManeuver
 // Swing into their swing: equal attacks clank, a faster one wins the exchange.
 public sealed class CounterSlashManeuver : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     public float ThreatRange = 50f;
     private int _t;
 

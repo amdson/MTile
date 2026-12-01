@@ -95,9 +95,9 @@ public sealed class CrystalWaveField
     private readonly List<(EntityId, EntityId)> _tallyScratch = new();
 
     public int Count => _cells.Count;
-    public IEnumerable<KeyValuePair<(int gtx, int gty), Crystal>> Entries => _cells;
-    public IEnumerable<KeyValuePair<EntityId, WaveRec>> WaveEntries => _waves;
-    public IEnumerable<KeyValuePair<(EntityId wave, EntityId victim), TallyRec>> TallyEntries => _tally;
+    public Dictionary<(int gtx, int gty), Crystal>            Entries      => _cells;
+    public Dictionary<EntityId, WaveRec>                      WaveEntries  => _waves;
+    public Dictionary<(EntityId wave, EntityId victim), TallyRec> TallyEntries => _tally;
 
     // ── Waves ───────────────────────────────────────────────────────────────────
     // Register/refresh a crystal wave. Called by its MassBall every frame before it
@@ -264,19 +264,23 @@ public sealed class CrystalWaveField
         public Dictionary<(EntityId wave, EntityId victim), TallyRec> Tally;
     }
 
-    public Data Capture() => new()
+    public Data Capture()
     {
-        Waves = new(_waves),
-        Cells = new(_cells),
-        Tally = new(_tally),
-    };
+        if (_waves.Count == 0 && _cells.Count == 0 && _tally.Count == 0) return null;
+        return new Data
+        {
+            Waves = _waves.Count == 0 ? null : new(_waves),
+            Cells = _cells.Count == 0 ? null : new(_cells),
+            Tally = _tally.Count == 0 ? null : new(_tally),
+        };
+    }
 
     public void Restore(Data d)
     {
         _waves.Clear(); _cells.Clear(); _tally.Clear();
         if (d == null) return;
-        foreach (var kv in d.Waves) _waves[kv.Key] = kv.Value;
-        foreach (var kv in d.Cells) _cells[kv.Key] = kv.Value;
-        foreach (var kv in d.Tally) _tally[kv.Key] = kv.Value;
+        if (d.Waves != null) foreach (var kv in d.Waves) _waves[kv.Key] = kv.Value;
+        if (d.Cells != null) foreach (var kv in d.Cells) _cells[kv.Key] = kv.Value;
+        if (d.Tally != null) foreach (var kv in d.Tally) _tally[kv.Key] = kv.Value;
     }
 }

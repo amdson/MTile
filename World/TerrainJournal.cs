@@ -36,9 +36,23 @@ public sealed class TerrainJournal
     }
 
     private readonly List<Entry> _entries = new();
+    // Number of confirmed entries dropped from the front via TrimBefore. Adding
+    // _baseMark keeps Mark monotonic so outstanding snapshots' marks stay valid.
+    private int _baseMark;
 
-    // Current length — the value a snapshot stores and a later restore rewinds to.
-    public int Mark => _entries.Count;
+    // Current logical length — the value a snapshot stores and a later restore rewinds to.
+    public int Mark => _baseMark + _entries.Count;
+
+    // Drop confirmed history strictly before `mark` so long matches never grow the
+    // journal without bound. Safe as long as no future RewindTo targets < mark.
+    public void TrimBefore(int mark)
+    {
+        int drop = mark - _baseMark;
+        if (drop <= 0) return;
+        if (drop > _entries.Count) drop = _entries.Count;
+        _entries.RemoveRange(0, drop);
+        _baseMark += drop;
+    }
 
     // Record a cell's prior (state, type) before it is overwritten. Sprout refs are
     // NOT journaled — they're re-linked from the restored sprout graph (see ChunkMap).
@@ -58,13 +72,16 @@ public sealed class TerrainJournal
                          Action<Point, int, int, TileState, TileType, byte> revertTile,
                          Action<Point> removeChunk)
     {
-        for (int i = _entries.Count - 1; i >= mark; i--)
+        int localMark = mark - _baseMark;
+        if (localMark < 0)
+            throw new InvalidOperationException($"TerrainJournal rewind to {mark} precedes trimmed base {_baseMark}.");
+        for (int i = _entries.Count - 1; i >= localMark; i--)
         {
             var e = _entries[i];
             if (e.Kind == Kind.TileWrite) revertTile(e.Chunk, e.Tx, e.Ty, e.PrevState, e.PrevType, e.PrevTeam);
             else                          removeChunk(e.Chunk);
         }
-        if (mark < _entries.Count) _entries.RemoveRange(mark, _entries.Count - mark);
+        if (localMark < _entries.Count) _entries.RemoveRange(localMark, _entries.Count - localMark);
     }
 
 }

@@ -149,8 +149,7 @@ public static class CorrectorChannels
             Axis = new Vector2(1f, 0f), Cap = DriveSideCap(driveCap, walk - vRelX), ActiveMask = s.ChannelMask[1] };
         ch[2] = new ChannelDef {   // Redirect: Thales disc, a bounded plant-and-deflect.
                                    // Serves hard rows and soft VERTICAL references;
-                                   // never the soft x-progress rows. PlantServes: the
-                                   // only channel wall-face (PlantOnly) rows may recruit.
+                                   // never the soft x-progress rows.
             Id = CorrectionChannel.Redirect,
             Lever = LeverKind.VelocityUpdate, Weight = RedirectEpsilon, Redirect = true,
             Cap = cfg.FoldRedirectForce,
@@ -158,7 +157,7 @@ public static class CorrectorChannels
             // converts forward speed into rise, and unbounded that outran the
             // legs' own ceiling.
             RiseCap = RiseMax,
-            ActiveMask = s.ChannelMask[2], SkipSoftHorizontal = true, PlantServes = true };
+            ActiveMask = s.ChannelMask[2], SkipSoftHorizontal = true };
         ch[3] = new ChannelDef {   // Tuck: down-only (legs pull down)
             Id = CorrectionChannel.Tuck,
             Lever = LeverKind.Force, Weight = 0.5f, AxisOnly = true, Unilateral = true,
@@ -228,39 +227,47 @@ public static class CorrectorChannels
         return slot + 2;
     }
 
-    // Contact-push surface scan: per sample, is an EXPOSED vertical tile face
-    // (open on the body's side) within hand reach of the body center? A face
-    // on the right lets the body push left, and vice versa. A ceiling tile's
-    // side face ends at its lower corner, so a hole's lip counts from below.
+    // Scalar contact-push surface scan: is an EXPOSED vertical tile face
+    // (open on the body's side) within hand reach of `pos`? A face on the right
+    // lets the body push left, and vice versa.
+    public static void CheckContactPush(ChunkMap chunks, Vector2 pos, out bool pushLeft, out bool pushRight)
+    {
+        pushLeft = pushRight = false;
+        const float R = CornerPlantReach;
+        const float ts = Chunk.TileSize;
+        const float r2 = R * R;
+        int gx0 = (int)MathF.Floor((pos.X - R) / ts), gx1 = (int)MathF.Floor((pos.X + R) / ts);
+        int gy0 = (int)MathF.Floor((pos.Y - R) / ts), gy1 = (int)MathF.Floor((pos.Y + R) / ts);
+        for (int gy = gy0; gy <= gy1; gy++)
+        {
+            float y0 = gy * ts, y1 = y0 + ts;
+            float dy = pos.Y < y0 ? y0 - pos.Y : pos.Y > y1 ? pos.Y - y1 : 0f;
+            float dy2 = dy * dy;
+            if (dy2 > r2) continue;
+            for (int gx = gx0; gx <= gx1; gx++)
+            {
+                if (!chunks.IsSolidCell(gx, gy)) continue;
+                float faceR = gx * ts + ts, faceL = gx * ts;
+                // Right face, body to its right → shove right.
+                if (!pushRight && faceR < pos.X
+                    && (pos.X - faceR) * (pos.X - faceR) + dy2 <= r2
+                    && !chunks.IsSolidCell(gx + 1, gy))
+                    pushRight = true;
+                // Left face, body to its left → shove left.
+                if (!pushLeft && faceL > pos.X
+                    && (faceL - pos.X) * (faceL - pos.X) + dy2 <= r2
+                    && !chunks.IsSolidCell(gx - 1, gy))
+                    pushLeft = true;
+                if (pushLeft && pushRight) return;
+            }
+        }
+    }
+
     public static void MarkContactPush(ChunkMap chunks, CoastSample[] samples, int n,
                                        bool[] outLeft, bool[] outRight)
     {
-        const float R = CornerPlantReach;
-        const float ts = Chunk.TileSize, half = ts * 0.5f;
         for (int k = 0; k < n; k++)
-        {
-            outLeft[k] = outRight[k] = false;
-            var pos = samples[k].Pos;
-            int gx0 = (int)MathF.Floor((pos.X - R) / ts), gx1 = (int)MathF.Floor((pos.X + R) / ts);
-            int gy0 = (int)MathF.Floor((pos.Y - R) / ts), gy1 = (int)MathF.Floor((pos.Y + R) / ts);
-            for (int gy = gy0; gy <= gy1; gy++)
-            for (int gx = gx0; gx <= gx1; gx++)
-            {
-                float cx = gx * ts + half, cy = gy * ts + half;
-                if (!TileQuery.IsSolidAt(chunks, cx, cy)) continue;
-                float y0 = gy * ts, y1 = y0 + ts;
-                float dy = pos.Y < y0 ? y0 - pos.Y : pos.Y > y1 ? pos.Y - y1 : 0f;
-                float faceR = gx * ts + ts, faceL = gx * ts;
-                // Right face, body to its right → shove right.
-                if (!outRight[k] && faceR < pos.X && !TileQuery.IsSolidAt(chunks, cx + ts, cy)
-                    && (pos.X - faceR) * (pos.X - faceR) + dy * dy <= R * R)
-                    outRight[k] = true;
-                // Left face, body to its left → shove left.
-                if (!outLeft[k] && faceL > pos.X && !TileQuery.IsSolidAt(chunks, cx - ts, cy)
-                    && (faceL - pos.X) * (faceL - pos.X) + dy * dy <= R * R)
-                    outLeft[k] = true;
-            }
-        }
+            CheckContactPush(chunks, samples[k].Pos, out outLeft[k], out outRight[k]);
     }
 
     // TEMP EXPERIMENT: an UNRESTRICTED 2D force channel at convex-corner plant
@@ -354,7 +361,7 @@ public static class CorrectorChannels
             // hop energy. Fold redirects stay unbounded (redirect-traction is
             // the ambient layer's feature, pinned by its own scenarios).
             ForwardAxis = new Vector2(dir, 0f), ForwardCap = vxCap,
-            ActiveMask = s.ChannelMask[2], PlantServes = true };
+            ActiveMask = s.ChannelMask[2] };
         ch[3] = new ChannelDef {   // Tuck (near ground)
             Id = CorrectionChannel.Tuck,
             Lever = LeverKind.Force, Weight = 0.5f, AxisOnly = true, Unilateral = true,
@@ -395,53 +402,50 @@ public static class CorrectorChannels
     // the descending-only rule below is about corners underfoot (bump-hops,
     // ledges), which a lip above the head is not. The mirror holds for a
     // DESCENDING tick: only corners at or below the center.
+    public static bool HasCornerPlant(ChunkMap chunks, Vector2 pos, Vector2 vel,
+                                      bool grounded, bool risingLips = false)
+    {
+        const float R = CornerPlantReach;
+        const float r2 = R * R;
+        float plunge = MovementConfig.Current.MaxGroundEngageVnRel;
+        // A hand-plant is a DESCENDING maneuver (unless risingLips allows lips above center);
+        // plunging ticks can't plant at all (impact honesty).
+        bool rising = vel.Y <= 0f;
+        if (grounded || (rising && !risingLips) || vel.Y > plunge)
+            return false;
+        const float ts = Chunk.TileSize;
+        int gx0 = (int)MathF.Floor((pos.X - R) / ts), gx1 = (int)MathF.Floor((pos.X + R) / ts);
+        int gy0 = (int)MathF.Floor((pos.Y - R) / ts), gy1 = (int)MathF.Floor((pos.Y + R) / ts);
+        for (int gy = gy0; gy <= gy1; gy++)
+        {
+            float cornerY = gy * ts + ts;
+            if (rising && cornerY >= pos.Y) continue;
+            if (!rising && cornerY < pos.Y) continue;
+            float dy = pos.Y - cornerY;
+            float dy2 = dy * dy;
+            if (dy2 > r2) continue;
+            for (int gx = gx0; gx <= gx1; gx++)
+            {
+                if (!chunks.IsSolidCell(gx, gy)) continue;
+                if (chunks.IsSolidCell(gx, gy + 1)) continue;   // underside must be open
+                float dxL = pos.X - gx * ts;
+                if (dxL * dxL + dy2 <= r2
+                    && !chunks.IsSolidCell(gx - 1, gy) && !chunks.IsSolidCell(gx - 1, gy + 1))
+                    return true;
+                float dxR = pos.X - (gx * ts + ts);
+                if (dxR * dxR + dy2 <= r2
+                    && !chunks.IsSolidCell(gx + 1, gy) && !chunks.IsSolidCell(gx + 1, gy + 1))
+                    return true;
+            }
+        }
+        return false;
+    }
+
     public static void MarkCornerPlants(ChunkMap chunks, CoastSample[] samples, int n,
                                         bool[] outMask, bool risingLips = false)
     {
-        const float R = CornerPlantReach;
-        float plunge = MovementConfig.Current.MaxGroundEngageVnRel;
         for (int k = 0; k < n; k++)
-        {
-            outMask[k] = false;
-            // A hand-plant is a DESCENDING maneuver: rising ticks are climb
-            // work (LegServo's domain — corridor bump-hops must not shed vx
-            // into micro-plants), and plunging ticks can't plant at all
-            // (impact honesty — the sand-break spec is tuned against raw
-            // plunges; a plant would silently soften terrain damage).
-            bool rising = samples[k].Vel.Y <= 0f;
-            if (samples[k].Grounded || (rising && !risingLips) || samples[k].Vel.Y > plunge)
-                continue;
-            var pos = samples[k].Pos;
-            const float ts = Chunk.TileSize, half = ts * 0.5f;
-            int gx0 = (int)MathF.Floor((pos.X - R) / ts), gx1 = (int)MathF.Floor((pos.X + R) / ts);
-            int gy0 = (int)MathF.Floor((pos.Y - R) / ts), gy1 = (int)MathF.Floor((pos.Y + R) / ts);
-            for (int gy = gy0; gy <= gy1 && !outMask[k]; gy++)
-            for (int gx = gx0; gx <= gx1 && !outMask[k]; gx++)
-            {
-                float cx = gx * ts + half, cy = gy * ts + half, below = cy + ts;
-                if (!TileQuery.IsSolidAt(chunks, cx, cy)) continue;
-                if (TileQuery.IsSolidAt(chunks, cx, below)) continue;   // underside must be open
-                bool leftOpen = !TileQuery.IsSolidAt(chunks, cx - ts, cy)
-                                && !TileQuery.IsSolidAt(chunks, cx - ts, below);
-                bool rightOpen = !TileQuery.IsSolidAt(chunks, cx + ts, cy)
-                                 && !TileQuery.IsSolidAt(chunks, cx + ts, below);
-                float cornerY = gy * ts + ts;
-                if (rising && cornerY >= pos.Y) continue;           // rising: lips above the center only
-                // Descending: corners at or below the center only — the
-                // descending plant is ONTO a corner (underfoot, or a lip met
-                // beside the body). A corner above a falling body is one it
-                // is moving away from: nothing there to push off, and the
-                // disc's only use of it was to cancel the fall — a body
-                // drifting under a stalactite's tip with a direction held
-                // was held up (vy 85 -> 9 over 12 frames) for as long as the
-                // tip stayed in hand reach.
-                if (!rising && cornerY < pos.Y) continue;
-                if (leftOpen && Vector2.DistanceSquared(pos, new Vector2(gx * ts, cornerY)) <= R * R)
-                    outMask[k] = true;
-                else if (rightOpen && Vector2.DistanceSquared(pos, new Vector2(gx * ts + ts, cornerY)) <= R * R)
-                    outMask[k] = true;
-            }
-        }
+            outMask[k] = HasCornerPlant(chunks, samples[k].Pos, samples[k].Vel, samples[k].Grounded, risingLips);
     }
 
     // The grip channel set — hands on a gripped corner, the ledge family's

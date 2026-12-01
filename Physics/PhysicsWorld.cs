@@ -8,100 +8,19 @@ public static class PhysicsWorld
 {
     public const float Epsilon = 0.5f;
 
-    public static void Step(
-        List<PhysicsBody> bodies,
-        ChunkMap chunks,
-        float dt,
-        Vector2 gravity)
-    {
-        foreach (var body in bodies)
-        {
-            // Saved before reset so the friction step can tell whether the state
-            // applied a tangential force this frame (walking / running / etc.).
-            // If so, friction stays out of the way; otherwise it brakes / carries.
-            body.ContactEvents.Clear();
-            body.LastCrushMovingSurface = false;
-            Vector2 savedForce = body.AppliedForce;
-            body.Velocity += body.AppliedForce * dt;
-            body.AppliedForce = Vector2.Zero;
-            body.Velocity += gravity * dt;
-            ApplyQuadraticDrag(body, dt);
-
-            foreach (var c in body.Constraints)
-            {
-                if (c is not SurfaceContact sc) continue;
-                // TODO replace dist heuristic with check for line-segment intersection between body and plane
-                float dist = Vector2.Dot(body.Position - sc.Position, sc.Normal);
-                if (dist < sc.MinDistance)
-                {
-                    // Zero the *relative* normal velocity (body − surface) so a body
-                    // resting on a moving surface inherits its motion. For a static
-                    // surface SurfaceVelocity is zero and this collapses to the old form.
-                    float vnRel = Vector2.Dot(body.Velocity - sc.SurfaceVelocity, sc.Normal);
-                    if (vnRel < 0f)
-                    {
-                        body.Velocity -= vnRel * sc.Normal;
-                        sc.LastImpulse += -vnRel * sc.Normal;
-                        float mag = MathF.Abs(vnRel);
-                        RecordImpulse(body, mag, mag, sc.Normal);
-                    }
-                }
-
-                ApplyContactFriction(body, sc, savedForce, dt);
-            }
-
-            var nextPos = body.Position + body.Velocity * dt;
-            nextPos = ResolveChunkCollisions(body, chunks, nextPos, savedForce, dt);
-            body.Position = nextPos;
-
-            body.Constraints.RemoveAll(c =>
-            {
-                if (c is not SurfaceDistance sd) return false;
-                // Separation tolerance: 2ε for static surfaces, PLUS one step of the
-                // surface's own advance along the normal for moving ones. A body
-                // carried by a growing surface moves away from the (instantaneous)
-                // stamp by surfaceSpeed·dt within the very step that stamped it —
-                // the surface closes that gap before the next resolve, and the
-                // anchor advection at the top of the next step re-trues it. Without
-                // the allowance, moving-surface contacts died at the end of every
-                // step and the movement layer never saw a push.
-                float allow = 2f * Epsilon
-                    + MathF.Max(0f, Vector2.Dot(sd.SurfaceVelocity, sd.Normal)) * dt;
-                float sep = Vector2.Dot(body.Position - sd.Position, sd.Normal);
-                if (sep > allow) return true;
-                // ...and past the plane by as much: the contact is a half-plane
-                // stamped at the hit, but the surface that made it is finite. A
-                // corner hit's bevel plane outlives the corner — once the body
-                // slides past it (deflected up into a 1-wide hole) the stale
-                // plane sits ~1 px INSIDE the body and zeroed its rise every
-                // step, stalling the body mid-hole. A real surface can't be
-                // penetrated that deep: the sweep ejects from tiles.
-                if (sep < -allow) return true;
-                // Query-driven refresh: re-probe each frame so a moving source surface's
-                // current velocity overwrites the snapshot stamped at collision time.
-                if (!TryFindContactSurface(chunks, body, sd.Normal, out var surfaceVel)) return true;
-                sd.SurfaceVelocity = surfaceVel;
-                return false;
-            });
-        }
-    }
+    [ThreadStatic] private static List<SolidShapeRef> _shapesScratch;
+    private static List<SolidShapeRef> ShapesScratch => _shapesScratch ??= new List<SolidShapeRef>(32);
 
     private static Vector2 ResolveChunkCollisions(PhysicsBody body, ChunkMap chunks, Vector2 nextPos, Vector2 savedForce, float dt)
     {
         const int maxIterations = 12;
+        var shapes = ShapesScratch;
 
         for (int iter = 0; iter < maxIterations; iter++)
         {
             var bounds = body.Polygon.GetBoundingBox(nextPos).Union(body.Polygon.GetBoundingBox(body.Position));
 
             // Resolve the SINGLE deepest-penetrating shape this iteration, then re-evaluate.
-            // The old loop pushed out of every overlapping shape in tile-iteration (left→
-            // right) order, so the resolution order — and thus the final pop-out direction
-            // when several contacts disagree — depended on which side a contact sat. A body
-            // wedged by three surfaces (floor + side wall + a sprout growing into it) could
-            // then squeeze DOWN through the floor on one mirror side but slide clear on the
-            // other. Always tackling the deepest overlap first makes push-out order-
-            // independent (and symmetric), so the body pops out the shallowest face.
             bool found = false;
             float bestDepth = 0f;
             Vector2 bestMtv = Vector2.Zero;
@@ -109,8 +28,10 @@ public static class PhysicsWorld
             SolidShapeSource bestSrc = SolidShapeSource.External;
             int bestGx = 0, bestGy = 0;
 
-            foreach (var shape in WorldQuery.SolidShapesInRect(chunks, bounds))
+            WorldQuery.FillSolidShapesInRect(chunks, bounds, shapes);
+            for (int i = 0; i < shapes.Count; i++)
             {
+                var shape = shapes[i];
                 var hit = Collision.Check(body.Polygon, nextPos, 0f, shape.Polygon, shape.Position, 0f);
                 if (!hit.Intersects) continue;
                 if (!found || hit.Depth > bestDepth)
@@ -186,10 +107,14 @@ public static class PhysicsWorld
     // from the give-up path above, so the common case pays nothing.
     private static void CrushOverlappingSprouts(PhysicsBody body, ChunkMap chunks, Vector2 pos)
     {
+        if (chunks.Graph.Growing.Count == 0) return;
         var bounds = body.Polygon.GetBoundingBox(pos);
         List<(int gtx, int gty)> doomed = null;
-        foreach (var shape in WorldQuery.SolidShapesInRect(chunks, bounds))
+        var shapes = ShapesScratch;
+        WorldQuery.FillSolidShapesInRect(chunks, bounds, shapes);
+        for (int i = 0; i < shapes.Count; i++)
         {
+            var shape = shapes[i];
             if (shape.Source != SolidShapeSource.Sprout) continue;
             var hit = Collision.Check(body.Polygon, pos, 0f, shape.Polygon, shape.Position, 0f);
             if (!hit.Intersects) continue;
@@ -342,35 +267,23 @@ public static class PhysicsWorld
 
             body.Position = ResolveChunkCollisionsSwept(body, chunks, body.Position, body.Position + body.Velocity * dt, savedForce, dt);
 
-            body.Constraints.RemoveAll(c =>
+            var cons = body.Constraints;
+            int write = 0;
+            for (int ci = 0; ci < cons.Count; ci++)
             {
-                if (c is not SurfaceDistance sd) return false;
-                // Separation tolerance: 2ε for static surfaces, PLUS one step of the
-                // surface's own advance along the normal for moving ones. A body
-                // carried by a growing surface moves away from the (instantaneous)
-                // stamp by surfaceSpeed·dt within the very step that stamped it —
-                // the surface closes that gap before the next resolve, and the
-                // anchor advection at the top of the next step re-trues it. Without
-                // the allowance, moving-surface contacts died at the end of every
-                // step and the movement layer never saw a push.
-                float allow = 2f * Epsilon
-                    + MathF.Max(0f, Vector2.Dot(sd.SurfaceVelocity, sd.Normal)) * dt;
-                float sep = Vector2.Dot(body.Position - sd.Position, sd.Normal);
-                if (sep > allow) return true;
-                // ...and past the plane by as much: the contact is a half-plane
-                // stamped at the hit, but the surface that made it is finite. A
-                // corner hit's bevel plane outlives the corner — once the body
-                // slides past it (deflected up into a 1-wide hole) the stale
-                // plane sits ~1 px INSIDE the body and zeroed its rise every
-                // step, stalling the body mid-hole. A real surface can't be
-                // penetrated that deep: the sweep ejects from tiles.
-                if (sep < -allow) return true;
-                // Query-driven refresh: re-probe each frame so a moving source surface's
-                // current velocity overwrites the snapshot stamped at collision time.
-                if (!TryFindContactSurface(chunks, body, sd.Normal, out var surfaceVel)) return true;
-                sd.SurfaceVelocity = surfaceVel;
-                return false;
-            });
+                var c = cons[ci];
+                if (c is SurfaceDistance sd)
+                {
+                    float allow = 2f * Epsilon
+                        + MathF.Max(0f, Vector2.Dot(sd.SurfaceVelocity, sd.Normal)) * dt;
+                    float sep = Vector2.Dot(body.Position - sd.Position, sd.Normal);
+                    if (sep > allow || sep < -allow) continue;
+                    if (!TryFindContactSurface(chunks, body, sd.Normal, out var surfaceVel)) continue;
+                    sd.SurfaceVelocity = surfaceVel;
+                }
+                cons[write++] = c;
+            }
+            if (write < cons.Count) cons.RemoveRange(write, cons.Count - write);
 
             body.WavePinned = ProbeWavePin(body, chunks);
         }
@@ -446,12 +359,19 @@ public static class PhysicsWorld
             strip = normal.X < 0
                 ? new BoundingBox(bounds.Right,         bounds.Top, bounds.Right + probe, bounds.Bottom)
                 : new BoundingBox(bounds.Left - probe,  bounds.Top, bounds.Left,          bounds.Bottom);
-        foreach (var shape in WorldQuery.SolidShapesInRect(chunks, strip))
+        if (chunks.Graph.Growing.Count == 0) return false;
+        const float half = Chunk.TileSize * 0.5f;
+        foreach (var s in chunks.Graph.Growing)
         {
-            if (shape.Source != SolidShapeSource.Sprout) continue;
-            if (Vector2.Dot(shape.Velocity, normal) <= 0f) continue;
-            if (chunks.Graph.TryGet(shape.Gtx, shape.Gty, out var node) && !node.WaveId.IsNone)
-                return true;
+            if (s.WaveId.IsNone) continue;
+            foreach (var face in TileSproutNode.FaceOrder)
+            {
+                if ((s.Faces & face) == 0) continue;
+                var c = s.VolumeCenter(face);
+                if (c.X + half <= strip.Left || c.X - half >= strip.Right) continue;
+                if (c.Y + half <= strip.Top  || c.Y - half >= strip.Bottom) continue;
+                if (Vector2.Dot(s.VolumeVelocity(face), normal) > 0f) return true;
+            }
         }
         return false;
     }
@@ -459,6 +379,7 @@ public static class PhysicsWorld
     private static Vector2 ResolveChunkCollisionsSwept(PhysicsBody body, ChunkMap chunks, Vector2 pos, Vector2 targetPos, Vector2 savedForce, float dt)
     {
         const int maxBounces = 4;
+        var shapes = ShapesScratch;
 
         var displacement = targetPos - pos;
 
@@ -478,12 +399,10 @@ public static class PhysicsWorld
             bool hitFromFloating = false;
             FloatingSurfaceDistance hitFsd = null;
 
-            // All solid shapes — tiles, sprouts, external dynamic providers — go
-            // through WorldQuery so the sweep sees one unified surface set. For
-            // static tiles shape.Velocity is zero; the relative-frame carry math
-            // below collapses to the absolute case.
-            foreach (var shape in WorldQuery.SolidShapesInRect(chunks, sweptBounds))
+            WorldQuery.FillSolidShapesInRect(chunks, sweptBounds, shapes);
+            for (int i = 0; i < shapes.Count; i++)
             {
+                var shape = shapes[i];
                 var swept = Collision.Swept(body.Polygon, pos, 0f, displacement, shape.Polygon, shape.Position, 0f);
                 if (!swept.Hit || swept.T > minT) continue;
 
@@ -698,8 +617,11 @@ public static class PhysicsWorld
 
         float minT = 1f;
         bool anyHit = false;
-        foreach (var shape in WorldQuery.SolidShapesInRect(chunks, GetSweptBounds(body.Polygon, pos, displacement)))
+        var shapes = ShapesScratch;
+        WorldQuery.FillSolidShapesInRect(chunks, GetSweptBounds(body.Polygon, pos, displacement), shapes);
+        for (int i = 0; i < shapes.Count; i++)
         {
+            var shape = shapes[i];
             var swept = Collision.Swept(body.Polygon, pos, 0f, displacement, shape.Polygon, shape.Position, 0f);
             if (!swept.Hit || swept.T > minT) continue;
             minT = swept.T;
@@ -742,8 +664,11 @@ public static class PhysicsWorld
             var face = bounds.InsetVertical(inset);
             strip = normal.X < 0 ? face.StripRight(probe) : face.StripLeft(probe);
         }
-        foreach (var shape in WorldQuery.SolidShapesInRect(chunks, strip))
+        var shapes = ShapesScratch;
+        WorldQuery.FillSolidShapesInRect(chunks, strip, shapes);
+        for (int i = 0; i < shapes.Count; i++)
         {
+            var shape = shapes[i];
             int gtx = (int)MathF.Floor(shape.WorldCenterX / Chunk.TileSize);
             int gty = (int)MathF.Floor(shape.WorldCenterY / Chunk.TileSize);
             cells.Add((gtx, gty));
@@ -879,8 +804,11 @@ public static class PhysicsWorld
         bool found = false;
         float bestVn = float.MinValue;
         surfaceVelocity = Vector2.Zero;
-        foreach (var shape in WorldQuery.SolidShapesInRect(chunks, strip))
+        var shapes = ShapesScratch;
+        WorldQuery.FillSolidShapesInRect(chunks, strip, shapes);
+        for (int i = 0; i < shapes.Count; i++)
         {
+            var shape = shapes[i];
             // Static surfaces only: a moving one (a sprout) lags the body it
             // carries by its own advance and keeps the box test — the carry
             // classification reads those contacts (SproutLiftJumpTests).

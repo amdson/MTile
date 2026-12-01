@@ -26,6 +26,10 @@ public sealed class AttackGlowSystem
     private bool    _knifeFieldActive;
     // The host suppresses the legacy slash only when its clip attachment asset loaded.
     public Predicate<PlayerCharacter> ReplacesSlash { get; set; }
+    // True for an action whose swing sheet (ActionState.SwingEffect) is loaded: the sheet
+    // IS the swing, so the glow streak / tip sphere stands down. A missing sheet keeps the glow.
+    public Predicate<ActionState> ReplacedBySwingFx { get; set; }
+    private bool SwingFxDraws(ActionState action) => action != null && ReplacedBySwingFx?.Invoke(action) == true;
     // The host's animator for a secondary player (null = none), so the charge glow can
     // sit on that player's hand too.
     public Func<PlayerCharacter, CharacterAnimator> AnimatorFor { get; set; }
@@ -159,6 +163,7 @@ public sealed class AttackGlowSystem
     private bool TryAttackTipPos(PlayerCharacter player, out Vector2 tip)
     {
         tip = default;
+        if (SwingFxDraws(player.CurrentAction)) return false;
         if (player.CurrentAction is SlashLikeAction && ReplacesSlash?.Invoke(player) == true) return false;
         return TryAttackTipPos(player, _animator, _skeletonScale, out tip);
     }
@@ -231,6 +236,7 @@ public sealed class AttackGlowSystem
     // to the action's own hitbox-driven trail.
     private void RenderActionGlow(Matrix cam, ActionState action, in ActionVars vars, Trail knifeTrail = null)
     {
+        if (SwingFxDraws(action)) return;
         if (action is SlashLikeAction slash)
         {
             Trail t = (knifeTrail != null && knifeTrail.Count >= 2) ? knifeTrail : slash.SlashTrail;

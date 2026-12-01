@@ -49,6 +49,7 @@ internal static class StabGesture
 // AirWhipKick, so the air case requires a clearly-forward, shallow target.
 public sealed class StabManeuver : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     public float MinGap = 36f;     // inside this a slash is the better tool
     public float MaxGap = 84f;     // stab tip 48 + 135 px/s lunge over the wind-up
     public float VerticalReach = 26f;

@@ -123,7 +123,7 @@ public static class SiegeBlast
         TileType.Stone    => LanceCostStone,
         TileType.Sand     => LanceCostSand,
         TileType.Foam     => LanceCostFoam,
-        TileType.Hardened => LanceCostHardened,
+        TileType.Hardened or TileType.Root => LanceCostHardened,
         _                 => LanceCostDefault,
     };
 

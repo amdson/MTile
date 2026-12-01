@@ -209,26 +209,29 @@ public sealed class RayEmitter : Projectile, ITelegraphSource
         var c = Body.Position;
         if (hitboxes != null)
         {
+            // Mint a fresh HitId so targets hit by the ray's final beam tick aren't
+            // deduped out of the end-of-life explosion.
+            int blastHitId = spawner?.HitIds.Next() ?? (_hitId + 1);
             // A disc: a centre box plus a ring of eight overlapping pieces, each pushing
             // outward (the centre one straight up). Same construction as FighterMine.
             float inner = BlastRadius * 0.45f;
-            PublishBlast(hitboxes, c, inner, new Vector2(0f, -BlastKnockback));
+            PublishBlast(hitboxes, blastHitId, c, inner, new Vector2(0f, -BlastKnockback));
             float ring = BlastRadius * 0.6f, half = BlastRadius * 0.4f;
             for (int i = 0; i < 8; i++)
             {
                 float a = i * MathHelper.TwoPi / 8f;
                 var dir = Dir(a);
-                PublishBlast(hitboxes, c + dir * ring, half, dir * BlastKnockback);
+                PublishBlast(hitboxes, blastHitId, c + dir * ring, half, dir * BlastKnockback);
             }
         }
         spawner?.NotifyChargedBlast(Id, c, BlastRadius);
         _exploded = true;
     }
 
-    private void PublishBlast(HitboxWorld hitboxes, Vector2 centre, float half, Vector2 knockback)
+    private void PublishBlast(HitboxWorld hitboxes, int hitId, Vector2 centre, float half, Vector2 knockback)
         => hitboxes.Publish(new Hitbox(
                new BoundingBox(centre.X - half, centre.Y - half, centre.X + half, centre.Y + half),
-               _hitId, BlastTileDamage, knockback, Faction.Enemy, Id, Color.OrangeRed,
+               hitId, BlastTileDamage, knockback, Faction.Enemy, Id, Color.OrangeRed,
                targets: HitTargets.All, bodyDamage: BlastDamage, origin: Body.Position));
 
     // ── Telegraph ───────────────────────────────────────────────────────────

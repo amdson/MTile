@@ -53,6 +53,10 @@ public abstract class PlantEntity : Entity, ITelegraphSource
     public Vector2 Up => PlantRules.UpOf(Root);
     public PlantSite Site => new(CellX, CellY, Root);
 
+    // Health while growing. A constant per kind (read in the constructor, so an override
+    // must not depend on instance state). The siege pod has its own.
+    protected virtual float SeedlingHealth => PlantTuning.SeedlingHealth;
+
     protected PlantEntity(PlantSite site, EntityId owner, Faction faction, int team, float matureHealth)
         : base(new PhysicsBody(Polygon.CreateRectangle(PlantTuning.BodyHalf * 2f, PlantTuning.BodyHalf * 2f),
                                site.Center),
@@ -67,7 +71,7 @@ public abstract class PlantEntity : Entity, ITelegraphSource
         Rooted       = true;
         GravityScale = 0f;
         Mass         = 4f;
-        Health       = MathF.Min(PlantTuning.SeedlingHealth, matureHealth);
+        Health       = MathF.Min(SeedlingHealth, matureHealth);
         Color        = Color.Transparent;   // the figure is the visual; no polygon outline
         Sprite       = _figure;
     }
@@ -86,7 +90,7 @@ public abstract class PlantEntity : Entity, ITelegraphSource
         {
             // Drain against the pool the plant has at its current stage, so a full-health
             // plant suffocates in BuryKillSeconds whether it is a seedling or mature (§5).
-            float pool = IsMature ? MaxHealth : MathF.Min(PlantTuning.SeedlingHealth, MaxHealth);
+            float pool = IsMature ? MaxHealth : MathF.Min(SeedlingHealth, MaxHealth);
             Health -= pool / PlantTuning.BuryKillSeconds * dt;
             OnSuppressed();
             return;
@@ -95,7 +99,7 @@ public abstract class PlantEntity : Entity, ITelegraphSource
         if (!IsMature)
         {
             Growth += dt;
-            if (IsMature) Health += MathF.Max(0f, MaxHealth - PlantTuning.SeedlingHealth);
+            if (IsMature) Health += MathF.Max(0f, MaxHealth - SeedlingHealth);
             OnSuppressed();
             return;
         }

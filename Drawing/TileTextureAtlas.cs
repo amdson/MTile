@@ -72,7 +72,7 @@ public sealed class TileTextureAtlas
     {
         // Both rock materials take the rock patch; hardened is distinguished by its
         // (much darker) palette tint, not by a different grain.
-        int patch = type is TileType.Stone or TileType.Hardened ? 0 : _patchCount - 1;
+        int patch = type is TileType.Stone or TileType.Hardened or TileType.Root ? 0 : _patchCount - 1;
         // Avalanche the coords before slicing offsets out of them. The bare
         // multiply-xor this replaced had ox and oy drawn from overlapping bits of one
         // weakly-mixed word, so cells along some diagonals landed on the same or

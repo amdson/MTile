@@ -32,6 +32,24 @@ public sealed class Stage
     // The second player is a training prop: offline, Game1 leaves its controller
     // undriven (no BotInputSource), so it stands AFK. See Stages/WallDummyStage.cs.
     public bool               IdleSecondary;
+
+    // ── Tutorial (Plans/TUTORIAL_PLAN.md) ──
+    // Floating explanations: render-only, read by Drawing/Tutorial/MarkerRenderer. Null = none.
+    public IReadOnlyList<TutorialMarker> Markers;
+    // Stage Game1 loads when the sim raises Simulation.OnStageExit (a TutorialExit was
+    // reached). Null = the exit does nothing.
+    public string             NextStage;
+    // Offline bot for this stage's second player, overriding GameConfig.BotOpponent.
+    // Null = use the config.
+    public string             BotOpponent;
+    // Multiplier on that bot's ATTACK cooldowns (movement and defence untouched).
+    // 1 = stock; the tutorial's surface duel runs it well above 1.
+    public float              BotAttackCooldownScale = 1f;
+    // Single-player stage: no second player even when GameConfig.SpawnSecondPlayer is on
+    // (a bot wandering the tutorial rooms would trip plates and eat the lessons).
+    public bool               Solo;
+    // Render-only light floor for sealed stages (TerrainLightField.Ambient). 0 = sky light only.
+    public float              AmbientLight;
 }
 
 public static partial class Stages
@@ -198,8 +216,11 @@ public static partial class Stages
         // Two-player co-op gauntlet through underground stone rooms. Stages/DepthsStage.cs.
         RegisterDepths();
         RegisterDuels();
+        RegisterTutorial();    // Stages/TutorialStage.cs
         RegisterWallDummy();
+        RegisterTutorialSurface();   // tutorial final duel (Stages/TutorialSurfaceStage.cs)
         RegisterPlantShow();   // debug: plant visual QA (Stages/PlantShowStage.cs)
+        RegisterMarkerShow();
 
         // ─── weights ──────────────────────────────────────────────────────────
         // Knockback-by-mass testbed: a flat walled hall with a row of passive balls

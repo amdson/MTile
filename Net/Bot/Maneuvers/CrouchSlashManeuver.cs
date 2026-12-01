@@ -12,6 +12,7 @@ namespace MTile.Net;
 // arc and tends to whiff over it) and within Reach. 1.1 beats SlashManeuver's 1.0 there.
 public sealed class CrouchSlashManeuver : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     public float Reach = 46f;
     // Frames of Down before the click: CrouchedState needs the Down key and a
     // crouch-ground probe; 3 frames is a margin over the 1 frame the FSM needs.

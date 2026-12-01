@@ -34,6 +34,7 @@ namespace MTile.Net;
 // retires the charge instead of erupting (no wasted ball, no eruption from inside rock).
 public sealed class EruptionManeuver : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     // Engagement band (horizontal gap, px). Inside MinRange the slash is the better
     // tool and the ridge would sprout under our own feet; past MaxRange the ball has
     // leaked most of its mass before it gets there (it spends itself in ~1 s).

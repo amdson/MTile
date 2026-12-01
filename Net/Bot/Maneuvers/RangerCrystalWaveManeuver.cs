@@ -24,6 +24,7 @@ namespace MTile.Net;
 //   - Score 1.2 (Bulldog's melee scores ~1-1.6, which wins once in reach).
 public sealed class RangerCrystalWaveManeuver : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     private readonly RampartCrystalWave _wave;
     public float MinRange      = 6f * Chunk.TileSize;
     public float MaxRange      = 14f * Chunk.TileSize;
@@ -32,7 +33,7 @@ public sealed class RangerCrystalWaveManeuver : BotManeuver
 
     public RangerCrystalWaveManeuver()
     {
-        _wave = new RampartCrystalWave(null)
+        _wave = new RampartCrystalWave()
         {
             MinRange = MinRange, MaxRange = MaxRange, VerticalReach = VerticalReach, Utility = Utility,
             AbortRange = 4f * Chunk.TileSize,

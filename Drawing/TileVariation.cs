@@ -91,6 +91,7 @@ public static class TileVariation
         TileType.Sand     => SandScale,
         TileType.Foam     => FoamScale,
         TileType.Hardened => HardenedScale,
+        TileType.Root     => HardenedScale,
         // Spikes are tinted by owning team; that read has to stay exact.
         _                 => 0f,
     };

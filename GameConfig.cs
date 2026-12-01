@@ -53,7 +53,6 @@ public sealed class GameConfig
     // C-space obstacle boundary near the player (exposed template facets: axis
     // faces steel blue, corner bevels orange) — what the row builder plans against.
     public bool DebugDrawCObstacles         { get; set; } = false;
-    public bool DebugDrawGuidedPath        { get; set; } = true;
     public bool DebugDrawHealthBars        { get; set; } = true;
     // Shade the cells a launched avalanche will fill, in its block's colour (render-only
     // look-ahead, offline only — Drawing/AvalancheForecast.cs).
@@ -178,7 +177,8 @@ public sealed class GameConfig
     // Which bot drives an offline second player: "Brawler" (the stock utility brain), or a
     // league duelist — "Bulldog" (rushdown), "Rampart" (terrain zoner), "Riposte"
     // (counter-fighter), "Citadel" (terrain control + melee hybrid), "Ranger" (Bulldog +
-    // path-planned routing: follows you up columns, across pits — Plans/BOT_ROUTING_PLAN.md).
+    // path-planned routing: follows you up columns, across pits — Plans/BOT_ROUTING_PLAN.md),
+    // "Vanguard" (Rampart's fort plus a plant garden; the strongest of them, 2026-11-20).
     // See Plans/DUELIST_LEAGUE.md. Unknown names fall back to Brawler.
     public string  BotOpponent          { get; set; } = "Brawler";
     public float   SecondPlayerOffsetX  { get; set; } = 64f;

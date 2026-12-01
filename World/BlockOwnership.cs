@@ -94,10 +94,10 @@ public sealed class BlockOwnership
     }
 
     // Live entries for the checksum fold and the render overlay (no copy).
-    public IEnumerable<KeyValuePair<(int gtx, int gty), Claim>> Entries => _claims;
+    public Dictionary<(int gtx, int gty), Claim> Entries => _claims;
 
-    // Snapshot/restore. Value-typed entries, so a dictionary copy is a deep copy.
-    public Dictionary<(int gtx, int gty), Claim> Capture() => new(_claims);
+    // Snapshot/restore. Value-typed entries, so a dictionary copy is a deep copy. Null when empty.
+    public Dictionary<(int gtx, int gty), Claim> Capture() => _claims.Count == 0 ? null : new(_claims);
 
     public void Restore(Dictionary<(int gtx, int gty), Claim> src)
     {

@@ -145,6 +145,13 @@ public readonly struct CharacterAnimSample
     // pose instead of running in air during that window (GroundLocomotionDriver). Defaults to
     // 0 (supported) for hand-built samples/tests.
     public readonly float   GroundGap;
+    // AIRBORNE leg room (world px): how far terrain reaches up into the space the dangling
+    // legs occupy under the body — the depth from the highest solid tile top beneath the body
+    // to the extended-leg foot line (LegLine below the body centre). 0 = the legs hang clear;
+    // positive = straight legs would be buried that deep (rising past a lip, sailing into a
+    // low corridor mouth, clearing a block's edge). AirborneDriver plays the LegTuck clip on
+    // it. Only measured while airborne; defaults to 0 for hand-built samples/tests.
+    public readonly float   LegSquash;
 
     // The body is being SHOVED, not walking itself: a hit's hitstun is muting self-control, or
     // a guard push's slide is running — the exact window in which PlayerCharacter sets
@@ -172,7 +179,8 @@ public readonly struct CharacterAnimSample
         bool hasAim = false, Vector2 aimDir = default, AnimTag tag = AnimTag.None,
         int surfaceCount = -1, bool? surfacesNear = null, bool lowCeiling = false,
         float groundGap = 0f, int recoveryFramesLeft = 0, ChunkMap chunks = null,
-        Func<float, Vector2> predictAt = null, string actionVariant = null, bool knockback = false)
+        Func<float, Vector2> predictAt = null, string actionVariant = null, bool knockback = false,
+        float legSquash = 0f)
     {
         Position = position; Velocity = velocity; Facing = facing; Grounded = grounded;
         MovementState = movementState; Action = action; Dt = dt; ActionTime = actionTime;
@@ -181,7 +189,7 @@ public readonly struct CharacterAnimSample
         Surfaces = surfaces; SurfaceCount = surfaceCount; HasGrip = hasGrip; GripTarget = gripTarget;
         HasAim = hasAim; AimDir = aimDir; Tag = tag; LowCeiling = lowCeiling; GroundGap = groundGap;
         Chunks = chunks; PredictAt = predictAt; ActionVariant = actionVariant;
-        Knockback = knockback;
+        Knockback = knockback; LegSquash = legSquash;
         // Default (hand-built samples, tests): surfaces present ⇒ near — the pre-terrain behavior.
         SurfacesNear = surfacesNear ?? (surfaces != null && (surfaceCount < 0 ? surfaces.Length : surfaceCount) > 0);
     }
@@ -193,7 +201,7 @@ public readonly struct CharacterAnimSample
         => new(Position, Velocity, facing, Grounded, MovementState, Action, Dt, ActionTime,
                ActionProgress, MovementProgress, Pins, Surfaces, HasGrip, GripTarget, HasAim, AimDir,
                Tag, SurfaceCount, SurfacesNear, LowCeiling, GroundGap, RecoveryFramesLeft, Chunks,
-               PredictAt, ActionVariant, Knockback);
+               PredictAt, ActionVariant, Knockback, LegSquash);
 
     // How far above the body's top (px) a solid tile counts as "right over the head" for a
     // grounded, non-crouched sample's LowCeiling. Deliberately TIGHTER than the FSM's
@@ -202,6 +210,14 @@ public readonly struct CharacterAnimSample
     // corridor's ordinary interior, where the run is fine). Half a tile of slack so the
     // lattice's under-lip dips still register without reaching the next tile row up.
     public const float RunHeadroomSlack = 8f;
+
+    // The airborne leg probe (LegSquash). LegLine: how far below the body centre straight
+    // legs end — the standing rest distance, the same ground line RigRoot's fallback uses.
+    // LegHalfWidth: half the feet's spread. LegLookahead: seconds of horizontal travel the
+    // probe leads by (≈ the LegTuck clip's fold-in time).
+    public const float LegLine      = 2f * PlayerCharacter.Radius;
+    public const float LegHalfWidth = 5f;
+    public const float LegLookahead = 0.10f;
 
     // Scratch for the wall-slide half-plane, reused every frame instead of allocating a
     // fresh array (render-only + single-threaded: samples are built and consumed one
@@ -294,6 +310,24 @@ public readonly struct CharacterAnimSample
                 groundGap = MathF.Max(0f, (g.Position.Y - pos.Y) - g.MinDistance);
         }
 
+        // Airborne leg room: the highest solid top inside the column the legs hang in, from
+        // the body centre down to the foot line. The column is the feet's own width, stretched
+        // along the horizontal travel by LegLookahead so the tuck starts BEFORE a lip slides
+        // under the body rather than on the frame the shins are already through it. Tiles
+        // whose top is above the centre are walls beside the body, not something under it.
+        // Render-only read, same as the probes above.
+        float legSquash = 0f;
+        if (chunks != null && !p.IsGrounded)
+        {
+            float lead = p.Body.Velocity.X * LegLookahead;
+            var legs = new BoundingBox(pos.X - LegHalfWidth + MathF.Min(0f, lead), pos.Y,
+                                       pos.X + LegHalfWidth + MathF.Max(0f, lead), pos.Y + LegLine);
+            float bestTop = float.MaxValue;
+            foreach (var t in TileQuery.SolidTiles(chunks, legs))
+                if (t.WorldTop >= pos.Y && t.WorldTop < bestTop) bestTop = t.WorldTop;
+            if (bestTop < float.MaxValue) legSquash = MathF.Max(0f, pos.Y + LegLine - bestTop);
+        }
+
         // The self-recovery countdown, read the way EnvironmentContext.RecoveryIndex reads
         // it minus the hit-disadvantage merge. Suppressed outright while a hit's stun/
         // hitstun runs — the flinch owns the body then, not the interrupted swing's tail.
@@ -320,7 +354,7 @@ public readonly struct CharacterAnimSample
                groundGap: groundGap, recoveryFramesLeft: recoveryLeft,
                chunks: chunks, predictAt: predictAt,
                actionVariant: p.CurrentAction?.AnimationVariant(p.CurrentActionVars),
-               knockback: knockback);
+               knockback: knockback, legSquash: legSquash);
     }
 
     // The most risers still ahead of the body for which the probe tags StepUp (the last

@@ -36,6 +36,7 @@ namespace MTile.Net;
 // like AvalancheChargeManeuver's; tests raise it.
 public sealed class CrystalWaveManeuver : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     public float MinRange      = 6f * Chunk.TileSize;
     public float MaxRange      = 18f * Chunk.TileSize;
     public float VerticalReach = 2.5f * Chunk.TileSize;

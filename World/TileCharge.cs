@@ -30,10 +30,11 @@ public class TileCharge
     public void Clear(int gtx, int gty) => _charged.Remove((gtx, gty));
 
     public int Count => _charged.Count;
+    public HashSet<(int gtx, int gty)> Cells => _charged;
 
     // Snapshot/restore. Membership only and value-typed keys, so a set copy is a full
-    // deep copy with no aliasing into the live store.
-    public HashSet<(int gtx, int gty)> Capture() => new(_charged);
+    // deep copy with no aliasing into the live store. Null when empty.
+    public HashSet<(int gtx, int gty)> Capture() => _charged.Count == 0 ? null : new(_charged);
 
     public void Restore(HashSet<(int gtx, int gty)> src)
     {

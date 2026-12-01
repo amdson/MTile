@@ -195,7 +195,7 @@ public static class QpBench
         {
             var r = p.Rows[j];
             a.Add(r.Tick); a.Add(r.Normal.X); a.Add(r.Normal.Y);
-            a.Add(r.Depth); a.Add(r.HingeScale); a.Add(r.PlantOnly ? 1 : 0);
+            a.Add(r.Depth); a.Add(r.HingeScale); a.Add(0);
         }
         for (int c = 0; c < p.ChannelCount; c++)
         {
@@ -205,7 +205,7 @@ public static class QpBench
             a.Add(ch.Axis.X); a.Add(ch.Axis.Y);
             a.Add(ch.AxisOnly ? 1 : 0); a.Add(ch.Unilateral ? 1 : 0);
             a.Add(ch.ForwardAxis.X); a.Add(ch.ForwardAxis.Y); a.Add(ch.ForwardCap);
-            a.Add(ch.PlantServes ? 1 : 0); a.Add(ch.SlewCap);
+            a.Add(0); a.Add(0);
             a.Add(ch.SkipSoftHorizontal ? 1 : 0);
             AddArray(a, ch.CapPerTick);
             AddBools(a, ch.ActiveMask);
@@ -242,12 +242,15 @@ public static class QpBench
         for (int k = 0; k < p.H; k++) p.CoastVel[k] = new Vector2(a[i++], a[i++]);
         p.Rows = new ClearanceRow[Math.Max(p.RowCount, 1)];
         for (int j = 0; j < p.RowCount; j++)
+        {
             p.Rows[j] = new ClearanceRow
             {
                 Tick = (int)a[i++],
                 Normal = new Vector2(a[i++], a[i++]),
-                Depth = a[i++], HingeScale = a[i++], PlantOnly = a[i++] != 0f,
+                Depth = a[i++], HingeScale = a[i++],
             };
+            i++; // legacy PlantOnly slot
+        }
         p.Channels = new ChannelDef[Math.Max(p.ChannelCount, 1)];
         p.PrevApplied = new Vector2[Math.Max(p.ChannelCount, 1)];
         for (int c = 0; c < p.ChannelCount; c++)
@@ -260,9 +263,9 @@ public static class QpBench
                 Axis = new Vector2(a[i++], a[i++]),
                 AxisOnly = a[i++] != 0f, Unilateral = a[i++] != 0f,
                 ForwardAxis = new Vector2(a[i++], a[i++]), ForwardCap = a[i++],
-                PlantServes = a[i++] != 0f, SlewCap = a[i++],
-                SkipSoftHorizontal = a[i++] != 0f,
             };
+            i += 2; // legacy PlantServes, SlewCap slots
+            ch.SkipSoftHorizontal = a[i++] != 0f;
             int n = (int)a[i++];
             if (n >= 0) { ch.CapPerTick = new float[n]; for (int k = 0; k < n; k++) ch.CapPerTick[k] = a[i++]; }
             n = (int)a[i++];

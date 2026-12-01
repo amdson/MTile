@@ -17,7 +17,7 @@ namespace MTile.Net;
 // Fairness: every opponent fact comes from a ring of past frames at least ReactionFrames
 // old (position, velocity, action, "is flinching", "is on the ground") or from the HUD
 // (HP). Our own state is read freely. Randomness only through the seeded Random.
-public sealed class BulldogBot : IRemoteInputSource
+public sealed class BulldogBot : IRemoteInputSource, IAttackPacedBot
 {
     public static readonly DuelBot Create = (selfIndex, seed) => new BulldogBot(seed, selfIndex);
 
@@ -70,6 +70,9 @@ public sealed class BulldogBot : IRemoteInputSource
     // Positioning stances a derived brain adds after Chase and StepOut (Ranger's
     // HoldRangeStance). Like Maneuvers and Disabled, edit before the first Poll.
     public readonly List<Stance> ExtraStances = new();
+    // Attack cadence (Net/Bot/AttackPacing.cs, BotController.Pacing): 1 = stock. Set before
+    // the first Poll, like the fields above.
+    public float AttackCooldownScale { get; set; } = 1f;
 
     // The maneuver holding a resource: the committed action, else the committed reflex.
     public BotManeuver Active
@@ -87,14 +90,7 @@ public sealed class BulldogBot : IRemoteInputSource
     private BotController _controller;
     private readonly HashSet<string> _stanceNames = new();
 
-    private const int Ring = 32;
-    private readonly Vector2[] _seen         = new Vector2[Ring];
-    private readonly string[]  _seenAction   = new string[Ring];
-    private readonly bool[]    _seenHelpless = new bool[Ring];
-    private readonly bool[]    _seenGrounded = new bool[Ring];
-    private readonly bool[]    _seenGrabbed  = new bool[Ring];
-    private readonly int[]     _seenFacing   = new int[Ring];
-    private int _seenCount;
+    private readonly DelayedPerception _perception = new();
 
     private float _lastDamage;
     private PlayerInput _prev;
@@ -155,6 +151,7 @@ public sealed class BulldogBot : IRemoteInputSource
         };
         _sense.AllMixArms = LearnerPicksMix && Ledger != null && !Shadow;
         if (Planner != null) c.Executor.Planner = Planner;
+        c.Pacing.Scale = AttackCooldownScale;
         var stances = new List<Stance> { new ChaseStance(this), new StepOutStance(this) };
         stances.AddRange(ExtraStances);
         foreach (var st in stances)
@@ -227,37 +224,12 @@ public sealed class BulldogBot : IRemoteInputSource
         v.MyVel    = v.Self.Body.Velocity;
         v.Previous = _prev;
 
-        var t = v.Target;
-        int w = _seenCount % Ring;
-        _seen[w]         = t.Body.Position;
-        _seenAction[w]   = t.CurrentActionName;
-        _seenHelpless[w] = t.Combat.HitstunActive || t.Combat.StunActive || t.Combat.GrabbedActive;
-        _seenGrounded[w] = t.IsGrounded;
-        _seenGrabbed[w]  = t.Combat.GrabbedActive;
-        _seenFacing[w]   = t.Facing;
-        _seenCount++;
-
-        int i = SeenIndex(ReactionFrames);
-        v.TargetPos    = _seen[i];
-        v.TargetAction = _seenAction[i];
-        v.TargetVel    = _seenCount > ReactionFrames + 1
-            ? (v.TargetPos - _seen[SeenIndex(ReactionFrames + 1)]) / Simulation.FixedDt
-            : Vector2.Zero;
-
-        _sense.TargetHelpless = _seenHelpless[i];
-        v.TargetHelpless      = _seenHelpless[i];
-        v.TargetGrounded      = _seenGrounded[i];
-        v.TargetGrabbed       = _seenGrabbed[i];
-        _sense.TargetGrounded = _seenGrounded[i];
-        _sense.TargetFacing   = _seenFacing[i];
-        _sense.TargetHp       = t.Health;     // HUD
+        var s = _perception.RecordAndPopulate(v, ReactionFrames);
+        _sense.TargetHelpless = s.Helpless;
+        _sense.TargetGrounded = s.Grounded;
+        _sense.TargetFacing   = s.Facing;
+        _sense.TargetHp       = v.Target.Health;     // HUD
         return v;
-    }
-
-    private int SeenIndex(int lag)
-    {
-        lag = Math.Min(Math.Min(lag, Ring - 1), _seenCount - 1);
-        return (_seenCount - 1 - lag) % Ring;
     }
 }
 

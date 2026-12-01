@@ -127,6 +127,8 @@ public static class TerrainLoader
                     // Hardened rock has no in-game source — authoring it here is the
                     // only way it enters the world.
                     case 'H': case 'h': t.IsSolid = true; t.Type = TileType.Hardened; break;
+                    // Root wood (tutorial walls): Hardened's rules, wood's colour.
+                    case 'R': case 'r': t.IsSolid = true; t.Type = TileType.Root; break;
                     default:            t.IsSolid = false; break;
                 }
             }

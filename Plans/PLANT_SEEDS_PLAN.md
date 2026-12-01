@@ -360,23 +360,22 @@ Supervisor integrates; parcels are built by subagents in their own worktrees and
 
 ## Decisions needed
 
-- **Prices.** `SeedPlanting` charges `PlantTuning.CostFor` (thorns 8 stone, block-eater 12, spitter 10,
-  snapper 12). `ThornPatches.BuildCost` and `BlockEaterInfection.BuildCost` (3 each) are unused
-  leftovers from the parcels; delete them or adopt them.
+- **Prices.** `SeedPlanting` charges `PlantTuning.CostFor`, in plain build-meter units since
+  2026-11-20 (spitter 20, snapper 24, thorns 16, siege pod 32, block-eater 24 — no longer multiples
+  of stone's block price, so a material retune leaves them alone). `ThornPatches.BuildCost` and
+  `BlockEaterInfection.BuildCost` are unused leftovers from the parcels; delete them or adopt them.
 - **Not yet seen on screen:** the siege pod (figure, wall aim, drag ghost, fire flash).
 
-- **Siege pod health.** The pod fires the moment it matures, so for its whole life it has only the
-  0.5 seedling health — one poke kills it. That makes "kill the seed" a strong answer. If it should
-  be sturdier while growing, give it its own seedling health.
-- **Siege pod cost under code-default material costs** is 64 units, more than the 48-unit working
-  pool; with the shipped `configs/material_strengths.json` it is ~31 and fits. Only matters if the
-  config fails to load.
+- **Settled 2026-11-20 — siege pod health.** The pod has its own growing health
+  (`PlantTuning.SiegePodSeedlingHealth`, 1.5) instead of the shared 0.5 seedling pool: it
+  survives S1 + S2 and falls to about three mids or two heavies inside its 6 s growth.
 
-- **Hand-placed spikes are never knocked off by attacks today.** `CombatSystem`'s tile pass only
-  collects Solid cells, so no slash, beam or blast removes a hand-placed spike — "any hit knocks
-  it off" was lost when spikes became tiles (2026-11-07). Thorn-grown spikes ARE knocked off by
-  hits (new, thorn-only). Extending that to every spike is a one-line change but alters spike
-  gameplay, so it was not done.
+- **Settled 2026-11-20 — every spike comes off to attacks, by one rule** (`World/TileSpikeWear.cs`):
+  a spike absorbs the BODY damage of the attacks that reach it, once per attack, and comes off
+  at 0.35 — the poke / mid boundary. Pokes (S1, S2, DashSlash) take two; mids and heavies take
+  one. Hand-placed and thorn-grown spikes alike, so §4.3's "any hit knocks a thorn off" now
+  reads "two pokes or one heavier hit". Raw tile damage (explosions, the siege lance, impacts,
+  the block-eater) still clears a spike outright.
 
 - **Can a buried plant be hit through the block covering it?** Today yes: hit occlusion never
   counts the target's own cell. Burying your own plant to shelter it (§5) therefore protects it

@@ -37,14 +37,12 @@ public sealed class DepthsHud
                              : $"Room {room + 1}/{plan.Length}";
         }
 
-        sb.Begin();
         Centered(sb, font, head, vp, 10, victory ? Color.Gold : Color.White);
         if (sub != null) Centered(sb, font, sub, vp, 28, Color.LightGray);
         if (victory)
             Centered(sb, font, "Victory", vp, vp.Height / 3, Color.Gold);
         else if (frame - _noticeFrame >= 0 && frame - _noticeFrame < NoticeFrames)
             Centered(sb, font, "Door open", vp, 52, Color.LimeGreen);
-        sb.End();
     }
 
     private static void Centered(SpriteBatch sb, SpriteFont font, string text, Viewport vp, float y, Color c)

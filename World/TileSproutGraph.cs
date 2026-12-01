@@ -72,31 +72,30 @@ public sealed class TileSproutGraph
     // and the prune walk use), so stepping stays deterministic across a restore.
     public SproutGraphData Capture()
     {
-        var all = new List<TileSproutNode>(_growing.Count + _pending.Count);
-        all.AddRange(_growing);
-        all.AddRange(_pending);
+        int total = _growing.Count + _pending.Count;
+        if (total == 0) return null;
 
-        var nodes = new SproutNodeData[all.Count];
-        for (int i = 0; i < all.Count; i++)
-        {
-            var n = all[i];
-            nodes[i] = new SproutNodeData
-            {
-                ChunkPos = n.ChunkPos,
-                Tx = n.Tx, Ty = n.Ty, Gtx = n.Gtx, Gty = n.Gty,
-                Type     = n.Type,
-                Status   = n.Status,
-                Faces    = n.Faces,
-                Lifetime = n.Lifetime,
-                Age      = n.Age,
-                WaveId      = n.WaveId,
-                RequestTime = n.RequestTime,
-                Owner       = n.Owner,
-                Source      = n.Source,
-            };
-        }
+        var nodes = new SproutNodeData[total];
+        int idx = 0;
+        for (int i = 0; i < _growing.Count; i++) nodes[idx++] = CaptureNode(_growing[i]);
+        for (int i = 0; i < _pending.Count; i++) nodes[idx++] = CaptureNode(_pending[i]);
         return new SproutGraphData { Nodes = nodes };
     }
+
+    private static SproutNodeData CaptureNode(TileSproutNode n) => new()
+    {
+        ChunkPos    = n.ChunkPos,
+        Tx = n.Tx, Ty = n.Ty, Gtx = n.Gtx, Gty = n.Gty,
+        Type        = n.Type,
+        Status      = n.Status,
+        Faces       = n.Faces,
+        Lifetime    = n.Lifetime,
+        Age         = n.Age,
+        WaveId      = n.WaveId,
+        RequestTime = n.RequestTime,
+        Owner       = n.Owner,
+        Source      = n.Source,
+    };
 
     public void Restore(SproutGraphData data)
     {

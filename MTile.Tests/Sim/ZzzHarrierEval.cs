@@ -26,8 +26,8 @@ public class ZzzHarrierEval(ITestOutputHelper output)
             ("Runner", (self, seed) =>
             {
                 var r = new RampartBot(seed, self);
-                foreach (var n in new[] { "RampartPulse", "RampartEnclose", "RampartCrystalWave",
-                                          "RampartAvalancheCrush", "RampartWallUp", "RampartSpikeMoat", "BreachManeuver" })
+                foreach (var n in new[] { "PulseManeuver", "EncloseManeuver", "RampartCrystalWave",
+                                          "AvalancheCrushManeuver", "WallUpManeuver", "RampartSpikeMoat", "BreachManeuver" })
                     r.Disabled.Add(n);
                 return r;
             }),

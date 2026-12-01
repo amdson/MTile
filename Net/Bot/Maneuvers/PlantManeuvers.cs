@@ -28,6 +28,7 @@ namespace MTile.Net;
 // frames. So whatever happens the bot ends on the block bar.
 public sealed class PlantSpitterManeuver : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     public float MinRange      = 12f * Chunk.TileSize;   // opponent horizontal gap to start
     public float AbortRange    = 8f * Chunk.TileSize;    // opponent this close mid-script: give up
     public int   QuietFrames   = 60;                     // frames since we were last hit

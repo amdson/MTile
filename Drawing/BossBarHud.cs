@@ -32,6 +32,7 @@ public sealed class BossBarHud
 
     private readonly Dictionary<EntityId, Lag> _lag  = new();
     private readonly HashSet<EntityId>         _live = new();
+    private readonly List<EntityId>            _stale = new();
 
     public void Clear() => _lag.Clear();
 
@@ -42,7 +43,6 @@ public sealed class BossBarHud
         int barW = Math.Min(MaxBarW, (int)(vp.Width * 0.5f));
         int x    = (vp.Width - barW) / 2;
         int y    = Top;
-        bool begun = false;
 
         // A swarm boss (ISwarmBoss) is one bar for all its members: live count over the cap.
         string swarmTitle = null; int swarmLive = 0, swarmCap = 1; EntityId swarmKey = default;
@@ -66,7 +66,6 @@ public sealed class BossBarHud
 
         void Bar(EntityId id, string title, float frac, float shield)
         {
-            if (!begun) { sb.Begin(); begun = true; }
             _live.Add(id);
 
             if (!_lag.TryGetValue(id, out var lag)) _lag[id] = lag = new Lag();
@@ -93,14 +92,13 @@ public sealed class BossBarHud
             sb.Draw(pixel, new Rectangle(x, y, (int)(barW * frac), BarH), Fill);
             y += BarH + RowGap;
         }
-        if (begun) sb.End();
 
         // Forget bosses that died or despawned.
         if (_lag.Count > _live.Count)
         {
-            var stale = new List<EntityId>();
-            foreach (var id in _lag.Keys) if (!_live.Contains(id)) stale.Add(id);
-            foreach (var id in stale) _lag.Remove(id);
+            _stale.Clear();
+            foreach (var id in _lag.Keys) if (!_live.Contains(id)) _stale.Add(id);
+            foreach (var id in _stale) _lag.Remove(id);
         }
     }
 }

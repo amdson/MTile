@@ -123,11 +123,6 @@ public static class HitResolver
     // window.
     public static float ImpactStrength(Vector2 impulse) => impulse.Length() / ReferenceMass;
 
-    public static float NominalStrength(in Hitbox hit)
-        => hit.Mode == KnockbackMode.Impulse
-            ? hit.KnockbackImpulse.Length()
-            : MathF.Max(0f, Vector2.Dot(hit.StrikeVelocity, hit.StrikeDir));
-
     // Collision-mode recoil off a TILE surface — the m_t → ∞ limit of the collision,
     // expressed directly in attacker Δv (the recoil inbox is applied as a raw
     // velocity add by the attacker's ApplyActionForces). Tiles are stationary, so

@@ -60,7 +60,7 @@ public class LedgePullExitTests(ITestOutputHelper output)
 
     private SimFrame[] Run(InputScript script, int frames = 150)
         => Run(script, BuildLedgeTerrain(),
-               new Vector2(WallLeft - HalfW, GroundTop - 2f * PlayerCharacter.Radius), Vector2.Zero, frames);
+               new Vector2(WallLeft - HalfW, GroundTop - SimRunner.StandRest), Vector2.Zero, frames);
 
     // Beside the tall wall, two radii below the lip, launched upward.
     private SimFrame[] RunRising(InputScript script, float vy, int frames)
@@ -220,7 +220,7 @@ public class LedgePullExitTests(ITestOutputHelper output)
         var trace = SimRunner.Run(new SimConfig
         {
             Terrain       = BuildLedgeTerrain(),
-            StartPosition = new Vector2(WallLeft - HalfW, GroundTop - 2f * PlayerCharacter.Radius),
+            StartPosition = new Vector2(WallLeft - HalfW, GroundTop - SimRunner.StandRest),
             Script        = new InputScript()
                 .For(60, new PlayerInput { })
                 .For(5,  new PlayerInput { Up = true })   // tap → grab
@@ -298,7 +298,7 @@ public class LedgePullExitTests(ITestOutputHelper output)
         var cfg = new SimConfig
         {
             Terrain       = terrain,
-            StartPosition = new Vector2(WallLeft - HalfW, GroundTop - 2f * PlayerCharacter.Radius),
+            StartPosition = new Vector2(WallLeft - HalfW, GroundTop - SimRunner.StandRest),
             Script        = GrabThenPull(60, new PlayerInput { }),   // hold Up well past MaxLipManeuverTime
             Frames        = 150,
             Dt            = Dt,
@@ -424,7 +424,7 @@ public class LedgePullExitTests(ITestOutputHelper output)
                 .For(10, new PlayerInput { })                                    // hang
                 .For(3,  new PlayerInput { Space = true, Right = inward })       // tap jump
                 .Forever(new PlayerInput { Right = inward }),
-            terrain, new Vector2(WallLeft - HalfW, GroundTop - 2f * PlayerCharacter.Radius), Vector2.Zero, 90);
+            terrain, new Vector2(WallLeft - HalfW, GroundTop - SimRunner.StandRest), Vector2.Zero, 90);
 
         int grab = FirstFrame(trace, "LedgeGrabState");
         int jump = FirstFrame(trace, "LedgeJumpState");
@@ -476,7 +476,7 @@ public class LedgePullExitTests(ITestOutputHelper output)
         var cfg = new SimConfig
         {
             Terrain       = terrain,
-            StartPosition = new Vector2(WallLeft - HalfW, GroundTop - 2f * PlayerCharacter.Radius),
+            StartPosition = new Vector2(WallLeft - HalfW, GroundTop - SimRunner.StandRest),
             Script        = script,
             Frames        = 150,
             Dt            = Dt,

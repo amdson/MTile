@@ -144,49 +144,18 @@ public class EnvironmentContext
     // action's ApplyMovementModifiers, then read by movement states at their config sites.
     public MovementModifiers Modifiers;
 
-    private bool _groundSearched;
-    private bool _hasGround;
-    private FloatingSurfaceDistance _groundContact;
+    private struct CachedProbe<T>
+    {
+        public bool Searched;
+        public bool Found;
+        public T    Value;
+    }
 
-    private bool _crouchGroundSearched;
-    private bool _hasCrouchGround;
-    private FloatingSurfaceDistance _crouchGroundContact;
-
-    private bool _wallSearched1;
-    private bool _hasWall1;
-    private FloatingSurfaceDistance _wallContact1;
-
-    private bool _wallSearchedMinus1;
-    private bool _hasWallMinus1;
-    private FloatingSurfaceDistance _wallContactMinus1;
-
-    private bool _cornerSearched1;
-    private bool _hasCorner1;
-    private ExposedCorner _corner1;
-
-    private bool _cornerSearchedMinus1;
-    private bool _hasCornerMinus1;
-    private ExposedCorner _cornerMinus1;
-
-    private bool _lowerCornerSearched1;
-    private bool _hasLowerCorner1;
-    private ExposedLowerCorner _lowerCorner1;
-
-    private bool _lowerCornerSearchedMinus1;
-    private bool _hasLowerCornerMinus1;
-    private ExposedLowerCorner _lowerCornerMinus1;
-
-    private bool _ledgeCornerSearched1;
-    private bool _hasLedgeCorner1;
-    private ExposedCorner _ledgeCorner1;
-
-    private bool _ledgeCornerSearchedMinus1;
-    private bool _hasLedgeCornerMinus1;
-    private ExposedCorner _ledgeCornerMinus1;
-
-    private bool _ceilingSearched;
-    private bool _hasCeiling;
-    private FloatingSurfaceDistance _ceilingContact;
+    private CachedProbe<FloatingSurfaceDistance> _ground, _crouchGround, _ceiling;
+    private CachedProbe<FloatingSurfaceDistance> _wallPos, _wallNeg;
+    private CachedProbe<ExposedCorner>           _cornerPos, _cornerNeg;
+    private CachedProbe<ExposedLowerCorner>      _lowerCornerPos, _lowerCornerNeg;
+    private CachedProbe<ExposedCorner>           _ledgeCornerPos, _ledgeCornerNeg;
 
     private Corridor _corridor1;
     private Corridor _corridorMinus1;
@@ -280,142 +249,136 @@ public class EnvironmentContext
         return true;
     }
 
+    private bool    _handCornerProbed;
+    private Vector2 _handCornerPos;
+    private Vector2 _handCornerVel;
+    private bool    _handCorner;
+
+    private bool    _wallsProbed;
+    private Vector2 _wallsPos;
+    private bool    _wallPushLeft;
+    private bool    _wallPushRight;
+
+    // Clear all per-frame lazy probe caches so a pooled EnvironmentContext can be
+    // reused across PlayerCharacter.Update calls with zero allocation.
+    public void ResetCaches()
+    {
+        _ground = default; _crouchGround = default; _ceiling = default;
+        _wallPos = default; _wallNeg = default;
+        _cornerPos = default; _cornerNeg = default;
+        _lowerCornerPos = default; _lowerCornerNeg = default;
+        _ledgeCornerPos = default; _ledgeCornerNeg = default;
+        _corridor1 = null;
+        _corridorMinus1 = null;
+        _floorProbed = false;
+        _handCornerProbed = false;
+        _wallsProbed = false;
+        LookaheadRecoveryIndex = null;
+        CurrentAction = null;
+        CurrentMovement = null;
+    }
+
     // HandCorner: a plantable convex corner within hand reach of the body as
-    // it is now (CorrectorChannels.MarkCornerPlants, lips above a rising body).
+    // it is now (CorrectorChannels.HasCornerPlant, lips above a rising body).
+    // Cached per (Position, Velocity) within the frame.
     public bool HandCorner
     {
         get
         {
-            var probe = new CoastSample[1];
-            probe[0] = new CoastSample { Pos = Body.Position, Vel = Body.Velocity, Grounded = LegsInReach };
-            var mask = new bool[1];
-            CorrectorChannels.MarkCornerPlants(Chunks, probe, 1, mask, risingLips: true);
-            return mask[0];
+            var pos = Body.Position;
+            var vel = Body.Velocity;
+            if (!_handCornerProbed || _handCornerPos != pos || _handCornerVel != vel)
+            {
+                _handCorner = CorrectorChannels.HasCornerPlant(Chunks, pos, vel, LegsInReach, risingLips: true);
+                _handCornerProbed = true;
+                _handCornerPos = pos;
+                _handCornerVel = vel;
+            }
+            return _handCorner;
         }
     }
 
     // WallLeft / WallRight: an exposed wall face within hand reach that the
-    // body can shove off toward -x / +x (CorrectorChannels.MarkContactPush).
+    // body can shove off toward -x / +x (CorrectorChannels.CheckContactPush).
+    // Cached per Position within the frame.
     public void Walls(out bool pushLeft, out bool pushRight)
     {
-        var probe = new CoastSample[1];
-        probe[0] = new CoastSample { Pos = Body.Position, Vel = Body.Velocity };
-        var l = new bool[1]; var r = new bool[1];
-        CorrectorChannels.MarkContactPush(Chunks, probe, 1, l, r);
-        pushLeft = l[0]; pushRight = r[0];
+        var pos = Body.Position;
+        if (!_wallsProbed || _wallsPos != pos)
+        {
+            CorrectorChannels.CheckContactPush(Chunks, pos, out _wallPushLeft, out _wallPushRight);
+            _wallsProbed = true;
+            _wallsPos = pos;
+        }
+        pushLeft  = _wallPushLeft;
+        pushRight = _wallPushRight;
     }
 
     // Grip: a held corner within arm's reach.
     public bool Grip(Vector2 corner) => CorrectorChannels.InGripReach(Body.Position, corner);
 
     public bool TryGetGround(out FloatingSurfaceDistance ground) =>
-        TryGetGroundAt(PlayerCharacter.Radius, GroundChecker.StandingProbeSlack, ref _groundSearched, ref _hasGround, ref _groundContact, out ground);
+        TryGetGroundAt(PlayerCharacter.Radius, GroundChecker.StandingProbeSlack, ref _ground, out ground);
 
     // Crouch probe keeps floatHeight 0 (the contact's hover distance — CoveredJump
     // servos against it), but must still SEE ground from the fold-standing hover
     // (FoldHoverOffset above the surface), so the hover is added to the probe reach.
     public bool TryGetCrouchGround(out FloatingSurfaceDistance ground) =>
-        TryGetGroundAt(0f, GroundChecker.ProbeSlack + MovementConfig.Current.FoldHoverOffset,
-            ref _crouchGroundSearched, ref _hasCrouchGround, ref _crouchGroundContact, out ground);
+        TryGetGroundAt(0f, GroundChecker.ProbeSlack + MovementConfig.Current.FoldHoverOffset, ref _crouchGround, out ground);
 
-    private bool TryGetGroundAt(float floatHeight, float probeSlack, ref bool searched, ref bool has, ref FloatingSurfaceDistance contact, out FloatingSurfaceDistance ground)
+    private bool TryGetGroundAt(float floatHeight, float probeSlack, ref CachedProbe<FloatingSurfaceDistance> slot, out FloatingSurfaceDistance ground)
     {
-        if (!searched)
+        if (!slot.Searched)
         {
-            // Thread Dt through so end-of-step prediction picks the surface that
-            // *will* be highest after one timestep — see GroundChecker.TryFind.
-            // MaxGroundEngageVnRel gates the spring against high-relative-speed
-            // engagement, so a hard-bouncing body lands via the swept-impact
-            // path instead of being caught by the FSD. Off by default.
-            has = GroundChecker.TryFind(
+            slot.Found = GroundChecker.TryFind(
                 Body, Chunks,
                 PlayerCharacter.Radius, floatHeight,
                 probeSlack, Dt,
                 MovementConfig.Current.MaxGroundEngageVnRel,
-                out contact);
-            searched = true;
+                out slot.Value);
+            slot.Searched = true;
         }
-        ground = contact;
-        return has;
+        ground = slot.Value;
+        return slot.Found;
     }
 
     public bool TryGetWall(int dir, out FloatingSurfaceDistance wall)
     {
-        if (dir == 1)
+        if (dir is not (1 or -1)) { wall = null; return false; }
+        ref var slot = ref (dir == 1 ? ref _wallPos : ref _wallNeg);
+        if (!slot.Searched)
         {
-            if (!_wallSearched1)
-            {
-                _hasWall1 = WallChecker.TryFind(Body, Chunks, PlayerCharacter.Radius, 0f, 1, out _wallContact1);
-                _wallSearched1 = true;
-            }
-            wall = _wallContact1;
-            return _hasWall1;
+            slot.Found = WallChecker.TryFind(Body, Chunks, PlayerCharacter.Radius, 0f, dir, out slot.Value);
+            slot.Searched = true;
         }
-        else if (dir == -1)
-        {
-            if (!_wallSearchedMinus1)
-            {
-                _hasWallMinus1 = WallChecker.TryFind(Body, Chunks, PlayerCharacter.Radius, 0f, -1, out _wallContactMinus1);
-                _wallSearchedMinus1 = true;
-            }
-            wall = _wallContactMinus1;
-            return _hasWallMinus1;
-        }
-        
-        wall = null;
-        return false;
+        wall = slot.Value;
+        return slot.Found;
     }
 
     public bool TryGetExposedCorner(int dir, out ExposedCorner corner)
     {
-        if (dir == 1)
+        if (dir is not (1 or -1)) { corner = default; return false; }
+        ref var slot = ref (dir == 1 ? ref _cornerPos : ref _cornerNeg);
+        if (!slot.Searched)
         {
-            if (!_cornerSearched1)
-            {
-                _hasCorner1 = ExposedUpperCornerChecker.TryFind(Body, Chunks, 1, out _corner1);
-                _cornerSearched1 = true;
-            }
-            corner = _corner1;
-            return _hasCorner1;
+            slot.Found = ExposedUpperCornerChecker.TryFind(Body, Chunks, dir, out slot.Value);
+            slot.Searched = true;
         }
-        else if (dir == -1)
-        {
-            if (!_cornerSearchedMinus1)
-            {
-                _hasCornerMinus1 = ExposedUpperCornerChecker.TryFind(Body, Chunks, -1, out _cornerMinus1);
-                _cornerSearchedMinus1 = true;
-            }
-            corner = _cornerMinus1;
-            return _hasCornerMinus1;
-        }
-        corner = default;
-        return false;
+        corner = slot.Value;
+        return slot.Found;
     }
-    
+
     public bool TryGetLedgeCorner(int dir, out ExposedCorner corner)
     {
-        if (dir == 1)
+        if (dir is not (1 or -1)) { corner = default; return false; }
+        ref var slot = ref (dir == 1 ? ref _ledgeCornerPos : ref _ledgeCornerNeg);
+        if (!slot.Searched)
         {
-            if (!_ledgeCornerSearched1)
-            {
-                _hasLedgeCorner1 = ExposedUpperCornerChecker.TryFindAboveHead(Body, Chunks, 1, out _ledgeCorner1);
-                _ledgeCornerSearched1 = true;
-            }
-            corner = _ledgeCorner1;
-            return _hasLedgeCorner1;
+            slot.Found = ExposedUpperCornerChecker.TryFindAboveHead(Body, Chunks, dir, out slot.Value);
+            slot.Searched = true;
         }
-        else if (dir == -1)
-        {
-            if (!_ledgeCornerSearchedMinus1)
-            {
-                _hasLedgeCornerMinus1 = ExposedUpperCornerChecker.TryFindAboveHead(Body, Chunks, -1, out _ledgeCornerMinus1);
-                _ledgeCornerSearchedMinus1 = true;
-            }
-            corner = _ledgeCornerMinus1;
-            return _hasLedgeCornerMinus1;
-        }
-        corner = default;
-        return false;
+        corner = slot.Value;
+        return slot.Found;
     }
 
     // Local-geometry corridor ahead of the body (Plans/CORRIDOR_MANEUVER_PLAN.md). Unlike the
@@ -431,38 +394,25 @@ public class EnvironmentContext
 
     public bool TryGetCeiling(out FloatingSurfaceDistance ceiling)
     {
-        if (!_ceilingSearched)
+        if (!_ceiling.Searched)
         {
-            _hasCeiling = CeilingChecker.TryFind(Body, Chunks, out _ceilingContact);
-            _ceilingSearched = true;
+            _ceiling.Found = CeilingChecker.TryFind(Body, Chunks, out _ceiling.Value);
+            _ceiling.Searched = true;
         }
-        ceiling = _ceilingContact;
-        return _hasCeiling;
+        ceiling = _ceiling.Value;
+        return _ceiling.Found;
     }
 
     public bool TryGetExposedLowerCorner(int dir, out ExposedLowerCorner corner)
     {
-        if (dir == 1)
+        if (dir is not (1 or -1)) { corner = default; return false; }
+        ref var slot = ref (dir == 1 ? ref _lowerCornerPos : ref _lowerCornerNeg);
+        if (!slot.Searched)
         {
-            if (!_lowerCornerSearched1)
-            {
-                _hasLowerCorner1 = ExposedLowerCornerChecker.TryFind(Body, Chunks, 1, out _lowerCorner1);
-                _lowerCornerSearched1 = true;
-            }
-            corner = _lowerCorner1;
-            return _hasLowerCorner1;
+            slot.Found = ExposedLowerCornerChecker.TryFind(Body, Chunks, dir, out slot.Value);
+            slot.Searched = true;
         }
-        else if (dir == -1)
-        {
-            if (!_lowerCornerSearchedMinus1)
-            {
-                _hasLowerCornerMinus1 = ExposedLowerCornerChecker.TryFind(Body, Chunks, -1, out _lowerCornerMinus1);
-                _lowerCornerSearchedMinus1 = true;
-            }
-            corner = _lowerCornerMinus1;
-            return _hasLowerCornerMinus1;
-        }
-        corner = default;
-        return false;
+        corner = slot.Value;
+        return slot.Found;
     }
 }

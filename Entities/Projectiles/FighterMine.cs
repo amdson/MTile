@@ -151,7 +151,8 @@ public sealed class FighterMine : Projectile, ITelegraphSource
         => hitboxes.Publish(new Hitbox(
                new BoundingBox(centre.X - half, centre.Y - half, centre.X + half, centre.Y + half),
                _hitId, _damage, knockback, Faction.Neutral, Id, Color.OrangeRed,
-               targets: HitTargets.EntitiesOnly, origin: Body.Position));
+               targets: HitTargets.EntitiesOnly, origin: Body.Position,
+               stunSeconds: CombatState.CreatureStunFor(knockback)));   // the spec's knockback; stock (380): none
 
     // Blast reach as a faint ring once armed, brightening over the last second of fuse.
     public void Telegraph(TelegraphList t)

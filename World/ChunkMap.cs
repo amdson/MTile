@@ -8,6 +8,10 @@ namespace MTile;
 public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
 {
     private readonly Dictionary<Point, Chunk> _dict = new();
+    // 1-slot last-chunk cache: grid scans and DDA rays hit the same 16×16 chunk >90% of
+    // the time. Cleared whenever _dict mutates (add/overwrite/remove).
+    private Point _lastChunkPos;
+    private Chunk _lastChunk;
 
     // Additional shape providers (moving platforms, growing blocks, …). ChunkMap
     // is itself the implicit first provider; WorldQuery walks self + this list.
@@ -29,15 +33,11 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // Spike tiles (TileState.Spike) still seeding/flashing (todo.txt #8): harmless until
     // their seed expires in TickSprouts. Cleared whenever the spike tile is replaced.
     public readonly TileSpikeSeeds SpikeSeeds = new();
+    // Attack wear on spike tiles (TileSpikeWear): pokes take two, mids and up take one.
+    public readonly TileSpikeWear SpikeWear = new();
     // The crystal wave (todo.txt #7): requested / seeded / grown crystals, keyed by cell.
     // Crystal cells stay EMPTY in the grid — see CrystalWaveField.
     public readonly CrystalWaveField Crystals = new();
-
-    // Per-cell accumulated impact impulse, with decay. PhysicsWorld routes
-    // contact impulses through this so a spring-padded landing (player) accrues
-    // damage over the frames the spring spreads the impulse across — see
-    // TileImpactAccumulator for the design rationale.
-    public readonly TileImpactAccumulator Impact = new();
 
     // Per-cell accumulating build mass + the spill cascade that turns it into sprouts.
     // Fed live by the RMB paint gesture; see TileMassField.
@@ -90,6 +90,9 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     public bool CanPlantBlockEater(int gtx, int gty, byte team) => BlockEater.CanPlant(this, gtx, gty, team);
     public bool TryPlantBlockEater(int gtx, int gty, byte team) => BlockEater.TryPlant(this, gtx, gty, team);
     // ── end Block-eater ──
+    // ── Root blight ── tutorial zones where roots eat player builds (RootBlight). Zones
+    // are added by a stage's Populate; ticked in TickSprouts, snapshotted.
+    public readonly RootBlight Blight = new();
 
     // Register/refresh a wave's identity from its ball. Called on every deposit;
     // direction locks on the first nonzero-velocity touch (the ball never turns).
@@ -125,9 +128,11 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // Lazily materialize a chunk, journaling the creation so a restore can drop it.
     private Chunk GetOrCreateChunk(Point pos)
     {
-        if (_dict.TryGetValue(pos, out var c)) return c;
+        if (TryGet(pos, out var c)) return c;
         c = new Chunk { ChunkPos = pos };
         _dict[pos] = c;
+        _lastChunkPos = pos;
+        _lastChunk = c;
         _journal.RecordChunkCreated(pos);
         return c;
     }
@@ -148,6 +153,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         if (t.State == TileState.Spike && state != TileState.Spike)
         {
             SpikeSeeds.Clear(chunk.ChunkPos.X * Chunk.Size + tx, chunk.ChunkPos.Y * Chunk.Size + ty);
+            SpikeWear.Clear(chunk.ChunkPos.X * Chunk.Size + tx, chunk.ChunkPos.Y * Chunk.Size + ty);
             // ── Thorns ── a cleared thorn cell leaves its patch (a lost seed stops it).
             Thorns.OnSpikeCleared(chunk.ChunkPos.X * Chunk.Size + tx, chunk.ChunkPos.Y * Chunk.Size + ty);
         }
@@ -251,10 +257,29 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     public Chunk this[Point pos]
     {
         get => _dict[pos];
-        set => _dict[pos] = value;
+        set
+        {
+            _dict[pos] = value;
+            _lastChunkPos = pos;
+            _lastChunk = value;
+        }
     }
 
-    public bool TryGet(Point pos, out Chunk chunk) => _dict.TryGetValue(pos, out chunk);
+    public bool TryGet(Point pos, out Chunk chunk)
+    {
+        if (_lastChunk != null && _lastChunkPos == pos)
+        {
+            chunk = _lastChunk;
+            return true;
+        }
+        if (_dict.TryGetValue(pos, out chunk))
+        {
+            _lastChunkPos = pos;
+            _lastChunk = chunk;
+            return true;
+        }
+        return false;
+    }
 
     public int LoadedChunkCount => _dict.Count;
 
@@ -316,10 +341,41 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         if (!_dict.TryGetValue(pos, out var chunk)) return;
         TerrainHash ^= ChunkHash(chunk);
         _dict.Remove(pos);
+        if (_lastChunk != null && _lastChunkPos == pos) _lastChunk = null;
     }
 
     public IEnumerator<Chunk> GetEnumerator() => _dict.Values.GetEnumerator();
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+    public void FillSolidShapesInRect(BoundingBox region, List<SolidShapeRef> dest)
+    {
+        foreach (var t in TileQuery.SolidTiles(this, region))
+        {
+            float left = t.WorldLeft;
+            float top  = t.WorldTop;
+            dest.Add(new SolidShapeRef(
+                left, top, left + Chunk.TileSize, top + Chunk.TileSize,
+                new Vector2(t.WorldCenterX, t.WorldCenterY),
+                Vector2.Zero,
+                TileWorld.TileShape,
+                SolidShapeSource.Tile, t.Gtx, t.Gty));
+        }
+
+        if (Graph.Growing.Count == 0) return;
+        const float half = Chunk.TileSize * 0.5f;
+        foreach (var s in Graph.Growing)
+        foreach (var face in TileSproutNode.FaceOrder)
+        {
+            if ((s.Faces & face) == 0) continue;
+            var c = s.VolumeCenter(face);
+            if (c.X + half <= region.Left || c.X - half >= region.Right) continue;
+            if (c.Y + half <= region.Top  || c.Y - half >= region.Bottom) continue;
+            dest.Add(new SolidShapeRef(
+                c.X - half, c.Y - half, c.X + half, c.Y + half,
+                c, s.VolumeVelocity(face), TileWorld.TileShape,
+                SolidShapeSource.Sprout, s.Gtx, s.Gty));
+        }
+    }
 
     IEnumerable<SolidShapeRef> ISolidShapeProvider.ShapesInRect(BoundingBox region)
     {
@@ -376,27 +432,22 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         => ((int)Math.Floor(worldX / Chunk.TileSize),
             (int)Math.Floor(worldY / Chunk.TileSize));
 
-    // Convert global cell indices → (chunkPos, localTx, localTy).
+    // Convert global cell indices → (chunkPos, localTx, localTy). Chunk.Size == 16 (power of 2).
     private static (Point chunkPos, int tx, int ty) GlobalCellToChunkLocal(int gtx, int gty)
-    {
-        int cx = (int)Math.Floor((double)gtx / Chunk.Size);
-        int cy = (int)Math.Floor((double)gty / Chunk.Size);
-        int tx = gtx - cx * Chunk.Size;
-        int ty = gty - cy * Chunk.Size;
-        return (new Point(cx, cy), tx, ty);
-    }
+        => (new Point(gtx >> 4, gty >> 4), gtx & 15, gty & 15);
 
     private static Vector2 CellCenter(int gtx, int gty)
         => new Vector2(
             gtx * Chunk.TileSize + Chunk.TileSize * 0.5f,
             gty * Chunk.TileSize + Chunk.TileSize * 0.5f);
 
+    public bool IsSolidCell(int gtx, int gty)
+        => TryGet(new Point(gtx >> 4, gty >> 4), out var chunk)
+           && chunk.Tiles[gtx & 15, gty & 15].IsSolid;
+
     // Owning team of a spike tile (meaningless for any other state).
     public int GetCellTeam(int gtx, int gty)
-    {
-        var (chunkPos, tx, ty) = GlobalCellToChunkLocal(gtx, gty);
-        return _dict.TryGetValue(chunkPos, out var chunk) ? chunk.Tiles[tx, ty].Team : 0;
-    }
+        => TryGet(new Point(gtx >> 4, gty >> 4), out var chunk) ? chunk.Tiles[gtx & 15, gty & 15].Team : 0;
 
     // An armed spike tile: placed, and done seeding. What SpikeContactSystem bites with.
     public bool IsArmedSpike(int gtx, int gty)
@@ -404,20 +455,14 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
 
     // State of a cell in the global grid. Returns Empty for unloaded chunks.
     public TileState GetCellState(int gtx, int gty)
-    {
-        var (chunkPos, tx, ty) = GlobalCellToChunkLocal(gtx, gty);
-        if (!_dict.TryGetValue(chunkPos, out var chunk)) return TileState.Empty;
-        return chunk.Tiles[tx, ty].State;
-    }
+        => TryGet(new Point(gtx >> 4, gty >> 4), out var chunk)
+           ? chunk.Tiles[gtx & 15, gty & 15].State : TileState.Empty;
 
     // Material type of a cell. Default Stone for unloaded chunks / non-solid tiles
     // — type is only meaningful when State == Solid.
     public TileType GetCellType(int gtx, int gty)
-    {
-        var (chunkPos, tx, ty) = GlobalCellToChunkLocal(gtx, gty);
-        if (!_dict.TryGetValue(chunkPos, out var chunk)) return TileType.Stone;
-        return chunk.Tiles[tx, ty].Type;
-    }
+        => TryGet(new Point(gtx >> 4, gty >> 4), out var chunk)
+           ? chunk.Tiles[gtx & 15, gty & 15].Type : TileType.Stone;
 
     // World-coord shim — kept for HandleBuildInput / tests / existing call sites.
     public bool TrySpawnSprout(float worldX, float worldY)
@@ -673,6 +718,8 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         Foam.Tick(dt, _breakCellAction);
         // ── Block-eater ── chew + spread (may break cells through DamageCell).
         BlockEater.Tick(this, TerrainFrame);
+        // ── Root blight ── cancel player sprouts in zones, eat doomed player blocks.
+        Blight.Tick(this, TerrainFrame);
         // Bleed stale partial build mass so the table stays bounded (see TileMassField).
         Mass.Tick(dt);
 
@@ -854,14 +901,28 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         }
     }
 
+    // An ATTACK reached the spike tile at (gtx, gty): add its body damage, once per attack,
+    // and knock the spike off when it has absorbed TileSpikeWear.Toughness. Pokes take two,
+    // mids and heavies one. No-op on anything but a spike tile (armed or still seeding).
+    // Returns true if the spike came off.
+    public bool HitSpike(int gtx, int gty, int hitId, float bodyDamage)
+    {
+        if (bodyDamage <= 0f || GetCellState(gtx, gty) != TileState.Spike) return false;
+        if (!SpikeWear.Absorb(gtx, gty, hitId, bodyDamage)) return false;
+        ClearSpike(gtx, gty);
+        return true;
+    }
+
     // Apply `amount` damage to (gtx, gty). No-op on Empty/Sprouting cells (sprout
     // damage is deferred — see DAMAGE_HURTBOX_PLAN.md). Returns true if the tile
     // crossed the break threshold and was cleared this call.
     public bool DamageCell(int gtx, int gty, float amount)
     {
         var state = GetCellState(gtx, gty);
-        // Spikes are brittle: any hit that reaches a spike tile (armed or still seeding)
-        // knocks it off. Breaking the block it clings to takes it too (BreakCell).
+        // Raw tile damage (explosions, the siege lance, impacts — everything that is not an
+        // attack with a body number) knocks a spike tile off outright, armed or still
+        // seeding. Attacks go through HitSpike instead. Breaking the block it clings to
+        // takes it too (BreakCell).
         if (state == TileState.Spike)
         {
             if (amount > 0f) ClearSpike(gtx, gty);
@@ -897,16 +958,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         // Graph.Growing would keep the shape colliding after the cell went Empty.
         if (chunk.Tiles[tx, ty].State == TileState.Sprouting)
         {
-            var node = chunk.Tiles[tx, ty].Sprout;
-            var sproutType = chunk.Tiles[tx, ty].Type;
-            if (node != null) Graph.Remove(node);
-            WriteTile(chunk, tx, ty, TileState.Empty, sproutType, null);
-            Damage.Clear(gtx, gty);
-            NoteChargedBreak(gtx, gty);
-            Charge.Clear(gtx, gty);
-            Ownership.Clear(gtx, gty);
-            Waves.ForgetCell(gtx, gty);
-            DropSupportFor(gtx, gty);
+            var sproutType = CancelSproutCell(chunk, tx, ty, gtx, gty);
             OnTileBroken?.Invoke(CellCenter(gtx, gty), sproutType);
             return true;
         }
@@ -921,6 +973,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         Ownership.Clear(gtx, gty);
         Waves.ForgetCell(gtx, gty);
         BlockEater.Clear(gtx, gty);   // ── Block-eater ──
+        Blight.Clear(gtx, gty);       // ── Root blight ──
         // Spikes clinging only to this cell fall with it (no refund: see TileSpikeSeeds).
         ClearOrphanedSpikesAround(gtx, gty);
         // Foam decay entry (if any) is invalidated by the break — without this,
@@ -931,6 +984,38 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         // if it was their last one); ghosts get swept next tick.
         DropSupportFor(gtx, gty);
         OnTileBroken?.Invoke(CellCenter(gtx, gty), brokenType);
+        return true;
+    }
+
+    // The Sprouting half of BreakCell minus the OnTileBroken event: cancel the node, empty
+    // the cell (journaled) and clean every side table exactly as a break would. Returns
+    // the sprout's material.
+    private TileType CancelSproutCell(Chunk chunk, int tx, int ty, int gtx, int gty)
+    {
+        var node = chunk.Tiles[tx, ty].Sprout;
+        var sproutType = chunk.Tiles[tx, ty].Type;
+        if (node != null) Graph.Remove(node);
+        WriteTile(chunk, tx, ty, TileState.Empty, sproutType, null);
+        Damage.Clear(gtx, gty);
+        NoteChargedBreak(gtx, gty);
+        Charge.Clear(gtx, gty);
+        Ownership.Clear(gtx, gty);
+        Waves.ForgetCell(gtx, gty);
+        DropSupportFor(gtx, gty);
+        return sproutType;
+    }
+
+    // Quiet sprout cancel for the root blight: same cleanup as BreakCell on a Sprouting
+    // cell, but no OnTileBroken, so steady painting in a zone does not spray break debris
+    // and sound every frame (RootBlightRenderer draws the snatch instead). False when the
+    // cell is not Sprouting.
+    public bool CancelSproutQuiet(int gtx, int gty, out TileType type)
+    {
+        type = default;
+        var (chunkPos, tx, ty) = GlobalCellToChunkLocal(gtx, gty);
+        if (!_dict.TryGetValue(chunkPos, out var chunk)) return false;
+        if (chunk.Tiles[tx, ty].State != TileState.Sprouting) return false;
+        type = CancelSproutCell(chunk, tx, ty, gtx, gty);
         return true;
     }
 
@@ -960,6 +1045,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         Ownership.Clear(gtx, gty);   // an edit is level data: nobody owns it
         Waves.ForgetCell(gtx, gty);
         BlockEater.Clear(gtx, gty);   // ── Block-eater ──
+        Blight.Clear(gtx, gty);       // ── Root blight ──
         if (state == TileState.Empty) { DropSupportFor(gtx, gty); ClearOrphanedSpikesAround(gtx, gty); }
         return true;
     }
@@ -987,6 +1073,125 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     }
 
 
+    public void TrimJournalBefore(int mark) => _journal.TrimBefore(mark);
+
+    // Order-independent 64-bit fingerprint of all snapshotted terrain state: the
+    // incrementally-maintained dense-grid TerrainHash plus every sparse side-table
+    // and clock. Each table is XOR-accumulated so dictionary bucket reordering across
+    // snapshot restores cannot cause false desyncs. All loops walk concrete collection
+    // types (zero boxed enumerators).
+    public ulong ChecksumTerrain()
+    {
+        ulong t = TerrainHash;
+        static ulong CellF(int gtx, int gty, float v, ulong salt)
+        {
+            ulong k = (ulong)(uint)gtx * 0x9E3779B97F4A7C15UL
+                    ^ (ulong)(uint)gty * 0xC2B2AE3D27D4EB4FUL
+                    ^ (ulong)(uint)BitConverter.SingleToInt32Bits(v) * 0x165667B19E3779F9UL
+                    ^ salt;
+            k ^= k >> 33; k *= 0xFF51AFD7ED558CCDUL;
+            return k ^ (k >> 33);
+        }
+
+        t ^= CellF(TerrainFrame, 0, SproutClock, 0x7F);
+
+        if (Damage.Damaged.Count > 0)
+            foreach (var d in Damage.Damaged) t ^= CellF(d.Key.gtx, d.Key.gty, d.Value, 0x01);
+        if (Foam.Entries.Count > 0)
+            foreach (var d in Foam.Entries) t ^= CellF(d.Key.gtx, d.Key.gty, d.Value, 0x02);
+        if (Charge.Cells.Count > 0)
+            foreach (var c in Charge.Cells) t ^= CellF(c.gtx, c.gty, 0f, 0x03);
+        if (SpikeSeeds.Entries.Count > 0)
+            foreach (var d in SpikeSeeds.Entries) t ^= CellF(d.Key.gtx, d.Key.gty, d.Value, 0x09);
+        if (SpikeWear.Entries.Count > 0)
+            foreach (var d in SpikeWear.Entries)
+                t ^= CellF(d.Key.gtx, d.Key.gty, d.Value.Wear, 0x1900UL ^ ((ulong)(uint)d.Value.LastHitId << 16));
+        if (Crystals.Entries.Count > 0)
+            foreach (var d in Crystals.Entries)
+            {
+                var c = d.Value;
+                t ^= CellF(d.Key.gtx, d.Key.gty, c.SeededFrame,
+                           0x0B ^ ((ulong)(uint)c.RequestFrame << 8) ^ ((ulong)(uint)c.Wave.Index << 32)
+                                ^ ((ulong)(byte)c.Base << 48) ^ ((c.Root ? 1UL : 0UL) << 56)
+                                ^ ((ulong)(uint)(c.BrokenFrame + 1) * 0x9E3779B1UL)
+                                ^ ((ulong)(byte)c.Side.Faction << 60));
+            }
+        if (Crystals.TallyEntries.Count > 0)
+            foreach (var d in Crystals.TallyEntries)
+                t ^= CellF(d.Key.wave.Index, d.Key.victim.Index, d.Value.Dealt,
+                           0x0C ^ ((ulong)(uint)d.Value.LastHitFrame << 16));
+        if (Crystals.WaveEntries.Count > 0)
+            foreach (var d in Crystals.WaveEntries)
+                t ^= CellF(d.Key.Index, d.Key.Generation, d.Value.LastTouch,
+                           0x0D ^ ((ulong)(byte)d.Value.Side.Faction << 8) ^ ((ulong)(uint)d.Value.Side.Team << 16));
+        if (Mass.Entries.Count > 0)
+            foreach (var d in Mass.Entries)
+                t ^= CellF(d.Key.gtx, d.Key.gty, d.Value.Amount,
+                           0x04 ^ ((ulong)(uint)d.Value.Wave.Index << 16));
+        var growing = Graph.Growing;
+        for (int i = 0; i < growing.Count; i++)
+        {
+            var s = growing[i];
+            t ^= CellF(s.Gtx, s.Gty, s.Age,
+                       0x05 ^ ((ulong)(byte)s.Type << 8) ^ ((ulong)(uint)s.WaveId.Index << 16)
+                            ^ ((ulong)(byte)s.Source << 48));
+        }
+        var pending = Graph.Pending;
+        for (int i = 0; i < pending.Count; i++)
+        {
+            var s = pending[i];
+            t ^= CellF(s.Gtx, s.Gty, s.RequestTime,
+                       0x06 ^ ((ulong)(byte)s.Type << 8) ^ ((ulong)(uint)s.WaveId.Index << 16)
+                            ^ ((ulong)(byte)s.Source << 48));
+        }
+        if (Waves.CellEntries.Count > 0)
+            foreach (var d in Waves.CellEntries)
+                t ^= CellF(d.Key.gtx, d.Key.gty, 0f,
+                           0x0A ^ ((ulong)(uint)d.Value.Index << 16) ^ ((ulong)(uint)d.Value.Generation << 40));
+        if (Waves.WaveEntries.Count > 0)
+            foreach (var d in Waves.WaveEntries)
+                t ^= CellF(d.Key.Index, d.Key.Generation, d.Value.LastTouch,
+                           0x0E ^ ((ulong)(uint)BitConverter.SingleToInt32Bits(d.Value.Direction.X) << 8)
+                                ^ ((ulong)(uint)BitConverter.SingleToInt32Bits(d.Value.Direction.Y) << 36));
+        if (Ownership.Entries.Count > 0)
+            foreach (var d in Ownership.Entries)
+                t ^= CellF(d.Key.gtx, d.Key.gty, 0f,
+                           0x08 ^ ((ulong)d.Value.Owner << 8) ^ ((ulong)(uint)d.Value.PlacedFrame << 16));
+        if (Thorns.CellEntries.Count > 0)
+            foreach (var d in Thorns.CellEntries)
+                t ^= CellF(d.Key.gtx, d.Key.gty, 0f, 0x31 ^ ((ulong)(uint)d.Value << 16));
+        var patches = Thorns.Patches;
+        for (int i = 0; i < patches.Count; i++)
+        {
+            var p = patches[i];
+            t ^= CellF(p.SeedGtx, p.SeedGty, 0f,
+                       0x32 ^ ((ulong)p.Team << 8) ^ ((ulong)(uint)p.Id << 16)
+                            ^ ((ulong)(uint)p.NextGrowFrame * 0x9E3779B1UL)
+                            ^ ((ulong)(uint)p.PlantedFrame << 40) ^ ((p.Spreading ? 1UL : 0UL) << 63));
+        }
+        if (BlockEater.Entries.Count > 0)
+            foreach (var d in BlockEater.Entries)
+            {
+                var c = d.Value;
+                t ^= CellF(d.Key.gtx, d.Key.gty, (float)(c.HeartGtx * 73856093 ^ c.HeartGty * 19349663 ^ c.PlantFrame),
+                           0x1E ^ ((ulong)c.Team << 8) ^ ((ulong)c.From << 12) ^ ((ulong)(uint)c.InfectedFrame << 16));
+            }
+        if (Blight.Doomed.Count > 0)
+            foreach (var d in Blight.Doomed)
+                t ^= CellF(d.Key.gtx, d.Key.gty, 0f, 0x2B ^ ((ulong)(uint)d.Value << 16));
+        if (Blight.Snatched.Count > 0)
+            foreach (var d in Blight.Snatched)
+                t ^= CellF(d.Key.gtx, d.Key.gty, 0f,
+                           0x2D ^ ((ulong)(byte)d.Value.Type << 8) ^ ((ulong)(uint)d.Value.Frame << 16));
+        var zones = Blight.Zones;
+        for (int i = 0; i < zones.Count; i++)
+        {
+            var z = zones[i];
+            t ^= CellF(z.X, z.Y, (float)(z.Width * 65536 + z.Height), 0x2C);
+        }
+        return t;
+    }
+
     // ── Snapshot / restore (roadmap goal 6) ─────────────────────────────────────
     // Dense tile grid: a journal mark (rewound on restore). Sparse side-structures:
     // value copies. Together these roll the whole terrain back to capture time.
@@ -997,15 +1202,16 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         Damage      = Damage.Capture(),
         Charge      = Charge.Capture(),
         SpikeSeeds  = SpikeSeeds.Capture(),
+        SpikeWear   = SpikeWear.Capture(),
         Crystals    = Crystals.Capture(),
         Foam        = Foam.Capture(),
-        Impact      = Impact.Capture(),
         Mass        = Mass.Capture(),
         Waves       = Waves.Capture(),
         WaveCells   = Waves.CaptureCells(),
         Ownership   = Ownership.Capture(),
         Thorns      = Thorns.Capture(),   // ── Thorns ──
         BlockEater  = BlockEater.Capture(),   // ── Block-eater ──
+        Blight      = Blight.Capture(),       // ── Root blight ──
         SproutClock = SproutClock,
         TerrainFrame = TerrainFrame,
     };
@@ -1021,14 +1227,15 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         Damage.Restore(s.Damage);
         Charge.Restore(s.Charge);
         SpikeSeeds.Restore(s.SpikeSeeds);
+        SpikeWear.Restore(s.SpikeWear);
         Crystals.Restore(s.Crystals);
         Foam.Restore(s.Foam);
-        Impact.Restore(s.Impact);
         Mass.Restore(s.Mass);
         Waves.Restore(s.Waves, s.WaveCells);
         Ownership.Restore(s.Ownership);
         Thorns.Restore(s.Thorns);   // ── Thorns ──
         BlockEater.Restore(s.BlockEater);     // ── Block-eater ──
+        Blight.Restore(s.Blight);             // ── Root blight ──
         SproutClock = s.SproutClock;
         TerrainFrame = s.TerrainFrame;
 
@@ -1097,6 +1304,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         var prune = new List<Point>();
         foreach (var pos in _dict.Keys) if (!present.Contains(pos)) prune.Add(pos);
         foreach (var pos in prune) _dict.Remove(pos);
+        _lastChunk = null;
 
         // Overwrite (or materialize) each captured chunk's cells.
         foreach (var cc in cap.Chunks)

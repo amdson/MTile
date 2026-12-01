@@ -20,6 +20,7 @@ namespace MTile.Net;
 // Owns locomotion (writes its own Space / direction). Gives up after MaxFrames.
 public sealed class AntiAirJumpSlashManeuver : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     public float MinAbove      = 24f;   // target at least this far overhead
     public float MaxAbove      = 130f;
     public float MaxDx         = 60f;

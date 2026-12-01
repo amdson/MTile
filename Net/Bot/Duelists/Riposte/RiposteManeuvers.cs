@@ -135,6 +135,7 @@ public sealed class RiposteParry : BotManeuver
 // Walk/step in and run the slash chain while they can't answer.
 public sealed class RipostePunish : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     private readonly RiposteSense _s;
     public RipostePunish(RiposteSense s) => _s = s;
 
@@ -186,6 +187,7 @@ public sealed class RipostePunish : BotManeuver
 // our own stab), and to break a zoner's ranged wind-up (eruption/throw/beam charge).
 public sealed class RiposteDashIn : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     private readonly RiposteSense _s;
     public RiposteDashIn(RiposteSense s) => _s = s;
 
@@ -239,6 +241,7 @@ public sealed class RiposteDashIn : BotManeuver
 // answer to an opponent walking into our range, and the punish for one backing off.
 public sealed class RiposteStab : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     private readonly RiposteSense _s;
     public RiposteStab(RiposteSense s) => _s = s;
 
@@ -291,6 +294,7 @@ public sealed class RiposteStab : BotManeuver
 // ── Poke slash: inside slash reach and they are not swinging ─────────────────────────
 public sealed class RiposteSlash : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     private readonly RiposteSense _s;
     public RiposteSlash(RiposteSense s) => _s = s;
 
@@ -371,6 +375,7 @@ public sealed class RiposteGated : BotManeuver
     public RiposteGated(BotManeuver inner, Func<BotView, bool> gate) { _inner = inner; _gate = gate; }
     public override string Name => _inner.Name;
     public override int Cooldown => _inner.Cooldown;
+    public override bool IsAttack => _inner.IsAttack;
     public override bool OwnsLocomotion => _inner.OwnsLocomotion;
     public override float Score(BotView v) => _gate(v) ? _inner.Score(v) : 0f;
     public override void Begin(BotView v) => _inner.Begin(v);

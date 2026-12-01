@@ -17,6 +17,7 @@ namespace MTile.Net;
 // maneuver releases and ends.
 public sealed class BlockThrowManeuver : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     public float MinRange = 44f;    // closer than this a slash/grab is the better tool
     public float MaxRange = 170f;   // the swipe speed (~840 px/s) still reaches this in a fraction of a second
     public float VerticalReach = 50f;

@@ -35,6 +35,11 @@ public sealed class TerrainLightField
 
     public const byte Open = 0, Solid = 1, Unloaded = 2;
 
+    // Per-stage light floor, 0..1 (Stage.AmbientLight): a sealed level has no route to
+    // the sky, so without it every cell sits at MinLight. Applied where light is read,
+    // not where it spreads. 0 = sky light only.
+    public float Ambient;
+
     private byte[]  _kind  = Array.Empty<byte>();
     private float[] _light = Array.Empty<float>();
     private int _minX, _minY, _w, _h;
@@ -147,7 +152,7 @@ public sealed class TerrainLightField
     public float LightAt(int gtx, int gty)
     {
         int x = gtx - _minX, y = gty - _minY;
-        return (uint)x < (uint)_w && (uint)y < (uint)_h ? _light[y * _w + x] : 1f;
+        return (uint)x < (uint)_w && (uint)y < (uint)_h ? MathF.Max(Ambient, _light[y * _w + x]) : 1f;
     }
 
     // Fill brightness for a SOLID cell. A solid cell's own value has already paid one

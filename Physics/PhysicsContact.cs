@@ -56,8 +56,3 @@ public class SurfaceDistance(Vector2 position, Vector2 normal, float minDistance
 // but the upward push to maintain standing height is applied by the movement state, not the physics step.
 public class FloatingSurfaceDistance(Vector2 position, Vector2 normal, float minDistance)
     : SurfaceContact(position, normal, minDistance) { }
-
-public class PointForceContact(Vector2 position) : PhysicsContact
-{
-    public Vector2 Position = position;
-}

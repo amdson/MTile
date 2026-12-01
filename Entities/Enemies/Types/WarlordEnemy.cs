@@ -390,7 +390,8 @@ public class WarlordCleaveAction : EnemyActionState
                 WarlordHits.Slab(pos, v.LockedFacing, Inset2, Reach2, HalfHeight2, -4f), v.HitId + 1,
                 Damage2 * self.Strength, new Vector2(v.LockedFacing * Knockback2.X, Knockback2.Y),
                 Faction.Enemy, self.Id, WarlordHits.Blood,
-                targets: HitTargets.EntitiesOnly, origin: pos));
+                targets: HitTargets.EntitiesOnly, origin: pos,
+                stunSeconds: CombatState.DefaultStunSeconds));   // the cleave: |(560,-300)| = 635, dv 254. Hit 1 (dv 104) does not stun
         }
     }
 
@@ -664,7 +665,8 @@ public class WarlordLeapAction : EnemyActionState
                 region, v.HitId, Damage * self.Strength,
                 new Vector2(side * Knockback.X, Knockback.Y),
                 Faction.Enemy, self.Id, WarlordHits.Blood,
-                targets: HitTargets.EntitiesOnly));
+                targets: HitTargets.EntitiesOnly,
+                stunSeconds: CombatState.DefaultStunSeconds));   // |(520,-300)| = 600: dv 240
             if (prev < slamStart)
             {
                 var (left, right) = TileSlabs(p);

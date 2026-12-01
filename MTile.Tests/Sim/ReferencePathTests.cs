@@ -122,7 +122,7 @@ public class ReferencePathTests(ITestOutputHelper output)
         var cfg = new SimConfig
         {
             Terrain       = LedgeTerrain(),
-            StartPosition = new Vector2(WallLeft - HalfW, GroundTop - 2f * PlayerCharacter.Radius),
+            StartPosition = new Vector2(WallLeft - HalfW, GroundTop - SimRunner.StandRest),
             Script        = new InputScript()
                                 .For(30, new PlayerInput { })              // settle to Standing
                                 .For(3,  new PlayerInput { Up = true })    // tap Up → LedgeGrab

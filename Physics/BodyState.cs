@@ -117,7 +117,6 @@ public struct BodyState
             { SurfaceVelocity = sd.SurfaceVelocity, Friction = sd.Friction, Maintained = sd.Maintained, Owner = sd.Owner },
         FloatingSurfaceDistance f => new FloatingSurfaceDistance(f.Position, f.Normal, f.MinDistance)
             { SurfaceVelocity = f.SurfaceVelocity, Friction = f.Friction, Maintained = f.Maintained, Owner = f.Owner },
-        PointForceContact p => new PointForceContact(p.Position) { Maintained = p.Maintained, Owner = p.Owner },
         // Any other type would be a bug.
         _ => throw new System.InvalidOperationException($"BodyState can't clone a {c.GetType().Name}."),
     };

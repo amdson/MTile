@@ -198,8 +198,8 @@ public sealed class MotionFxSystem
     {
         if (anim == null) return fallback;
         var root = AttackGlowSystem.RigRoot(p, anim, _skeletonScale);
-        bool hasL = anim.TryBoneEnd("arm_l_lower", root, anim.DisplayFacing, out var l);
-        bool hasR = anim.TryBoneEnd("arm_r_lower", root, anim.DisplayFacing, out var r);
+        bool hasL = anim.TryBoneOrigin("arm_l_lower", root, anim.DisplayFacing, out var l);
+        bool hasR = anim.TryBoneOrigin("arm_r_lower", root, anim.DisplayFacing, out var r);
         if (hasL && hasR) return l.X * wallDir >= r.X * wallDir ? l : r;
         return hasL ? l : hasR ? r : fallback;
     }

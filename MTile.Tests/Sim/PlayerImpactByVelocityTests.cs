@@ -101,7 +101,6 @@ public class PlayerImpactByVelocityTests
             currentFrame = f;
             ctrl.InjectInput(new PlayerInput());
             terrain.TickSprouts(Dt);
-            terrain.Impact.Tick(Dt);
             player.Update(ctrl, terrain, new HitboxWorld(), new HurtboxWorld(), Dt);
             PhysicsWorld.StepSwept(bodies, terrain, Dt, Gravity);
 
@@ -293,7 +292,6 @@ public class PlayerImpactByVelocityTests
         {
             ctrl.InjectInput(new PlayerInput());
             chunks.TickSprouts(Dt);
-            chunks.Impact.Tick(Dt);
             player.Update(ctrl, chunks, new HitboxWorld(), new HurtboxWorld(), Dt);
             PhysicsWorld.StepSwept(bodies, chunks, Dt, Gravity);
             if (sandBroken < 6) healthThroughSand = player.Health;
@@ -341,7 +339,6 @@ public class PlayerImpactByVelocityTests
         {
             ctrl.InjectInput(new PlayerInput());
             terrain.TickSprouts(Simulation.FixedDt);
-            terrain.Impact.Tick(Simulation.FixedDt);
             player.Update(ctrl, terrain, new HitboxWorld(), new HurtboxWorld(), Simulation.FixedDt);
             PhysicsWorld.StepSwept(bodies, terrain, Simulation.FixedDt, Gravity);
             min = MathF.Min(min, player.Health);

@@ -200,17 +200,15 @@ public class DropdownState : MovementState
     private static bool TryPickDropDir(EnvironmentContext ctx, out int dir, out Vector2 corner)
     {
         int want = ctx.Intent.CurrentHorizontal;
-        var bounds = ctx.Body.Bounds;
 
         if (want != 0)
         {
-            if (GroundChecker.TryFindDropEdge(ctx.Body, ctx.Chunks, want, out corner)
-                && IsHangingOver(bounds, want, corner.X))
+            if (TryFindDrop(ctx, want, out corner))
             { dir = want; return true; }
             dir = 0; corner = default; return false;
         }
-        bool hasR = GroundChecker.TryFindDropEdge(ctx.Body, ctx.Chunks,  1, out var cR) && IsHangingOver(bounds,  1, cR.X);
-        bool hasL = GroundChecker.TryFindDropEdge(ctx.Body, ctx.Chunks, -1, out var cL) && IsHangingOver(bounds, -1, cL.X);
+        bool hasR = TryFindDrop(ctx,  1, out var cR);
+        bool hasL = TryFindDrop(ctx, -1, out var cL);
         if (!hasR && !hasL) { dir = 0; corner = default; return false; }
         if (!hasL) { dir =  1; corner = cR; return true; }
         if (!hasR) { dir = -1; corner = cL; return true; }
@@ -224,6 +222,14 @@ public class DropdownState : MovementState
     // empty air rather than over the platform. Mirrors CoveredJumpState.IsStickingOut.
     private static bool IsHangingOver(BoundingBox bounds, int dir, float edgeX)
         => dir == 1 ? bounds.Right > edgeX : bounds.Left < edgeX;
+
+    // A dropdown is a slide off a lip INTO a hang, so it only bids at a drop deep enough
+    // to hang from (Affordances.Hangable, MovementLadder.HangMinDrop). At a low step Down just crouches —
+    // otherwise the body skids off a one-tile ledge and "grabs" it with its feet on the floor.
+    private static bool TryFindDrop(EnvironmentContext ctx, int dir, out Vector2 corner)
+        => GroundChecker.TryFindDropEdge(ctx.Body, ctx.Chunks, dir, out corner)
+           && IsHangingOver(ctx.Body.Bounds, dir, corner.X)
+           && Affordances.Hangable(ctx.Chunks, corner, dir);
 
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState abilities)
     {

@@ -59,13 +59,7 @@ public class FallingImpactDamageTests
         {
             Impact = new ImpactDamage
             {
-                Mass                 = 2.5f,
-                ImpulseThreshold     = 200f,
-                DamagePerUnitImpulse = 0.05f,
-                // Set sky-high so we get chip damage WITHOUT triggering the
-                // break-through chain — keeps the test focused on cell selection
-                // rather than the body chewing through multiple rows.
-                BreakThreshold       = float.PositiveInfinity,
+                Mass = 2.5f,
             },
         };
     }
@@ -88,7 +82,6 @@ public class FallingImpactDamageTests
         for (int f = 0; f < frames; f++)
         {
             terrain.TickSprouts(Dt);
-            terrain.Impact.Tick(Dt);
             PhysicsWorld.StepSwept(bodies, terrain, Dt, Gravity);
         }
 

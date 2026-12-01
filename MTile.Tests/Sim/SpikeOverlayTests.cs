@@ -9,7 +9,8 @@ namespace MTile.Tests;
 
 // Spike tiles (Plans/BLOCK_OWNERSHIP_SPIKES.md §2, a tile since 2026-11-07): picker key 5
 // selects the Spike material; a spike is a NON-blocking tile in an open cell touching
-// solid on any face, costs 2x a stone placement, is knocked off by any hit and falls when
+// solid on any face, costs 2x a stone placement, is worn off by attacks (two pokes or one
+// heavier hit) and outright by raw tile damage, falls when
 // its support breaks, and bodies of every OTHER team overlapping it take velocity-scaled
 // contact damage on a per-victim cooldown (a pure team test). All of it snapshots and
 // replays.
@@ -177,7 +178,7 @@ public class SpikeOverlayTests(ITestOutputHelper output)
     // ── Brittleness / support ───────────────────────────────────────────────────
 
     [Fact]
-    public void SpikeTile_AnyHitKnocksItOff_AndItFallsWithItsSupport()
+    public void SpikeTile_RawTileDamageKnocksItOff_AndItFallsWithItsSupport()
     {
         var chunks = Arena();
         SpikeTiles.PlaceArmed(chunks, 5, FloorRow - 1, P1Side);
@@ -194,6 +195,82 @@ public class SpikeOverlayTests(ITestOutputHelper output)
         SpikeTiles.PlaceArmed(chunks, 35, FloorRow - 1, P1Side);           // floor below + pillar right
         Assert.True(chunks.BreakCell(35, FloorRow));
         Assert.Equal(TileState.Spike, chunks.GetCellState(35, FloorRow - 1));
+    }
+
+    // Attacks wear a spike down by their BODY damage, once per attack (TileSpikeWear): a
+    // poke leaves it standing, a second poke or anything from the mids up takes it off.
+    // The numbers come from the tier boundary, so the test reads them from the rule.
+    [Fact]
+    public void SpikeTile_TakesTwoPokes_OrOneHeavierHit()
+    {
+        var chunks = Arena();
+        int y = FloorRow - 1;
+        float poke = TileSpikeWear.Toughness * 0.7f, mid = TileSpikeWear.Toughness;
+
+        SpikeTiles.PlaceArmed(chunks, 5, y, P1Side);
+        Assert.False(chunks.HitSpike(5, y, hitId: 11, poke));
+        Assert.Equal(TileState.Spike, chunks.GetCellState(5, y));
+        // The same attack overlapping it on later frames counts once.
+        for (int f = 0; f < 5; f++) Assert.False(chunks.HitSpike(5, y, hitId: 11, poke));
+        Assert.Equal(TileState.Spike, chunks.GetCellState(5, y));
+        // A second attack finishes it, and the wear goes with the tile.
+        Assert.True(chunks.HitSpike(5, y, hitId: 12, poke));
+        Assert.Equal(TileState.Empty, chunks.GetCellState(5, y));
+        Assert.Equal(0f, chunks.SpikeWear.WearAt(5, y));
+
+        SpikeTiles.PlaceArmed(chunks, 8, y, P1Side);
+        Assert.True(chunks.HitSpike(8, y, hitId: 13, mid));
+        Assert.Equal(TileState.Empty, chunks.GetCellState(8, y));
+
+        // A fresh spike on a cell that was worn before starts from nothing.
+        SpikeTiles.PlaceArmed(chunks, 5, y, P1Side);
+        Assert.False(chunks.HitSpike(5, y, hitId: 14, poke));
+    }
+
+    // The real thing: a ground slash at a hand-placed spike. One swing of the opener is a
+    // poke and leaves it; swinging again takes it off.
+    [Fact]
+    public void SpikeTile_HandPlaced_ComesOffToASecondSlash()
+    {
+        var sim = new Simulation(Arena(), StandAt(60f));
+        Run(sim, 40);
+        int gx = CellX(sim.Player.Body.Position.X) + 2, y = FloorRow - 1;
+        // Bedrock under it, so the swing's own digging cannot drop the spike with its support
+        // (the test host's stone is the 2 HP code default, four slash frames).
+        for (int x = gx - 3; x <= gx + 3; x++) sim.Chunks.EditorSetCell(x, FloorRow, TileState.Solid, TileType.Hardened);
+        SpikeTiles.PlaceArmed(sim.Chunks, gx, y, P2Side);
+        var aim = new Vector2((gx + 0.5f) * T, (y + 0.5f) * T);
+
+        void Swing()
+        {
+            sim.Step(new PlayerInput { LeftClick = true, MouseWorldPosition = aim });
+            for (int f = 0; f < 70; f++) sim.Step(new PlayerInput { MouseWorldPosition = aim });
+        }
+
+        Swing();
+        output.WriteLine($"after one swing: {sim.Chunks.GetCellState(gx, y)}, wear {sim.Chunks.SpikeWear.WearAt(gx, y):F2}");
+        Assert.Equal(TileState.Spike, sim.Chunks.GetCellState(gx, y));
+        Assert.True(sim.Chunks.SpikeWear.WearAt(gx, y) > 0f, "the swing should have reached the spike");
+        Swing();
+        Assert.Equal(TileState.Empty, sim.Chunks.GetCellState(gx, y));
+    }
+
+    [Fact]
+    public void SpikeWear_SurvivesSnapshotRestore()
+    {
+        var sim = new Simulation(Arena(), StandAt(60f));
+        int y = FloorRow - 1;
+        SpikeTiles.PlaceArmed(sim.Chunks, 20, y, P2Side);
+        float poke = TileSpikeWear.Toughness * 0.7f;
+        sim.Chunks.HitSpike(20, y, 5, poke);
+        var snap = sim.Snapshot();
+        ulong sum = sim.Checksum();
+        Assert.True(sim.Chunks.HitSpike(20, y, 6, poke));
+        Assert.NotEqual(sum, sim.Checksum());
+        sim.Restore(snap);
+        Assert.Equal(sum, sim.Checksum());
+        Assert.Equal(TileState.Spike, sim.Chunks.GetCellState(20, y));
+        Assert.Equal(poke, sim.Chunks.SpikeWear.WearAt(20, y), 4);
     }
 
     // ── Contact damage ──────────────────────────────────────────────────────────

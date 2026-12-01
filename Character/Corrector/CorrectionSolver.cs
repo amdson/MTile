@@ -8,12 +8,7 @@ namespace MTile;
 //   it moves position at row tick T by (T − k + 1)·dt along z.
 // Force: z is an acceleration held for tick k — Δv = z·dt, moving position at
 //   row tick T by (T − k + 1)·dt².
-// PositionOffset: z is the path's position deviation AT tick k (px) — it moves
-//   position at row tick T by z iff k == T, else nothing. Rows become diagonal
-//   in the variables (no cross-tick coupling — the conditioning fix for
-//   opposed-row schedules); dynamic honesty comes from ChannelDef.SlewCap
-//   bounding adjacent-offset differences (= the deviation's implied velocity).
-public enum LeverKind { VelocityUpdate, Force, PositionOffset }
+public enum LeverKind { VelocityUpdate, Force }
 
 // A solver channel: per-tick convex admissible set with a closed-form projection,
 // a lever kind, and a quadratic cost weight. The solver is one loop over channels
@@ -55,17 +50,6 @@ public struct ChannelDef
     // unbounded conversion at a corner sent a jump up faster than any jump
     // should go. 0 = off.
     public float     RiseCap;
-    // May serve PlantOnly rows (ambient wall faces near a convex corner) —
-    // true only on the corner-plant redirect; every other channel takes no
-    // hinge gradient from them (walls recruit nothing but a hand-plant).
-    public bool      PlantServes;
-    // PositionOffset channels only: bound on the implied deviation VELOCITY,
-    // |z_k − z_{k−1}| ≤ SlewCap·dt, anchored at z_{ActiveFrom−1} ≡ 0 (the path
-    // starts AT the body — deformation builds over ticks, never teleports).
-    // 0 = off. Enforced as a projection against the previous iterate's
-    // neighbor (approximate mid-chain, exact at the k = ActiveFrom seam,
-    // which is the tick the servo actually tracks).
-    public float     SlewCap;
     // Row-class compatibility: a SkipSoftHorizontal channel takes no hinge
     // gradient from soft rows (HingeScale < 1) whose normal is horizontal —
     // the x-progress reference. A free deflector serving a soft x row is an
@@ -178,8 +162,7 @@ public static class CorrectionSolver
         => ch.CapPerTick != null ? ch.CapPerTick[k] : ch.Cap;
 
     private static bool Skips(in ChannelDef ch, in ClearanceRow row)
-        => (row.PlantOnly && !ch.PlantServes)
-           || (ch.SkipSoftHorizontal && row.HingeScale < 1f && MathF.Abs(row.Normal.X) > 0.7f);
+        => ch.SkipSoftHorizontal && row.HingeScale < 1f && MathF.Abs(row.Normal.X) > 0.7f;
 
     // Solves the frozen subproblem into z (layout: z[c*H + k]); zScratch is a
     // same-size buffer for the synchronous gradient step. Returns the linear-model
@@ -316,41 +299,62 @@ public static class CorrectionSolver
         // -------------------------------------------------------------------
 
         Span<float> slack = stackalloc float[ClearanceConstraintBuilder.MaxEvents];
+        Span<int>   activeRows = stackalloc int[ClearanceConstraintBuilder.MaxEvents];
+        Span<Vector2> dv   = stackalloc Vector2[BallisticPredictor.MaxHorizon];
+        Span<Vector2> disp = stackalloc Vector2[BallisticPredictor.MaxHorizon];
+        float dt = p.Dt;
+
         for (int it = 0; it < p.InnerIterations; it++)
         {
-            // Row slacks s_j = m_j − Σ lever·(z·n̂) from the CURRENT iterate.
-            // Inlined RowSlack so it can use the lever table; same order of
-            // accumulation as the shared helper, which stays the API for
-            // callers outside the solve.
+            // O(C·H + R) prefix-sum displacements: dv[k] = Σ_c lever_v(z),
+            // disp[T] = Σ_{k≤T} (T − k + 1)·dt·dv[k]. Replaces O(R·C·H) slack loop.
+            for (int k = 0; k < H; k++) dv[k] = Vector2.Zero;
+            for (int c = 0; c < C; c++)
+            {
+                ulong a = act[c];
+                if (a == 0) continue;
+                bool isForce = kind[c] == (int)LeverKind.Force;
+                int baseIdx = c * H;
+                for (int k = 0; k < H; k++)
+                {
+                    if ((a >> k & 1) == 0) continue;
+                    dv[k] += isForce ? z[baseIdx + k] * dt : z[baseIdx + k];
+                }
+            }
+            Vector2 cumV = Vector2.Zero, cumP = Vector2.Zero;
+            for (int T = 0; T < H; T++)
+            {
+                cumV += dv[T];
+                cumP += cumV * dt;
+                disp[T] = cumP;
+            }
+            int nAct = 0;
             for (int j = 0; j < R; j++)
             {
                 var row = p.Rows[j];
-                int kMax = Math.Min(row.Tick, H - 1);
-                float achieved = 0f;
-                for (int c = 0; c < C; c++)
-                {
-                    ulong a = act[c];
-                    int kd = kind[c];
-                    for (int k = 0; k <= kMax; k++)
-                    {
-                        if ((a >> k & 1) == 0) continue;
-                        achieved += Lev(kd, row.Tick, k, levV, levF)
-                                  * Vector2.Dot(z[c * H + k], row.Normal);
-                    }
-                }
-                slack[j] = row.Depth - achieved;
+                Vector2 d = row.Tick < H ? disp[row.Tick] : disp[H - 1] + cumV * ((row.Tick - (H - 1)) * dt);
+                float sl = row.Depth - Vector2.Dot(d, row.Normal);
+                slack[j] = sl;
+                if (sl > 0f) activeRows[nAct++] = j;
             }
 
             // Synchronous gradient step into zScratch, then project per channel.
             for (int c = 0; c < C; c++)
             {
+                ulong a = act[c];
+                int baseIdx = c * H;
+                if (a == 0)
+                {
+                    for (int k = 0; k < H; k++) zScratch[baseIdx + k] = Vector2.Zero;
+                    continue;
+                }
                 var ch = p.Channels[c];
                 ulong sk = skip[c];
                 int kd = kind[c];
-                ulong a = act[c];
+                float rowPushScale = ch.Lever == LeverKind.Force ? dt : 1f;
                 for (int k = 0; k < H; k++)
                 {
-                    int i = c * H + k;
+                    int i = baseIdx + k;
                     if ((a >> k & 1) == 0) { zScratch[i] = Vector2.Zero; continue; }
 
                     var g = 2f * ch.Weight * z[i];
@@ -366,9 +370,9 @@ public static class CorrectionSolver
 
                     if (L <= 0f) { zScratch[i] = z[i]; continue; }
 
-                    for (int j = 0; j < R; j++)
+                    for (int idx = 0; idx < nAct; idx++)
                     {
-                        if (slack[j] <= 0f) continue;
+                        int j = activeRows[idx];
                         var row = p.Rows[j];
                         if (k > row.Tick) continue;
                         if ((sk & (1ul << j)) != 0) continue;
@@ -376,29 +380,10 @@ public static class CorrectionSolver
                         var push = hs2[j] * slack[j] * lever * row.Normal;
                         g -= push;
                         if (p.RowPush != null && k == 0)
-                            p.RowPush[j] += (ch.Lever switch
-                            {
-                                LeverKind.Force => p.Dt,            // accel → δv
-                                LeverKind.PositionOffset => 1f / p.Dt,   // px → δv
-                                _ => 1f,
-                            }) * push / L;
+                            p.RowPush[j] += rowPushScale * push / L;
                     }
 
-                    zScratch[i] = Project(ch, k, p.CoastVel[k], z[i] - g / L, p.Dt);
-
-                    // Slew clamp (PositionOffset dynamics honesty): pull the
-                    // offset into reach of its predecessor. Mid-chain uses the
-                    // PREVIOUS iterate's neighbor (synchronous sweep) so pairs
-                    // of new values can transiently exceed the bound by one
-                    // sweep's movement; the seam anchor (0) is exact.
-                    if (ch.SlewCap > 0f)
-                    {
-                        float slew = ch.SlewCap * p.Dt;
-                        var anchor = k == ch.ActiveFrom ? Vector2.Zero : z[i - 1];
-                        var dd = zScratch[i] - anchor;
-                        float dl = dd.Length();
-                        if (dl > slew) zScratch[i] = anchor + dd * (slew / dl);
-                    }
+                    zScratch[i] = Project(ch, k, p.CoastVel[k], z[i] - g / L, dt);
                 }
             }
 
@@ -410,21 +395,10 @@ public static class CorrectionSolver
     }
 
     // Exact coordinate sweeps over ticks [0, ticks) — at least the tick the
-    // caller applies — after the gradient sweeps. The projected-gradient step bound is a Gershgorin row
-    // sum over every hard row a variable touches, inactive ones included, so
-    // in a handful of sweeps a channel that a row simply asks for at its cap
-    // delivers a few percent of it (from rest, the drive gave 179 of 3000
-    // px/s² in 16 sweeps; the converged optimum is the cap, 1024 sweeps).
-    // With the other ticks held, each axis channel's objective in its one
-    // scalar λ is a convex piecewise quadratic — Σ w_j·max(0, b_j − a_j λ)²
-    // over the rows it serves, plus Weight·λ² — whose derivative is monotone,
-    // so its minimizer on [lo, cap] is found exactly by bracketing. Sweeping
-    // the whole horizon (ticks = H) converges to the optimum's tick 0; tick 0
-    // alone makes it do the later ticks' work (from rest the legs fired at
-    // 2471 px/s² against the optimum's 1165 — a visible hop on every walk
-    // start). Free 2D channels keep the gradient sweeps' value. No
-    // Δ-smoothing term: callers with DeltaWeight > 0 are not served (the
-    // lattice tracker runs with 0).
+    // caller applies — after the gradient sweeps. With the other ticks held, each
+    // axis channel's objective in its one scalar λ is a convex piecewise quadratic
+    // whose derivative is continuous, piecewise-linear, and monotone increasing;
+    // safeguarded Newton finds its minimizer on [lo, cap] in 2–4 iterations.
     public static void ExactSweeps(CorrectionProblem p, Vector2[] z, int sweeps, int ticks)
     {
         if (p.DeltaWeight > 0f || p.H <= 0) return;
@@ -434,26 +408,36 @@ public static class CorrectionSolver
         Span<float> b = stackalloc float[ClearanceConstraintBuilder.MaxEvents];
         Span<float> w = stackalloc float[ClearanceConstraintBuilder.MaxEvents];
         Span<int>   rj = stackalloc int[ClearanceConstraintBuilder.MaxEvents];
-        // Row slacks, maintained incrementally: a coordinate's move Δλ shifts
-        // every row it physically touches by −coef·Δλ (skipped rows too —
-        // Skips only withholds a row's gradient, not the channel's effect).
+        // Initial row slacks in O(C·H + R), then maintained incrementally.
         Span<float> slack = stackalloc float[ClearanceConstraintBuilder.MaxEvents];
-        for (int j = 0; j < R; j++) slack[j] = RowSlack(p, z, j);
+        ComputeRowSlacks(p, z, slack);
         for (int sw = 0; sw < sweeps; sw++)
         for (int k = 0; k < ticks; k++)
         for (int c = 0; c < C; c++)
         {
             var ch = p.Channels[c];
-            if (!ch.AxisOnly || ch.Lever == LeverKind.PositionOffset || !Active(ch, k)) continue;
+            if (!ch.AxisOnly || !Active(ch, k)) continue;
             int i = c * H + k;
             float cap = CapAt(ch, k);
             // The rise ceiling is part of the admissible set, not a
-            // post-projection touch-up: this sweep REPLACES whatever Project
-            // produced for an axis channel, so a bound only enforced there
-            // would be silently undone (the leg servo kept pushing a jump past
-            // MaxAssistRiseSpeed exactly this way).
+            // post-projection touch-up.
             cap = MathF.Min(cap, RiseHeadroom(ch, p.CoastVel[k], p.Dt));
-            if (cap <= 0f) { z[i] = Vector2.Zero; continue; }
+            if (cap <= 0f)
+            {
+                if (z[i] != Vector2.Zero)
+                {
+                    float oldLam = Vector2.Dot(z[i], ch.Axis);
+                    z[i] = Vector2.Zero;
+                    for (int j = 0; j < R; j++)
+                    {
+                        var row = p.Rows[j];
+                        if (row.Tick < k) continue;
+                        float coef = Lever(ch.Lever, row.Tick, k, p.Dt) * Vector2.Dot(ch.Axis, row.Normal);
+                        if (coef != 0f) slack[j] += coef * oldLam;
+                    }
+                }
+                continue;
+            }
             float lo = ch.Unilateral ? 0f : -cap, hi = cap;
             float lamOld = Vector2.Dot(z[i], ch.Axis);
             // slack_j(λ) = b_j − a_j·λ for the rows this channel serves at tick k
@@ -474,12 +458,22 @@ public static class CorrectionSolver
             else
             {
                 float l = lo, h = hi;
-                for (int it = 0; it < 40; it++)
+                lam = (lamOld > l && lamOld < h) ? lamOld : 0.5f * (l + h);
+                for (int it = 0; it < 16; it++)
                 {
-                    float m = 0.5f * (l + h);
-                    if (Deriv(m, ch.Weight, a, b, w, n) > 0f) h = m; else l = m;
+                    DerivAndSlope(lam, ch.Weight, a, b, w, n, out float d, out float dd);
+                    if (d == 0f) break;
+                    if (d > 0f) h = lam; else l = lam;
+                    if (h - l <= 1e-5f * MathF.Max(1f, MathF.Abs(h) + MathF.Abs(l)))
+                    {
+                        lam = 0.5f * (l + h);
+                        break;
+                    }
+                    float next = dd > 0f ? lam - d / dd : 0.5f * (l + h);
+                    if (!(next > l && next < h)) next = 0.5f * (l + h);
+                    if (next == lam) break;
+                    lam = next;
                 }
-                lam = 0.5f * (l + h);
             }
             z[i] = lam * ch.Axis;
             for (int q = 0; q < n; q++) slack[rj[q]] = b[q] - a[q] * lam;
@@ -493,10 +487,33 @@ public static class CorrectionSolver
         float d = 2f * weight * lam;
         for (int q = 0; q < n; q++)
         {
+            float wq = w[q];
+            if (wq == 0f) continue;
             float s = b[q] - a[q] * lam;
-            if (s > 0f) d -= 2f * w[q] * a[q] * s;
+            if (s > 0f) d -= 2f * wq * a[q] * s;
         }
         return d;
+    }
+
+    // Evaluates both f'(lam) and piecewise-constant f''(lam) in one pass for safeguarded Newton.
+    private static void DerivAndSlope(float lam, float weight, ReadOnlySpan<float> a, ReadOnlySpan<float> b,
+                                      ReadOnlySpan<float> w, int n, out float d, out float dd)
+    {
+        d = 2f * weight * lam;
+        dd = 2f * weight;
+        for (int q = 0; q < n; q++)
+        {
+            float wq = w[q];
+            if (wq == 0f) continue;
+            float aq = a[q];
+            float s = b[q] - aq * lam;
+            if (s > 0f)
+            {
+                float wa2 = 2f * wq * aq;
+                d  -= wa2 * s;
+                dd += wa2 * aq;
+            }
+        }
     }
 
     // |n̂ · axis| for axis-only channels (the row's true coupling to the
@@ -504,17 +521,43 @@ public static class CorrectionSolver
     private static float AxisFactor(in ChannelDef ch, Vector2 normal)
         => ch.AxisOnly ? MathF.Abs(Vector2.Dot(ch.Axis, normal)) : 1f;
 
-    // Table-backed Lever for the solve's hot loops. Identical arithmetic to
-    // Lever(): (T − k + 1)·dt is precomputed per tick gap instead of per
-    // (channel, tick, row) per sweep.
+    // Table-backed Lever for the solve's hot loops.
     private static float Lev(int kind, int rowTick, int k,
                              ReadOnlySpan<float> levV, ReadOnlySpan<float> levF)
-        => kind switch
+        => kind == (int)LeverKind.VelocityUpdate ? levV[rowTick - k] : levF[rowTick - k];
+
+    private static void ComputeRowSlacks(CorrectionProblem p, Vector2[] z, Span<float> slack)
+    {
+        int H = p.H, C = p.ChannelCount, R = p.RowCount;
+        float dt = p.Dt;
+        Span<Vector2> dv   = stackalloc Vector2[BallisticPredictor.MaxHorizon];
+        Span<Vector2> disp = stackalloc Vector2[BallisticPredictor.MaxHorizon];
+        for (int k = 0; k < H; k++) dv[k] = Vector2.Zero;
+        for (int c = 0; c < C; c++)
         {
-            (int)LeverKind.PositionOffset => k == rowTick ? 1f : 0f,
-            (int)LeverKind.VelocityUpdate => levV[rowTick - k],
-            _                        => levF[rowTick - k],
-        };
+            var ch = p.Channels[c];
+            bool isForce = ch.Lever == LeverKind.Force;
+            int baseIdx = c * H;
+            for (int k = 0; k < H; k++)
+            {
+                if (!Active(ch, k)) continue;
+                dv[k] += isForce ? z[baseIdx + k] * dt : z[baseIdx + k];
+            }
+        }
+        Vector2 cumV = Vector2.Zero, cumP = Vector2.Zero;
+        for (int T = 0; T < H; T++)
+        {
+            cumV += dv[T];
+            cumP += cumV * dt;
+            disp[T] = cumP;
+        }
+        for (int j = 0; j < R; j++)
+        {
+            var row = p.Rows[j];
+            Vector2 d = row.Tick < H ? disp[row.Tick] : disp[H - 1] + cumV * ((row.Tick - (H - 1)) * dt);
+            slack[j] = row.Depth - Vector2.Dot(d, row.Normal);
+        }
+    }
 
     // Remaining violation of row j under the linear dynamics map.
     public static float RowSlack(CorrectionProblem p, Vector2[] z, int j)
@@ -539,18 +582,21 @@ public static class CorrectionSolver
     // are intentionally violated during ducks and must not trip the gate.
     public static float ComputeResidual(CorrectionProblem p, Vector2[] z)
     {
+        int R = p.RowCount;
+        if (R <= 0 || p.H <= 0) return 0f;
+        Span<float> slack = stackalloc float[ClearanceConstraintBuilder.MaxEvents];
+        ComputeRowSlacks(p, z, slack);
         float r = 0f;
-        for (int j = 0; j < p.RowCount; j++)
+        for (int j = 0; j < R; j++)
         {
             if (p.Rows[j].HingeScale < 1f) continue;
-            r = MathF.Max(r, MathF.Max(0f, RowSlack(p, z, j)));
+            if (slack[j] > r) r = slack[j];
         }
         return r;
     }
 
     private static float Lever(LeverKind kind, int rowTick, int k, float dt)
     {
-        if (kind == LeverKind.PositionOffset) return k == rowTick ? 1f : 0f;
         float steps = (rowTick - k + 1) * dt;
         return kind == LeverKind.VelocityUpdate ? steps : steps * dt;
     }

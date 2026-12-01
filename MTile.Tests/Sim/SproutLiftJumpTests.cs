@@ -63,7 +63,6 @@ public class SproutLiftJumpTests(ITestOutputHelper output)
             beforeFrame?.Invoke(f, terrain);
             ctrl.InjectInput(input?.Invoke(f) ?? new PlayerInput());
             terrain.TickSprouts(Dt);
-            terrain.Impact.Tick(Dt);
             player.Update(ctrl, terrain, new HitboxWorld(), new HurtboxWorld(), Dt);
             PhysicsWorld.StepSwept(bodies, terrain, Dt, Gravity);
             var cons = new StringBuilder();

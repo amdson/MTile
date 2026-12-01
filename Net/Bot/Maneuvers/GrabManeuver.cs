@@ -8,9 +8,13 @@ namespace MTile.Net;
 // throw (GrabAction.Exit hands the victim to a GrabThrowEntity at the cursor's EMA
 // velocity). Phases:
 //
-//   Face   — the grab latches in a box in FRONT of the grabber, so turn to the target first.
-//   Press  — Shift+LMB edge, cursor on the target. 12 frames of windup hold nobody; if the
-//            windup passes with nobody caught it was a whiff — release and end.
+//   Face   — the latch box sits along the cursor aim, hemisphere-clamped to the facing
+//            side (it never reaches behind), so turn to the target first.
+//   Press  — Shift+LMB edge, cursor on the target (so the press is never read as a block
+//            grab). After the edge the cursor steers to the aim whose latch box best covers
+//            the target (AimFor) — usually the target itself; a high/low corner target is
+//            caught by aiming flatter. If the windup passes with nobody caught it was a
+//            whiff — release and end.
 //   Carry  — park the cursor on the throw side so the victim is dragged there.
 //   Swipe  — cursor races outward along the throw direction, then LMB comes up mid-swipe.
 //
@@ -18,10 +22,17 @@ namespace MTile.Net;
 // else straight down if there is floor under the target (crush into it), else away from us.
 public sealed class GrabManeuver : BotManeuver
 {
-    // Centre-to-centre reach. The latch box is ~19 px ahead of the grabber, +-29 px wide,
-    // and the victim's hurtbox adds a few more; stay a little inside that.
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
+    // Coarse centre-to-centre gate (the straight-ahead latch reach). The real test is
+    // AimFor: some aim in the facing hemisphere must put GrabAction.LatchRegion on the
+    // target's hurtbox with LatchSlack to spare.
     public float Reach          = 36f;
     public float VerticalReach  = 24f;
+    private const float LatchSlack = 1f;
+    // A player hurtbox is its Body.Bounds (PlayerCharacter.PublishHurtboxes): the body
+    // polygon's box about its position — narrower than Radius and off-centre vertically.
+    private static readonly BoundingBox TargetBox =
+        PlayerCharacter.CreateBodyPolygon().GetBoundingBox(Vector2.Zero);
     public float WallSearch     = 140f;
     public int   CooldownFrames = 90;
 
@@ -45,6 +56,7 @@ public sealed class GrabManeuver : BotManeuver
         if (v.Self.Combat.GrabbedActive || v.Self.Combat.BlocksAttack) return 0f;
         if (v.TargetGrabbed) return 0f;
         if (MathF.Abs(v.Dx) > Reach || MathF.Abs(v.Dy) > VerticalReach) return 0f;
+        if (AimFor(v.Me, v.TargetPos, v.Toward) == null) return 0f;   // no aim latches it
         // Slightly above a slash: a grab beats a guard, and a thrown body takes crush damage.
         return 1.1f;
     }
@@ -70,6 +82,9 @@ public sealed class GrabManeuver : BotManeuver
                 // Cursor is already on the target (brain default). Hold Shift+LMB; the
                 // first frame of this is the press edge.
                 input.Shift = true; input.LeftClick = true;
+                // Past the edge, aim the latch box onto the target.
+                if (_t > 1 && AimFor(v.Me, v.TargetPos, v.Facing) is { } aim)
+                    input.MouseWorldPosition = v.Me + aim * MathF.Max(v.Dist, 1f);
                 if (Latched(v))   // my own grab latched (own state, no delay)
                 {
                     _dir = ChooseThrow(v);
@@ -98,6 +113,37 @@ public sealed class GrabManeuver : BotManeuver
     // delay); the victim's GrabbedActive would be reading the opponent's live state.
     private static bool Latched(BotView v)
         => v.Self.CurrentActionName == nameof(GrabAction) && !v.Self.CurrentActionVars.GrabVictim.IsNone;
+
+    // The cursor direction whose latch box covers the target's hurtbox with the most room,
+    // or null if none clears LatchSlack. Aiming straight at the target is preferred
+    // whenever it latches; otherwise 13 directions across the facing hemisphere are tried.
+    // Exact against GrabAction.LatchRegion, so the bot's notion of reach is the action's.
+    internal static Vector2? AimFor(Vector2 me, Vector2 target, int facing)
+    {
+        if (facing == 0) facing = 1;
+        var toTarget = target - me;
+        if (toTarget.LengthSquared() > 1e-4f && Margin(me, target, me + toTarget, facing) >= LatchSlack)
+            return GrabAction.LatchDir(me, target, facing);
+        Vector2? best = null; float bestM = LatchSlack;
+        for (int i = 0; i <= 12; i++)
+        {
+            float a = -MathF.PI / 2f + MathF.PI * i / 12f;
+            var dir = new Vector2(facing * MathF.Cos(a), MathF.Sin(a));
+            float m = Margin(me, target, me + dir, facing);
+            if (m >= bestM) { bestM = m; best = GrabAction.LatchDir(me, me + dir, facing); }
+        }
+        return best;
+    }
+
+    // Overlap room (px) between the latch box for this aim and the target's hurtbox:
+    // > 0 ⇒ they overlap.
+    private static float Margin(Vector2 me, Vector2 target, Vector2 cursor, int facing)
+    {
+        var r = GrabAction.LatchRegion(me, cursor, facing);
+        float mx = MathF.Min(r.Right - (target.X + TargetBox.Left), (target.X + TargetBox.Right) - r.Left);
+        float my = MathF.Min(r.Bottom - (target.Y + TargetBox.Top), (target.Y + TargetBox.Bottom) - r.Top);
+        return MathF.Min(mx, my);
+    }
 
     // Wall slam if one is close, else floor slam, else just shove it away from us.
     private Vector2 ChooseThrow(BotView v)

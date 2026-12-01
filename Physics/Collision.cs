@@ -7,27 +7,46 @@ namespace MTile;
 // All methods return a CollisionResult whose MTV pushes A out of B when Intersects is true.
 public static class Collision
 {
-    // Convex polygon vs convex polygon.
+    private const int StackLimit = 32;
+
+    // Convex polygon vs convex polygon (zero allocations for all normal polygons).
     public static CollisionResult Check(
         Polygon a, Vector2 posA, float rotA,
         Polygon b, Vector2 posB, float rotB)
     {
-        var vertsA = a.GetVertices(posA, rotA);
-        var vertsB = b.GetVertices(posB, rotB);
-
         float minDepth = float.MaxValue;
         Vector2 mtvAxis = Vector2.Zero;
 
-        foreach (var axis in a.GetAxes(vertsA))
+        if (rotA == 0f && rotB == 0f)
         {
-            if (!TryGetOverlap(vertsA, vertsB, axis, ref minDepth, ref mtvAxis))
-                return CollisionResult.None;
-        }
+            var axesA = a.LocalAxes;
+            for (int i = 0; i < axesA.Length; i++)
+                if (!TryGetOverlapLocal(a, posA, b, posB, axesA[i], ref minDepth, ref mtvAxis))
+                    return CollisionResult.None;
 
-        foreach (var axis in b.GetAxes(vertsB))
+            var axesB = b.LocalAxes;
+            for (int i = 0; i < axesB.Length; i++)
+                if (!TryGetOverlapLocal(a, posA, b, posB, axesB[i], ref minDepth, ref mtvAxis))
+                    return CollisionResult.None;
+        }
+        else
         {
-            if (!TryGetOverlap(vertsA, vertsB, axis, ref minDepth, ref mtvAxis))
-                return CollisionResult.None;
+            Span<Vector2> vertsA = a.VertexCount <= StackLimit ? stackalloc Vector2[a.VertexCount] : new Vector2[a.VertexCount];
+            Span<Vector2> vertsB = b.VertexCount <= StackLimit ? stackalloc Vector2[b.VertexCount] : new Vector2[b.VertexCount];
+            Span<Vector2> axesA  = a.AxisCount   <= StackLimit ? stackalloc Vector2[a.AxisCount]   : new Vector2[a.AxisCount];
+            Span<Vector2> axesB  = b.AxisCount   <= StackLimit ? stackalloc Vector2[b.AxisCount]   : new Vector2[b.AxisCount];
+            a.TransformVertices(posA, rotA, vertsA);
+            b.TransformVertices(posB, rotB, vertsB);
+            a.TransformAxes(rotA, axesA);
+            b.TransformAxes(rotB, axesB);
+
+            for (int i = 0; i < axesA.Length; i++)
+                if (!TryGetOverlap(vertsA, vertsB, axesA[i], ref minDepth, ref mtvAxis))
+                    return CollisionResult.None;
+
+            for (int i = 0; i < axesB.Length; i++)
+                if (!TryGetOverlap(vertsA, vertsB, axesB[i], ref minDepth, ref mtvAxis))
+                    return CollisionResult.None;
         }
 
         // Orient MTV so it points from B toward A.
@@ -37,9 +56,26 @@ public static class Collision
         return new CollisionResult(true, mtvAxis * minDepth, minDepth);
     }
 
-    // Returns true if there is overlap on this axis and updates minDepth/mtvAxis accordingly.
+    private static bool TryGetOverlapLocal(
+        Polygon a, Vector2 posA, Polygon b, Vector2 posB, Vector2 axis,
+        ref float minDepth, ref Vector2 mtvAxis)
+    {
+        a.ProjectLocal(posA, axis, out float minA, out float maxA);
+        b.ProjectLocal(posB, axis, out float minB, out float maxB);
+
+        float overlap = MathF.Min(maxA, maxB) - MathF.Max(minA, minB);
+        if (overlap <= 0f) return false;
+
+        if (overlap < minDepth)
+        {
+            minDepth = overlap;
+            mtvAxis = axis;
+        }
+        return true;
+    }
+
     private static bool TryGetOverlap(
-        Vector2[] vertsA, Vector2[] vertsB, Vector2 axis,
+        ReadOnlySpan<Vector2> vertsA, ReadOnlySpan<Vector2> vertsB, Vector2 axis,
         ref float minDepth, ref Vector2 mtvAxis)
     {
         var (minA, maxA) = Polygon.Project(vertsA, axis);
@@ -64,17 +100,33 @@ public static class Collision
         Vector2 displacement,
         Polygon b, Vector2 posB, float rotB)
     {
-        var vertsA = a.GetVertices(posA, rotA);
-        var vertsB = b.GetVertices(posB, rotB);
-
         float tFirst = 0f;
         float tLast = 1f;
         Vector2 contactNormal = Vector2.Zero;
 
-        if (!TestSweptAxes(a.GetAxes(vertsA), vertsA, vertsB, displacement, ref tFirst, ref tLast, ref contactNormal))
-            return SweptResult.NoHit;
-        if (!TestSweptAxes(b.GetAxes(vertsB), vertsA, vertsB, displacement, ref tFirst, ref tLast, ref contactNormal))
-            return SweptResult.NoHit;
+        if (rotA == 0f && rotB == 0f)
+        {
+            if (!TestSweptAxesLocal(a.LocalAxes, a, posA, b, posB, displacement, ref tFirst, ref tLast, ref contactNormal))
+                return SweptResult.NoHit;
+            if (!TestSweptAxesLocal(b.LocalAxes, a, posA, b, posB, displacement, ref tFirst, ref tLast, ref contactNormal))
+                return SweptResult.NoHit;
+        }
+        else
+        {
+            Span<Vector2> vertsA = a.VertexCount <= StackLimit ? stackalloc Vector2[a.VertexCount] : new Vector2[a.VertexCount];
+            Span<Vector2> vertsB = b.VertexCount <= StackLimit ? stackalloc Vector2[b.VertexCount] : new Vector2[b.VertexCount];
+            Span<Vector2> axesA  = a.AxisCount   <= StackLimit ? stackalloc Vector2[a.AxisCount]   : new Vector2[a.AxisCount];
+            Span<Vector2> axesB  = b.AxisCount   <= StackLimit ? stackalloc Vector2[b.AxisCount]   : new Vector2[b.AxisCount];
+            a.TransformVertices(posA, rotA, vertsA);
+            b.TransformVertices(posB, rotB, vertsB);
+            a.TransformAxes(rotA, axesA);
+            b.TransformAxes(rotB, axesB);
+
+            if (!TestSweptAxes(axesA, vertsA, vertsB, displacement, ref tFirst, ref tLast, ref contactNormal))
+                return SweptResult.NoHit;
+            if (!TestSweptAxes(axesB, vertsA, vertsB, displacement, ref tFirst, ref tLast, ref contactNormal))
+                return SweptResult.NoHit;
+        }
 
         if (tFirst > tLast || tFirst > 1f) return SweptResult.NoHit;
 
@@ -86,30 +138,24 @@ public static class Collision
         return new SweptResult(true, MathF.Max(tFirst, 0f), contactNormal);
     }
 
-    // Tests all axes for swept overlap, updating tFirst/tLast and the contact normal.
-    // Returns false immediately if any axis is permanently separating.
-    private static bool TestSweptAxes(
-        Vector2[] axes, Vector2[] vertsA, Vector2[] vertsB,
+    private static bool TestSweptAxesLocal(
+        ReadOnlySpan<Vector2> axes, Polygon a, Vector2 posA, Polygon b, Vector2 posB,
         Vector2 displacement,
         ref float tFirst, ref float tLast, ref Vector2 contactNormal)
     {
         for (int i = 0; i < axes.Length; i++)
         {
             var axis = axes[i];
-            var (minA, maxA) = Polygon.Project(vertsA, axis);
-            var (minB, maxB) = Polygon.Project(vertsB, axis);
-            float vn = Vector2.Dot(displacement, axis);
+            a.ProjectLocal(posA, axis, out float minA, out float maxA);
+            b.ProjectLocal(posB, axis, out float minB, out float maxB);
+            float vn = displacement.X * axis.X + displacement.Y * axis.Y;
 
             if (MathF.Abs(vn) < 1e-6f)
             {
-                // If velocity along this axis is zero, the objects must be overlapping to collide.
-                // An exact touch (maxA == minB or minA == maxB) is not a deep overlap,
-                // so we consider them separated during this sweep.
                 if (maxA <= minB || minA >= maxB) return false;
-                continue;                                      // stationary and overlapping: no constraint
+                continue;
             }
 
-            // Time interval [t0, t1] during which A and B overlap on this axis.
             float t0 = (minB - maxA) / vn;
             float t1 = (maxB - minA) / vn;
             if (t0 > t1) (t0, t1) = (t1, t0);
@@ -122,15 +168,33 @@ public static class Collision
         return true;
     }
 
-    private static Vector2 NearestVertex(Vector2 point, Vector2[] vertices)
+    private static bool TestSweptAxes(
+        ReadOnlySpan<Vector2> axes, ReadOnlySpan<Vector2> vertsA, ReadOnlySpan<Vector2> vertsB,
+        Vector2 displacement,
+        ref float tFirst, ref float tLast, ref Vector2 contactNormal)
     {
-        var nearest = vertices[0];
-        float minDist = Vector2.DistanceSquared(point, vertices[0]);
-        for (int i = 1; i < vertices.Length; i++)
+        for (int i = 0; i < axes.Length; i++)
         {
-            float d = Vector2.DistanceSquared(point, vertices[i]);
-            if (d < minDist) { minDist = d; nearest = vertices[i]; }
+            var axis = axes[i];
+            var (minA, maxA) = Polygon.Project(vertsA, axis);
+            var (minB, maxB) = Polygon.Project(vertsB, axis);
+            float vn = displacement.X * axis.X + displacement.Y * axis.Y;
+
+            if (MathF.Abs(vn) < 1e-6f)
+            {
+                if (maxA <= minB || minA >= maxB) return false;
+                continue;
+            }
+
+            float t0 = (minB - maxA) / vn;
+            float t1 = (maxB - minA) / vn;
+            if (t0 > t1) (t0, t1) = (t1, t0);
+
+            if (t0 > tFirst) { tFirst = t0; contactNormal = axis; }
+            tLast = MathF.Min(tLast, t1);
+
+            if (tFirst > tLast) return false;
         }
-        return nearest;
+        return true;
     }
 }

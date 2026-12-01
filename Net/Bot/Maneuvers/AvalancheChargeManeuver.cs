@@ -38,6 +38,7 @@ namespace MTile.Net;
 // body height (a wall would turn the wave into AvalancheRide's elevator).
 public sealed class AvalancheChargeManeuver : BotManeuver
 {
+    public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
     public float MinRange    = 6f * Chunk.TileSize;
     public float MaxRange    = 16f * Chunk.TileSize;
     public float VerticalReach = 3f * Chunk.TileSize;

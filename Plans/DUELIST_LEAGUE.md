@@ -143,3 +143,36 @@ which. Riposte's fix is hazard awareness (don't park on spiked cells), not walls
 - Port Rampart's level wave launcher into the shared `CrystalWaveManeuver`.
 - Re-run with each bot allowed one revision against the others' visible code — the
   current cycle is from blind development.
+
+## Vanguard, 2026-11-20 (branch `plants`, after the balance pass)
+
+**The earlier tables on this page were run on code-default tuning.** Nothing in the test host
+loads `configs/`, so every league above used stone 2 HP / dirt 1 HP and the default movement
+numbers, not the shipped `material_strengths.json` / `movement_config.json` (stone 12 HP,
+dirt 6, block prices, dash, launch decay). `MTile.Tests/Sim/ZzzRosterEval.cs` loads the
+shipped files and adds the two dirt arenas plants work on (`garden`, and `garden_close` =
+garden with spawns 24 tiles apart). Under shipped tuning the old roster's order is the same
+but far more lopsided: Rampart took 96% of points on the tuning seeds and lost no matchup.
+
+`Net/Bot/Duelists/Vanguard/` is Rampart's fort plus a garden (README there has the strategy
+and the ablations). Full round robin, held-out seeds 11–14 (Vanguard was tuned on 1–6),
+five arenas, both sides, 40 bouts per pairing, win 1 / draw ½:
+
+| Rank | Bot | Points share |
+|---|---|---|
+| 1 | **Vanguard** | 90.0% |
+| 2 | Rampart | 85.0% |
+| 3 | Citadel | 74.5% |
+| 4 | Riposte | 50.0% |
+| 5 | Ranger | 45.2% |
+| 6 | Bulldog | 25.2% |
+| 7 | Harrier | 17.3% |
+| 8 | Brawler | 12.9% |
+
+Vanguard's points of 40 against each: Rampart 28.0, Citadel 30.5, Ranger 37.0, Riposte 37.5,
+Brawler 39.0, Bulldog 40.0, Harrier 40.0. By arena: hall_close 91%, hall_far 88%,
+plain_close 96%, garden 81%, garden_close 93%.
+
+What decides it is the spitter: no roster bot guards, walls or kills one, so a fort that
+holds within 20 tiles of it bleeds 0.25 HP per 1.5 s with no answer. That is a finding about
+the roster as much as about Vanguard.

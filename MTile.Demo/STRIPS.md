@@ -134,6 +134,10 @@ Flat ground with a single feature at column 12 (x = 132 px), held-right walk, re
 dotnet run --project MTile.Demo --no-build -- --scenario bump --rig biped --strip .probe/walk/bump.png --start 96 --end 176 --frames 21 --columns 7 --size 340 --path
 ```
 
+`--scenario ledge` is the same walk into a 4-tile wall (its lip sits at head height) with Up
+tapped at frames 150-152: a fresh ledge grab, hanging from about frame 151 onward. Use it to check
+the hang's hand pins (`--start 140 --end 200`).
+
 `--scenario stab[-run|-air][-up|-down]` holds LMB from frame 10 and releases at frame 50 with a
 swipe (forward, or 50° up / down), so the charge → stab hand-off and the aim re-target are on film:
 

@@ -440,7 +440,8 @@ public class QuillbackSpinAction : QuillbackAction
             new BoundingBox(p.X - Radius, p.Y - Radius, p.X + Radius, p.Y + Radius),
             v.HitId, Damage * ctx.Self.Strength, new Vector2(side * Knockback.X, Knockback.Y),
             Faction.Enemy, ctx.Self.Id, QuillbackEnemy.Quill,
-            targets: HitTargets.EntitiesOnly, origin: p));
+            targets: HitTargets.EntitiesOnly, origin: p,
+            stunSeconds: CombatState.DefaultStunSeconds));   // |(460,-280)| = 538.5: dv 215
     }
 
     // Windup: the reach ring tightening in. Active: the tail's sweep as an arc

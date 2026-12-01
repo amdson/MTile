@@ -21,9 +21,9 @@ public sealed class TerrainSnapshot
     public Dictionary<(int gtx, int gty), float> Damage;
     public HashSet<(int gtx, int gty)>           Charge;
     public Dictionary<(int gtx, int gty), int>   SpikeSeeds;   // cell → seeded TerrainFrame
+    public Dictionary<(int gtx, int gty), TileSpikeWear.Entry> SpikeWear;   // cell → attack wear
     public CrystalWaveField.Data Crystals;
     public Dictionary<(int gtx, int gty), float> Foam;
-    public Dictionary<(int gtx, int gty), float> Impact;
     public Dictionary<(int gtx, int gty), TileMassField.MassBucket> Mass;
     public Dictionary<EntityId, AvalancheWaves.WaveInfo>            Waves;
     public Dictionary<(int gtx, int gty), EntityId>                 WaveCells;
@@ -32,6 +32,8 @@ public sealed class TerrainSnapshot
     public ThornPatches.Data Thorns;
     // ── Block-eater ──
     public Dictionary<(int gtx, int gty), BlockEaterInfection.Cell> BlockEater;
+    // ── Root blight ── zones + doomed cells
+    public RootBlight.Data Blight;
     public float SproutClock;
     public int   TerrainFrame;
 }

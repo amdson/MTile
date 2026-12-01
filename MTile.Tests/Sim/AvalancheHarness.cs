@@ -143,7 +143,6 @@ public static class AvalancheHarness
         {
             ctrl.InjectInput(input?.Invoke(f) ?? new PlayerInput());
             terrain.TickSprouts(Dt);
-            terrain.Impact.Tick(Dt);
 
             player.Update(ctrl, terrain, new HitboxWorld(), new HurtboxWorld(), Dt);
             var force = player.Body.AppliedForce;   // capture before StepSwept zeroes it
