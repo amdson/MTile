@@ -30,9 +30,13 @@ public sealed class CosmeticUpdateSystem
     public MotionFxSystem MotionFx;
     public int AnimSlot = -1;
 
-    // Tracked frame-to-frame so the landing puff fires exactly once on the
-    // air→ground transition.
-    private bool _wasGroundedLastFrame;
+    // Tracked frame-to-frame so the fallback landing puff fires once on physical
+    // air→ground contact (never on spawn, pre-contact hover, or a missed landing).
+    private bool  _landingSeen;
+    private bool  _wasGroundedLastFrame;
+    private float _localAirTime;
+    private float _localPeakFallSpeed;
+    private float _localPeakFallAge;
 
     // Render-only per-body submersion tracker for water entry/exit splashes & swim bubbles.
     private readonly Dictionary<EntityId, float> _prevSubmersion = new();
@@ -163,15 +167,63 @@ public sealed class CosmeticUpdateSystem
         if (MotionFx != null && config.MotionParticles)
         {
             if (simDt > 0f) MotionFx.Update(sim, simDt);
+            _landingSeen = false;
         }
-        else
+        else if (simDt > 0f)
         {
-            // Air→ground transition: small dust puff at the local player's feet.
-            bool grounded = localPlayer.IsGrounded;
-            if (grounded && !_wasGroundedLastFrame)
-                Effects.Puff(_particles, localPlayer.Body.Position + new Vector2(0f, PlayerCharacter.Radius * 0.8f),
-                    new Color(180, 160, 120));
-            _wasGroundedLastFrame = grounded;
+            // Physical air→ground contact: small dust puff at the local player's feet
+            // (gated on real contact so missed landings never show an early puff).
+            bool grounded = MotionFxSystem.HasPhysicalGroundContact(localPlayer, sim.Chunks, simDt);
+            if (!_landingSeen)
+            {
+                _landingSeen = true;
+                _wasGroundedLastFrame = grounded;
+                _localAirTime = 0f;
+                _localPeakFallSpeed = 0f;
+                _localPeakFallAge = 0f;
+            }
+            else if (!grounded)
+            {
+                _localAirTime += simDt;
+                float vy = localPlayer.Body.Velocity.Y;
+                bool launching = localPlayer.CurrentState is JumpingState or RunningJumpState
+                                 or DoubleJumpingState or WallJumpingState or LedgeJumpState;
+                if (launching)
+                {
+                    _localPeakFallSpeed = 0f;
+                    _localPeakFallAge = 0f;
+                }
+                else if (vy >= _localPeakFallSpeed)
+                {
+                    _localPeakFallSpeed = vy;
+                    _localPeakFallAge = 0f;
+                }
+                else
+                {
+                    _localPeakFallAge += simDt;
+                    if (_localPeakFallAge > AnimHistory.PeakVyWindow)
+                    {
+                        _localPeakFallSpeed = MathF.Max(0f, vy);
+                        _localPeakFallAge = 0f;
+                    }
+                }
+                _wasGroundedLastFrame = false;
+            }
+            else
+            {
+                if (!_wasGroundedLastFrame
+                    && (_localAirTime >= AnimHistory.BlipSeconds || _localPeakFallSpeed >= 60f))
+                {
+                    var feet = new Vector2(localPlayer.Body.Position.X,
+                                           localPlayer.Body.Position.Y - PlayerCharacter.Radius + PlayerCharacter.StandingHeight);
+                    int count = _localPeakFallSpeed >= LandingDriver.HardLandSpeed ? 6 : 3;
+                    Effects.Puff(_particles, feet, new Color(180, 160, 120), count);
+                }
+                _wasGroundedLastFrame = true;
+                _localAirTime = 0f;
+                _localPeakFallSpeed = 0f;
+                _localPeakFallAge = 0f;
+            }
         }
 
         if (simDt > 0f) EmitWaterSplashes(sim, simDt);

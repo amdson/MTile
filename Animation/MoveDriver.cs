@@ -133,9 +133,12 @@ public struct AnimHistory
     // A heavy touchdown overshoots the float spring and the FSM reads "airborne" for a frame
     // or two on the rebound. That is one landing, not two: an airborne stretch shorter than
     // this is bridged — GroundedTime carries on across it and LandSpeed keeps the real impact.
-    public const float BlipSeconds = 0.06f;
+    public const float BlipSeconds  = 0.06f;
+    public const float PeakVyWindow = 0.12f; // keeps peak descent speed across a 1-frame floor impact bounce
     private float _airTime;          // seconds of the current / last airborne stretch
     private float _groundedAtLeave;  // GroundedTime when that stretch began
+    private float _airPeakVy;        // peak downward speed observed during recent descent
+    private float _airPeakVyAge;     // seconds since _airPeakVy was updated
     private float _sinceRun;             // seconds since the last frame of a grounded run stretch (seeded Settled)
     private int   _lastRunFacing;
     private float _speedPeak;            // |vx| peak, decaying at PeakDecay px/s²
@@ -161,13 +164,39 @@ public struct AnimHistory
         MeasureGroundSpeed(in s, dt);
         if (!s.Grounded)
         {
-            if (Prev.Grounded) { _groundedAtLeave = GroundedTime; _airTime = 0f; }
+            if (Prev.Grounded)
+            {
+                _groundedAtLeave = GroundedTime;
+                _airTime = 0f;
+                _airPeakVy = MathF.Max(0f, s.Velocity.Y);
+                _airPeakVyAge = 0f;
+            }
+            else if (s.Velocity.Y >= _airPeakVy)
+            {
+                _airPeakVy = s.Velocity.Y;
+                _airPeakVyAge = 0f;
+            }
+            else
+            {
+                _airPeakVyAge += dt;
+                if (_airPeakVyAge > PeakVyWindow)
+                {
+                    _airPeakVy = MathF.Max(0f, s.Velocity.Y);
+                    _airPeakVyAge = 0f;
+                }
+            }
             _airTime += dt;
             GroundedTime = 0f;
         }
         else if (Prev.Grounded) GroundedTime += dt;
         else if (_airTime < BlipSeconds) GroundedTime = _groundedAtLeave + _airTime + dt;   // a rebound blip: same landing
-        else { GroundedTime = 0f; LandSpeed = Prev.Velocity.Y; }                            // a real touchdown
+        else
+        {
+            GroundedTime = 0f;
+            LandSpeed = _airPeakVyAge <= PeakVyWindow
+                ? MathF.Max(Prev.Velocity.Y, _airPeakVy)
+                : Prev.Velocity.Y;
+        }
     }
 
     private void MeasureHitRecoil(in CharacterAnimSample s, float dt)
@@ -197,10 +226,14 @@ public struct AnimHistory
         bool running = s.Grounded && GroundLocomotionDriver.IsRunning(in s);
         if (running)
         {
-            if (RunTime <= 0f)   // a stretch begins: classify how
-                RunEntry = _sinceRun < TurnGap && _lastRunFacing != s.Facing ? RunEntry.Turn
+            bool directTurn = _lastRunFacing != 0 && _lastRunFacing != s.Facing;
+            if (RunTime <= 0f || directTurn)   // a stretch begins (or directly flips facing in one tick): classify how
+            {
+                RunEntry = _sinceRun < TurnGap && directTurn ? RunEntry.Turn
                          : _sinceRun >= TurnGap && Prev.Grounded ? RunEntry.Start
                          : RunEntry.None;
+                if (directTurn) RunTime = 0f;
+            }
             RunTime += dt; _sinceRun = 0f; _lastRunFacing = s.Facing;
             LastRunDuration = RunTime;
         }
@@ -752,30 +785,109 @@ public sealed class AirborneDriver : IMoveDriver
     public const float JumpAfterTuck = 0.6f;
     // Soft ground-contact takeoff window (BACKLOG 2.3): while a ground jump is rising within
     // JumpContactMaxGap px of the floor and in the first JumpContactEndT of jump.json, keep
-    // feet softly on the floor so the knees visibly extend from bent to straight off the ground.
+    // the trailing push foot softly on the floor so the push-off heel leaves the turf while
+    // the leading knee lifts freely into early rise.
     public const float JumpContactMaxGap = 8f;
-    public const float JumpContactEndT   = 0.28f;
+    public const float JumpContactEndT   = 0.24f;
+
+    // Descent pre-land reach (§4): when descending toward a nearby valid tread under the
+    // forward foot (~3–5 ticks before predicted contact at 60 Hz), reach the leading boot
+    // toward the floor while holding COM vertical weight stiff so the leg extends instead of
+    // dropping the hips prematurely. Open drops (no tread within lookahead) leave Fall untouched.
+    public const float PreLandMinVy        = 40f;
+    public const float PreLandLookaheadSec = 4.5f / 60f;
+    public const float PreLandMinGap       = 4f;
+    public const float PreLandMaxGap       = 28f;
+    public const float PreLandFootForwardX = 5f;
+    public const float PreLandReachWeight  = 0.55f;
+    public const float PreLandMaxExtension = 4f;
+    public const float PreLandComWeightY   = 220f;
+    public const float LeapMinAccent       = 0.24f;
 
     private readonly SoftGroundContactConstraint _takeoffGround = new();
+    private readonly SoftGroundContactConstraint _preLandReach  = new();
+    private readonly int _pushFootBone = -1;
+    private readonly int _leadFootBone = -1;
 
     public AirborneDriver(Skeleton rig = null)
     {
         if (rig == null) return;
-        int n = 0;
+        int support0 = -1, support1 = -1;
         if (rig.Points != null)
             foreach (var pt in rig.Points)
-                if (string.Equals(pt.Role, "support", StringComparison.OrdinalIgnoreCase) && n < 2)
+                if (string.Equals(pt.Role, "support", StringComparison.OrdinalIgnoreCase))
                 {
                     int b = rig.IndexOf(pt.Bone);
-                    if (b >= 0) _takeoffGround.Bones[n++] = b;
+                    if (b < 0) continue;
+                    if (string.Equals(pt.Id, "support_l", StringComparison.OrdinalIgnoreCase))
+                        _pushFootBone = b;
+                    else if (string.Equals(pt.Id, "support_r", StringComparison.OrdinalIgnoreCase))
+                        _leadFootBone = b;
+                    if (support0 < 0) support0 = b;
+                    else if (support1 < 0) support1 = b;
                 }
-        if (n == 0)
-            foreach (var name in new[] { "leg_l_lower", "leg_r_lower" })
+        if (_pushFootBone < 0) _pushFootBone = support0 >= 0 ? support0 : rig.IndexOf("leg_l_lower");
+        if (_leadFootBone < 0) _leadFootBone = support1 >= 0 ? support1 : rig.IndexOf("leg_r_lower");
+        if (_leadFootBone < 0) _leadFootBone = _pushFootBone;
+
+        if (_pushFootBone >= 0)
+        {
+            _takeoffGround.Bones[0] = _pushFootBone;
+            _takeoffGround.Count = 1;
+        }
+        if (_leadFootBone >= 0)
+        {
+            _preLandReach.Bones[0] = _leadFootBone;
+            _preLandReach.Count = 1;
+        }
+    }
+
+    // Read-only terrain proximity check for descent pre-land reach: true when descending
+    // with a valid exposed floor tread under the forward foot within ~4.5 ticks of downward
+    // travel (and legs are not squashed against a lip). Never mutates simulation state.
+    public static bool TryFindPreLandTread(in CharacterAnimSample s, out float floorY,
+                                           out float gap, out float lookDist)
+    {
+        floorY = 0f; gap = 0f; lookDist = 0f;
+        if (s.Grounded || s.Chunks == null || s.Velocity.Y < PreLandMinVy) return false;
+        if (s.LegSquash > TuckExit) return false;
+
+        float footLineY = s.Position.Y + 2f * PlayerCharacter.Radius;
+        lookDist = Math.Clamp(s.Velocity.Y * PreLandLookaheadSec, PreLandMinGap, PreLandMaxGap);
+
+        int dir = s.Facing == 0 ? 1 : s.Facing;
+        float leadX = s.Position.X + dir * PreLandFootForwardX + s.Velocity.X * (PreLandLookaheadSec * 0.5f);
+        float bestY = float.MaxValue;
+        ProbeColumnTread(s.Chunks, leadX, s.Position.Y, footLineY, lookDist, ref bestY);
+        if (bestY == float.MaxValue && MathF.Abs(s.Velocity.X) <= GroundLocomotionDriver.WalkSpeedThreshold)
+            ProbeColumnTread(s.Chunks, s.Position.X + dir * 2f, s.Position.Y, footLineY, lookDist, ref bestY);
+
+        if (bestY == float.MaxValue) return false;
+        floorY = bestY;
+        gap = MathF.Max(0f, floorY - footLineY);
+        return gap <= lookDist;
+    }
+
+    private static void ProbeColumnTread(ChunkMap chunks, float worldX, float bodyY,
+                                         float footLineY, float lookDist, ref float bestY)
+    {
+        const int ts = Chunk.TileSize;
+        int col = (int)MathF.Floor(worldX / ts);
+        int rowStart = (int)MathF.Floor((footLineY - 2f) / ts);
+        int rowEnd   = (int)MathF.Floor((footLineY + lookDist) / ts);
+        float cx = (col + 0.5f) * ts;
+        for (int r = rowStart; r <= rowEnd; r++)
+        {
+            float topY = r * ts;
+            if (topY <= bodyY + PlayerCharacter.Radius || topY > footLineY + lookDist) continue;
+            if (topY >= bestY) break;
+            if (TileQuery.IsSolidAt(chunks, cx, topY + ts * 0.5f)
+                && !TileQuery.IsSolidAt(chunks, cx, topY - ts * 0.5f))
             {
-                int b = rig.IndexOf(name);
-                if (b >= 0 && n < 2) _takeoffGround.Bones[n++] = b;
+                bestY = topY;
+                break;
             }
-        _takeoffGround.Count = n;
+        }
     }
 
     public bool Matches(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
@@ -791,15 +903,11 @@ public sealed class AirborneDriver : IMoveDriver
             return new(AnimClip.LegTuck, ClipTimeMode.Clock);
         // A RUNNING jump has no float: where a standing jump tucks into Apex, it opens straight
         // out of the take-off into the Leap — a stride split sailing forward — and holds it for
-        // LeapWindow before settling into the generic Fall. Going Jump → Leap directly is the
-        // point: through Apex the legs tucked and then split and the arms swapped sides, two
-        // moves where the eye wants one. It takes over as soon as the Jump's push-off has played
-        // (LeapAfterTakeoff) and opens gradually through the rest of the rise, so the split is
-        // never a snap; out of any other launch it enters like Apex (still rising, slower than
-        // ApexSpeed). Only at run speed along the facing; dropping the speed or turning round
-        // hands back to Apex / Fall.
+        // LeapWindow before settling into the generic Fall (or earlier once descending into the
+        // pre-land proximity window over a valid tread, after the short apex stride accent).
+        bool preLand = vy >= PreLandMinVy && TryFindPreLandTread(in s, out _, out _, out _);
         if (GroundLocomotionDriver.IsRunning(in s)
-            && (st.Clip == AnimClip.Leap ? st.ClipTime < LeapWindow
+            && (st.Clip == AnimClip.Leap ? st.ClipTime < LeapWindow && !(preLand && st.ClipTime >= LeapMinAccent)
                 : st.Clip == AnimClip.Jump ? vy < 0f && st.ClipTime >= LeapAfterTakeoff
                 : vy < 0f && vy > -ApexSpeed && st.Clip != AnimClip.Apex))
             return new(AnimClip.Leap, ClipTimeMode.Clock);
@@ -810,16 +918,32 @@ public sealed class AirborneDriver : IMoveDriver
     }
     public void Contribute(in CharacterAnimSample s, float t, in AnimHistory h, FrameInputs dst)
     {
-        if (_takeoffGround.Count == 0 || s.Chunks == null) return;
-        if (s.MovementState is not ("JumpingState" or "RunningJumpState")) return;
-        if (s.Velocity.Y >= 0f || s.GroundGap >= JumpContactMaxGap || t >= JumpContactEndT) return;
-        float gapFade  = 1f - Math.Clamp(s.GroundGap / JumpContactMaxGap, 0f, 1f);
-        float timeFade = 1f - Math.Clamp(t / JumpContactEndT, 0f, 1f);
-        float w = gapFade * timeFade;
-        if (w <= 1e-3f) return;
-        _takeoffGround.FloorY = s.Position.Y + 2f * PlayerCharacter.Radius + s.GroundGap;
-        _takeoffGround.Weight = w;
-        dst.Constraints.Add(_takeoffGround);
+        if (s.Chunks == null) return;
+        if (_takeoffGround.Count > 0
+            && s.MovementState is ("JumpingState" or "RunningJumpState")
+            && s.Velocity.Y < 0f && s.GroundGap < JumpContactMaxGap && t < JumpContactEndT)
+        {
+            float gapFade  = 1f - Math.Clamp(s.GroundGap / JumpContactMaxGap, 0f, 1f);
+            float timeFade = 1f - Math.Clamp(t / JumpContactEndT, 0f, 1f);
+            float w = gapFade * timeFade;
+            if (w > 1e-3f)
+            {
+                _takeoffGround.FloorY = s.Position.Y + 2f * PlayerCharacter.Radius + s.GroundGap;
+                _takeoffGround.Weight = w;
+                dst.Constraints.Add(_takeoffGround);
+            }
+            return;
+        }
+
+        if (_preLandReach.Count > 0 && TryFindPreLandTread(in s, out float floorY, out float gap, out float lookDist))
+        {
+            float reach = 1f - Math.Clamp(gap / MathF.Max(lookDist, 1e-3f), 0f, 1f);
+            float footLineY = s.Position.Y + 2f * PlayerCharacter.Radius;
+            _preLandReach.FloorY = MathF.Min(floorY, footLineY + PreLandMaxExtension);
+            _preLandReach.Weight = MathF.Max(0.12f, reach * PreLandReachWeight);
+            dst.Constraints.Add(_preLandReach);
+            dst.Solver.ComWeightY = MathF.Max(dst.Solver.ComWeightY, PreLandComWeightY);
+        }
     }
 }
 

@@ -531,7 +531,7 @@ public sealed partial class CharacterAnimator
     public float TurnScale => _turnScale;
     private float _turnScale = 1f;
     private const float TurnSeconds  = 0.05f;   // each side of FlipAt (3 frames)
-    private const float TurnMinScale = 0.12f;
+    internal const float TurnMinScale = 0.26f;  // §4: softens FlipAt turns without an edge-on sliver frame
 
     // Bones whose skin layer should draw in front of the torso this frame (the action
     // clip's AnimationDocument.InFront windows). Empty outside those windows.
@@ -771,6 +771,7 @@ public sealed partial class CharacterAnimator
         _overlays.Update(actKey, actClip, actTau, _frame.Overlays, dt);
         if (_stabBridgeActive)
             _overlays.BlendActionPoseFrom(_stabBridgeFrom, StabBridgeAlpha());
+        ApplyChargeReversalUpright(in s);
         _state.ActionWeight = _overlays.ActionWeight;   // upper-body stiffness ramp + tests
 
         // 1.6 Per-bone smoothing weights for THIS frame (the in-solve ease — polish item 1).
@@ -1212,6 +1213,48 @@ public sealed partial class CharacterAnimator
     // ChargeRun), slot 0 paints full upper-body lean over WalkPivot/RunPivot. Modulate slot 0's
     // freshly sampled chest (with counter-rotating shoulders so the coiled weapon arm stays
     // aligned) nearer vertical over the plant, then redirect smoothly into the new lean.
+    private void ApplyChargeReversalUpright(in CharacterAnimSample s)
+    {
+        if (!s.Grounded || _chestBone < 0 || !_overlays.ActionBound) return;
+        string key = _overlays.ActionKey;
+        if (!string.Equals(key, StandingChargeKey, StringComparison.Ordinal)
+            && !string.Equals(key, RunningChargeKey, StringComparison.Ordinal))
+            return;
+
+        float pulse = 0f;
+        if (_state.Clip == AnimClip.RunTurn)
+        {
+            pulse = 1f;
+        }
+        else
+        {
+            for (int i = 0; i < _frame.Overlays.Count; i++)
+            {
+                var req = _frame.Overlays[i];
+                if (string.Equals(req.Key, "RunPivot", StringComparison.Ordinal))
+                {
+                    pulse = MathF.Max(pulse, 1f - SmoothStep01(0.15f, 0.75f, req.Tau));
+                }
+                else if (string.Equals(req.Key, "WalkPivot", StringComparison.Ordinal))
+                {
+                    float wp = req.Tau < 0.30f
+                        ? 0.45f + 0.55f * SmoothStep01(0f, 0.30f, req.Tau)
+                        : 1f - SmoothStep01(0.30f, 0.90f, req.Tau);
+                    pulse = MathF.Max(pulse, wp);
+                }
+            }
+        }
+        if (pulse <= 1e-3f) return;
+
+        float blend = ChargeReversalUprightWeight * pulse;
+        var pose = _overlays.ActionPose;
+        float oldChest = pose.Local[_chestBone].Rotation;
+        float deltaChest = MathHelper.WrapAngle(-MathHelper.PiOver2 - oldChest) * blend;
+        pose.Local[_chestBone].Rotation = oldChest + deltaChest;
+        if (_shoulderLBone >= 0) pose.Local[_shoulderLBone].Rotation -= deltaChest;
+        if (_shoulderRBone >= 0) pose.Local[_shoulderRBone].Rotation -= deltaChest;
+        if (_headBone >= 0) pose.Local[_headBone].Rotation -= deltaChest * 0.45f;
+    }
 
     private void ResolveSupportBones(Skeleton rig)
     {

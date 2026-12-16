@@ -710,20 +710,28 @@ public static class Effects
         p.Kind         = ParticleKind.Glow;
     }
 
-    // Ground take-off: dust kicked out along the floor both ways, biased against the
-    // launch's horizontal travel (the feet push back), plus a little lift under the body.
+    // Ground take-off: lateral dust puffs kicked out along the floor, shifted slightly
+    // behind the pushing foot and biased opposite horizontal travel so the push-off heel
+    // stays readable, with only a light reduced central lift cloud.
     public static void JumpDust(ParticleSystem ps, Vector2 feet, float vx, float scale = 1f)
     {
-        int count = (int)(6 * scale) + 2;
-        float back = -MathF.Sign(vx) * MathF.Min(MathF.Abs(vx) / 200f, 1f);
+        int count = Math.Max(4, (int)(5f * scale) + 2);
+        float moveBias = MathF.Min(MathF.Abs(vx) / 60f, 1f);
+        float back = -MathF.Sign(vx) * moveBias;
+        var origin = feet + new Vector2(back * 2.5f, 0f);
         for (int i = 0; i < count; i++)
         {
             float side = i % 2 == 0 ? -1f : 1f;
-            float spd  = (40f + R() * 50f) * scale * (1f + 0.6f * side * back);
-            Cloud(ps, feet + new Vector2(Rs() * 4f, -1f), new Vector2(side * spd, -6f - R() * 14f),
-                  DustColor, 6f * scale, 0.45f);
+            float spd  = (38f + R() * 48f) * scale * (1f + 0.65f * side * back);
+            Cloud(ps, origin + new Vector2(side * (1.5f + R() * 2.5f), -0.8f),
+                  new Vector2(side * spd, -4f - R() * 10f),
+                  DustColor, 4.8f * scale, 0.38f, drag: 3.5f);
         }
-        Cloud(ps, feet + new Vector2(0f, -3f), new Vector2(0f, -20f), DustColor, 9f * scale, 0.35f);
+        // Light central lift cloud (reduced so lateral puffs carry the silhouette
+        // and the pushing boot/ankle stays clear).
+        Cloud(ps, origin + new Vector2(0f, -1.5f),
+              new Vector2(back * 8f, -10f),
+              DustColor * 0.65f, 4.0f * scale, 0.22f, drag: 3.5f);
     }
 
     // Mid-air jump: a flat ring of air puffs blown out horizontally under the feet
@@ -763,19 +771,24 @@ public static class Effects
     }
 
     // Landing: dust splashed sideways along the floor, scaled by impact speed.
-    // `impact` is the downward speed at touchdown (px/s).
+    // `impact` is the downward speed at touchdown (px/s). Lateral puffs clear the
+    // landing boot so first foot contact remains readable; hard-drop debris scales
+    // proportionally once impact exceeds a moderate drop.
     public static void LandingDust(ParticleSystem ps, Vector2 feet, float impact)
     {
-        float s = MathHelper.Clamp((impact - 150f) / 450f, 0f, 1f);
-        int count = 4 + (int)(10 * s);
+        float s = MathHelper.Clamp((impact - 90f) / 310f, 0f, 1f);
+        int count = 3 + (int)(8f * s);
         for (int i = 0; i < count; i++)
         {
             float side = i % 2 == 0 ? -1f : 1f;
-            Cloud(ps, feet + new Vector2(Rs() * 5f, -1f),
-                  new Vector2(side * (30f + R() * 60f) * (0.6f + s), -4f - R() * 12f),
-                  DustColor, 5f + 4f * s, 0.4f + 0.2f * s);
+            float spread = 2f + R() * 4f;
+            Cloud(ps, feet + new Vector2(side * spread, -0.8f),
+                  new Vector2(side * (28f + R() * 52f) * (0.55f + 0.9f * s), -3f - R() * (8f + 6f * s)),
+                  DustColor, 3.6f + 3.6f * s, 0.32f + 0.20f * s, drag: 3.4f);
         }
-        if (s > 0.5f) Debris(ps, feet, DustColor, (int)(6 * s));
+        float hard = MathHelper.Clamp((impact - 220f) / 220f, 0f, 1f);
+        int debrisCount = (int)MathF.Round(hard * 7f);
+        if (debrisCount > 0) Debris(ps, feet, DustColor, debrisCount);
     }
 
     // Small grit chips popped up off the floor (hard landings, skids).

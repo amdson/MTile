@@ -27,27 +27,27 @@
         },
         {
           "Bone": "chest",
-          "Rotation": -1.45
+          "Rotation": -1.62
         },
         {
           "Bone": "head",
-          "Rotation": 0.120000005
+          "Rotation": 0.04
         },
         {
           "Bone": "arm_l_upper",
-          "Rotation": -0.358701
+          "Rotation": -0.75
         },
         {
           "Bone": "arm_l_lower",
-          "Rotation": -1.7887198
+          "Rotation": -1.35
         },
         {
           "Bone": "arm_r_upper",
-          "Rotation": 1.5751767
+          "Rotation": 1.65
         },
         {
           "Bone": "arm_r_lower",
-          "Rotation": -0.9477099
+          "Rotation": -0.78
         },
         {
           "Bone": "leg_l_upper",
@@ -67,11 +67,11 @@
         },
         {
           "Bone": "shoulder_l",
-          "Rotation": -1.6907964
+          "Rotation": -1.5207964
         },
         {
           "Bone": "shoulder_r",
-          "Rotation": 1.4492037
+          "Rotation": 1.6192037
         },
         {
           "Bone": "hip_l",
@@ -96,7 +96,7 @@
       ]
     },
     {
-      "Time": 0.12,
+      "Time": 0.48,
       "Bones": [
         {
           "Bone": "hip",
@@ -104,27 +104,27 @@
         },
         {
           "Bone": "chest",
-          "Rotation": -1.25
+          "Rotation": -1.56
         },
         {
           "Bone": "head",
-          "Rotation": 0.120000005
+          "Rotation": 0.06
         },
         {
           "Bone": "arm_l_upper",
-          "Rotation": -0.016917229
+          "Rotation": -0.95
         },
         {
           "Bone": "arm_l_lower",
-          "Rotation": -1.481214
+          "Rotation": -1.25
         },
         {
           "Bone": "arm_r_upper",
-          "Rotation": 1.5139656
+          "Rotation": 1.55
         },
         {
           "Bone": "arm_r_lower",
-          "Rotation": -0.03146038
+          "Rotation": -0.55
         },
         {
           "Bone": "leg_l_upper",
@@ -132,33 +132,33 @@
         },
         {
           "Bone": "leg_l_lower",
-          "Rotation": 1.6305997
+          "Rotation": 1.45
         },
         {
           "Bone": "leg_r_upper",
-          "Rotation": 2.1043725
+          "Rotation": 2.02
         },
         {
           "Bone": "leg_r_lower",
-          "Rotation": 0.033823583
+          "Rotation": 0.14
         },
         {
           "Bone": "shoulder_l",
-          "Rotation": -1.8907964
+          "Rotation": -1.5807964
         },
         {
           "Bone": "shoulder_r",
-          "Rotation": 1.2492037
+          "Rotation": 1.5592037
         },
         {
           "Bone": "hip_l",
           "Rotation": -3.14159,
-          "Stretch": -1
+          "Stretch": -0.9
         },
         {
           "Bone": "hip_r",
           "Rotation": 0,
-          "Stretch": -1
+          "Stretch": -0.9
         }
       ],
       "Additions": [
@@ -173,7 +173,7 @@
       ]
     },
     {
-      "Time": 0.25,
+      "Time": 1,
       "Bones": [
         {
           "Bone": "hip",
@@ -181,27 +181,27 @@
         },
         {
           "Bone": "chest",
-          "Rotation": -1.58
+          "Rotation": -1.32
         },
         {
           "Bone": "head",
-          "Rotation": 0.120000005
+          "Rotation": 0.1
         },
         {
           "Bone": "arm_l_upper",
-          "Rotation": -0.65730035
+          "Rotation": -1.15
         },
         {
           "Bone": "arm_l_lower",
-          "Rotation": -1.854096
+          "Rotation": -1.1
         },
         {
           "Bone": "arm_r_upper",
-          "Rotation": 1.2965499
+          "Rotation": 1.38
         },
         {
           "Bone": "arm_r_lower",
-          "Rotation": -0.17090154
+          "Rotation": -0.45
         },
         {
           "Bone": "leg_l_upper",
@@ -213,19 +213,19 @@
         },
         {
           "Bone": "leg_r_upper",
-          "Rotation": 1.3959079
+          "Rotation": 1.48
         },
         {
           "Bone": "leg_r_lower",
-          "Rotation": 0.8369779
+          "Rotation": 0.72
         },
         {
           "Bone": "shoulder_l",
-          "Rotation": -1.5607964
+          "Rotation": -1.8207964
         },
         {
           "Bone": "shoulder_r",
-          "Rotation": 1.5792037
+          "Rotation": 1.3192037
         },
         {
           "Bone": "hip_l",
