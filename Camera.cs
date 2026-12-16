@@ -11,6 +11,50 @@ public class Camera
     // measured as if the camera were always here (ScreenToGesture), so changing Zoom or
     // GameConfig.CameraZoom never changes how far a swipe has to travel. Not a view setting.
     public const float CanonicalZoom = 3.5f;
+    // Section 3B (GAMEPLAY_VISUAL_POLISH.md): canonical horizontal world span for versus
+    // stages (1470 logical pt / 3.5x = 420 world units) and maximum aspect ratio before
+    // pillarbox bars frame a centered 16:9 play area.
+    public const float VersusVisibleWorldWidth = 420f;
+    public const float MaxVersusAspect         = 16f / 9f;
+
+    public readonly struct VersusViewLayout
+    {
+        public readonly float     LogicalZoom;
+        public readonly float     PixelZoom;
+        public readonly Rectangle PlayAreaPx;
+        public readonly bool      HasPillarbox;
+
+        public VersusViewLayout(float logicalZoom, float pixelZoom, Rectangle playAreaPx, bool hasPillarbox)
+        {
+            LogicalZoom  = logicalZoom;
+            PixelZoom    = pixelZoom;
+            PlayAreaPx   = playAreaPx;
+            HasPillarbox = hasPillarbox;
+        }
+    }
+
+    // Derives the versus-mode zoom and centered <=16:9 play area from the physical viewport
+    // size and backing scale so every window width and DPI shows the exact same 420 world
+    // units horizontally without cropping jump height on ultrawide monitors.
+    public static VersusViewLayout ComputeVersusView(int viewportWidthPx, int viewportHeightPx, float dpiScale)
+    {
+        float scale = MathF.Max(1f, dpiScale);
+        int w = Math.Max(1, viewportWidthPx);
+        int h = Math.Max(1, viewportHeightPx);
+
+        float logicalW    = w / scale;
+        float logicalH    = h / scale;
+        float maxLogicalW = logicalH * MaxVersusAspect;
+
+        bool pillarbox = logicalW > maxLogicalW + 0.5f;
+        int playW = pillarbox ? Math.Clamp((int)MathF.Round(h * MaxVersusAspect), 1, w) : w;
+        int playX = (w - playW) / 2;
+
+        float playLogicalW = playW / scale;
+        float logicalZoom  = playLogicalW / VersusVisibleWorldWidth;
+        float pixelZoom    = logicalZoom * scale;
+        return new VersusViewLayout(logicalZoom, pixelZoom, new Rectangle(playX, 0, playW, h), pillarbox);
+    }
     public float Buffer = 150f;
     // Per-second rate the camera lerps vertically toward the target when not
     // pinned to a dead-zone edge. Without this, a jump apex snaps the camera

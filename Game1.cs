@@ -129,6 +129,7 @@ public class Game1 : Game
         LoadStage(stage);   // new sim + rules, bot, input log, presentation hooks, slow-mo, _simAccum
         if (online) CreateSession();
         _match = new MatchTracker(_sim, _session);
+        SyncCameraZoom();
         _camera.Position = LocalPlayer.Body.Position;
     }
 
@@ -280,6 +281,36 @@ public class Game1 : Game
     private float _dpiScale = 1f;
     private Point _dpiClient;
     private RenderTarget2D _backdropTarget;
+    // Active canonical versus viewport layout (section 3B); null outside live versus play.
+    private Camera.VersusViewLayout? _versusView;
+
+    private bool UseVersusCanonicalZoom()
+        => !_creative.Active
+        && _fight == null
+        && _duelReplay == null
+        && !_recorder.IsPlayback
+        && _sim != null
+        && _sim.SecondaryPlayers.Count == 1
+        && !string.IsNullOrEmpty(_activeStage)
+        && Stages.Get(_activeStage).Versus;
+
+    private void SyncCameraZoom()
+    {
+        if (_creative.Active) { _versusView = null; return; }
+        var vp = GraphicsDevice.Viewport;
+        if (vp.Width <= 0 || vp.Height <= 0) return;
+        if (UseVersusCanonicalZoom())
+        {
+            var view = Camera.ComputeVersusView(vp.Width, vp.Height, _dpiScale);
+            _versusView  = view;
+            _camera.Zoom = view.PixelZoom;
+        }
+        else
+        {
+            _versusView  = null;
+            _camera.Zoom = _config.CameraZoom * _dpiScale;
+        }
+    }
 
     private void SyncHighDpi()
     {
@@ -1431,6 +1462,7 @@ public class Game1 : Game
         _prevKeys = keyboardState;
 
         SyncHighDpi();
+        SyncCameraZoom();
         var mouseState = Mouse.GetState();
         _mouseScreen = mouseState.Position;   // points: the HUD is laid out in points
         if (_dpiScale != 1f)
@@ -1698,6 +1730,7 @@ public class Game1 : Game
         // Capture this frame to an offscreen target (if a screenshot is pending), so the
         // save is immune to window focus/occlusion. Null when nothing is being captured.
         SyncHighDpi();
+        SyncCameraZoom();
         RenderTarget2D shotTarget = _screenshots.BeginCapture(GraphicsDevice);
 
         GraphicsDevice.Clear(Color.Black);
@@ -2073,6 +2106,31 @@ public class Game1 : Game
             FightHud.DrawWorld(_spriteBatch, _pixel, camTransform, _fightBots);
         if (_creative.Active)
             _creative.DrawWorld(_spriteBatch, _pixel, _camera, _screenCenter);
+
+        // Ultrawide (>16:9) ink bars in versus play so wider monitors see the same 420-unit
+        // play field without cropping vertical jump height (section 3B).
+        if (_versusView is { HasPillarbox: true } versusView)
+        {
+            var fullVp = GraphicsDevice.Viewport;
+            int leftW  = versusView.PlayAreaPx.Left;
+            int rightX = versusView.PlayAreaPx.Right;
+            int rightW = fullVp.Width - rightX;
+            int edgeW  = Math.Max(1, (int)MathF.Round(2f * _dpiScale));
+            var barFill = new Color(27, 21, 18);   // --ink-900 (#1B1512)
+            var barEdge = new Color(56, 44, 36);   // warm ink (#382C24)
+            _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.Opaque, SamplerState.PointClamp);
+            if (leftW > 0)
+            {
+                _spriteBatch.Draw(_pixel, new Rectangle(0, 0, leftW, fullVp.Height), barFill);
+                _spriteBatch.Draw(_pixel, new Rectangle(Math.Max(0, leftW - edgeW), 0, Math.Min(edgeW, leftW), fullVp.Height), barEdge);
+            }
+            if (rightW > 0)
+            {
+                _spriteBatch.Draw(_pixel, new Rectangle(rightX, 0, rightW, fullVp.Height), barFill);
+                _spriteBatch.Draw(_pixel, new Rectangle(rightX, 0, Math.Min(edgeW, rightW), fullVp.Height), barEdge);
+            }
+            _spriteBatch.End();
+        }
 
         // Single screen-space HUD pass: under high-DPI, lay out in logical points and scale
         // straight to the backbuffer via Matrix.CreateScale(_dpiScale), avoiding a RenderTarget
