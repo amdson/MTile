@@ -130,7 +130,7 @@ public class Game1 : Game
         if (online) CreateSession();
         _match = new MatchTracker(_sim, _session);
         SyncCameraZoom();
-        _camera.Position = LocalPlayer.Body.Position;
+        ResetCamerasForStage();
     }
 
     // Optional override of game_config's "SpawnSecondPlayer", same contract as
@@ -175,7 +175,25 @@ public class Game1 : Game
                                _session.DesyncCount, _netFirstDesyncFrame, _session.WorstRollbackDepth);
 
     private readonly Camera _camera = new();
+    // Local-only shadow camera for MouseGesturePosition (GAMEPLAY_VISUAL_POLISH.md
+    // "Who does what" + §3C.5): follows only LocalPlayer with zero opponent shift and
+    // zero shake so two-player camera pans never drift gestures or trigger false swipes.
+    private readonly Camera _gestureCamera = new() { Buffer = float.PositiveInfinity };
     private IBackdrop _background;
+
+    // Read-only distant-opponent edge marker for HUD rendering (section 3C.4).
+    // Null when the opponent is inside the play area or outside live 2P versus play.
+    public Camera.OffscreenOpponentIndicator? OffscreenOpponent => _camera.OffscreenOpponent;
+
+    // Active canonical versus play-area bounds in logical screen points (for edge HUD
+    // placement inside ultrawide pillarbox bars); null outside canonical versus play.
+    public Rectangle? VersusPlayAreaLogical => _versusView is { } v
+        ? new Rectangle(
+            (int)MathF.Round(v.PlayAreaPx.X / _dpiScale),
+            (int)MathF.Round(v.PlayAreaPx.Y / _dpiScale),
+            (int)MathF.Round(v.PlayAreaPx.Width / _dpiScale),
+            (int)MathF.Round(v.PlayAreaPx.Height / _dpiScale))
+        : null;
 
     private DrawContext _draw;
     private DebugOverlayRenderer _debugOverlay;
@@ -288,6 +306,7 @@ public class Game1 : Game
         => !_creative.Active
         && _fight == null
         && _duelReplay == null
+        && _inputReplay == null
         && !_recorder.IsPlayback
         && _sim != null
         && _sim.SecondaryPlayers.Count == 1
@@ -296,7 +315,8 @@ public class Game1 : Game
 
     private void SyncCameraZoom()
     {
-        if (_creative.Active) { _versusView = null; return; }
+        if (_creative.Active) { _versusView = null; _camera.ClearDuelFrame(); return; }
+        if (GraphicsDevice == null) return;
         var vp = GraphicsDevice.Viewport;
         if (vp.Width <= 0 || vp.Height <= 0) return;
         if (UseVersusCanonicalZoom())
@@ -309,6 +329,51 @@ public class Game1 : Game
         {
             _versusView  = null;
             _camera.Zoom = _config.CameraZoom * _dpiScale;
+        }
+    }
+
+    private void ResetCamerasForStage()
+    {
+        if (_sim == null) return;
+        var localPos = LocalPlayer.Body.Position;
+        _gestureCamera.Position = localPos;
+        _gestureCamera.Zoom     = Camera.CanonicalZoom * _dpiScale;
+
+        if (_fight != null)
+        {
+            _camera.ClearDuelFrame();
+            _camera.Position = FightCameraTarget();
+        }
+        else if (_duelReplay != null)
+        {
+            _camera.ClearDuelFrame();
+            _camera.Position = DuelCameraTarget();
+        }
+        else if (UseVersusCanonicalZoom() && OpponentPlayer is { } opp)
+        {
+            var playArea = _versusView?.PlayAreaPx
+                ?? (GraphicsDevice != null
+                    ? GraphicsDevice.Viewport.Bounds
+                    : new Rectangle(0, 0, Math.Max(1, _config.WindowWidth), Math.Max(1, _config.WindowHeight)));
+            _camera.ResetDuelCamera(localPos, opp.Body.Position, playArea);
+        }
+        else
+        {
+            _camera.ClearDuelFrame();
+            _camera.Position = localPos;
+        }
+    }
+
+    private void PrepareCameraForFrame(bool gestureHoldActive)
+    {
+        if (UseVersusCanonicalZoom() && OpponentPlayer is { } opp)
+        {
+            var playArea = _versusView?.PlayAreaPx ?? GraphicsDevice.Viewport.Bounds;
+            _camera.ArmDuelFrame(LocalPlayer.Body.Position, opp.Body.Position, playArea, gestureHoldActive);
+        }
+        else
+        {
+            _camera.ClearDuelFrame();
         }
     }
 
@@ -883,6 +948,8 @@ public class Game1 : Game
             _sim.OnStageExit += () => _pendingStageExit = stage.NextStage;
 
         if (_config.FreezeFrame) ApplyFreezeFrame();
+        SyncCameraZoom();
+        ResetCamerasForStage();
     }
 
     // Turn this frame's fresh presentation events into cosmetics. The only consumer today
@@ -1261,6 +1328,13 @@ public class Game1 : Game
             ? _sim.SecondaryPlayers[0].Player
             : _sim.Player;
 
+    private PlayerCharacter OpponentPlayer =>
+        _sim == null || _sim.SecondaryPlayers.Count == 0
+            ? null
+            : ReferenceEquals(LocalPlayer, _sim.Player)
+                ? _sim.SecondaryPlayers[0].Player
+                : _sim.Player;
+
     // Everyone but LocalPlayer, labelled by slot (primary = P1, secondaries P2, P3, …),
     // for the HUD's top-left health bars. Reused list: called once per frame.
     private readonly List<(string, PlayerCharacter)> _otherPlayers = new();
@@ -1481,7 +1555,8 @@ public class Game1 : Game
         }
         _screenCenter = new Vector2(viewport.Width / 2f, viewport.Height / 2f);
         var mouseWorldPos = _camera.ScreenToWorld(mouseState.Position.ToVector2(), _screenCenter);
-        var mouseGesturePos = _camera.ScreenToGesture(mouseState.Position.ToVector2(), _screenCenter, _dpiScale);
+        _gestureCamera.Position = LocalPlayer.Body.Position;
+        var mouseGesturePos = _gestureCamera.ScreenToGesture(mouseState.Position.ToVector2(), _screenCenter, _dpiScale);
 
         float dt = (float)gameTime.ElapsedGameTime.TotalSeconds;
 
@@ -1542,14 +1617,17 @@ public class Game1 : Game
             }
             _netLastFrame = _sim.Frame;
             long tNetCos = _prof.Begin();
+            PrepareCameraForFrame(input.LeftClick || input.RightClick);
             _cosmetics.Update(_sim, _config, dt, netSteps * Simulation.FixedDt,
                               mouseWorldPos, _screenCenter, LocalPlayer);
+            _gestureCamera.TrackTarget(LocalPlayer.Body.Position, _screenCenter, dt);
             _prof.End(_sCosmetic, tNetCos);
         }
         else if (_creative.Active)
         {
             // Creative: no Step, no cosmetics (its camera tracking would fight the free
             // camera). Everything still draws from the frozen state.
+            _camera.ClearDuelFrame();
             _creative.Update(keyboardState, mouseState, _camera, _screenCenter, _sim, dt);
             if (saveLevel) SaveLevel();
         }
@@ -1668,9 +1746,11 @@ public class Game1 : Game
                 // particles, landing puff, camera tracking — reads sim state, never writes.
                 // Animators tick on simDt (lockstep with physics, incl. slow-mo).
                 long tCos = _prof.Begin();
+                PrepareCameraForFrame(input.LeftClick || input.RightClick);
                 _cosmetics.Update(_sim, _config, dt, simDt,
                                   _duelReplay != null || _inputReplay != null ? _lastP1Input.MouseWorldPosition : mouseWorldPos,
                                   _screenCenter, LocalPlayer);
+                _gestureCamera.TrackTarget(LocalPlayer.Body.Position, _screenCenter, dt);
                 _prof.End(_sCosmetic, tCos);
 
                 // Record AFTER cosmetics so the captured pose + RigRoot reflect this frame.
@@ -1681,6 +1761,10 @@ public class Game1 : Game
                 // Trace log AFTER cosmetics for the same reason (this frame's solved pose);
                 // rows only on frames the animator ticked, timestamped in sim time.
                 _animTrace.Capture(_animator, _sim.Player, simDt);
+            }
+            else
+            {
+                _camera.ClearDuelFrame();
             }
             _animTrace.HandleInput(keyboardState);
         }

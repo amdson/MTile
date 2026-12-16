@@ -17,6 +17,135 @@ public class Camera
     public const float VersusVisibleWorldWidth = 420f;
     public const float MaxVersusAspect         = 16f / 9f;
 
+    // Section 3C (GAMEPLAY_VISUAL_POLISH.md): two-player versus framing camera.
+    // 12% horizontal insets on each side -> h = 0.38 * playWidthWorld (~159.6 at 420w).
+    // Desired X starts at the midpoint and biases 10% back toward LocalPlayer.X; Y stays
+    // anchored to LocalPlayer.Y so opponent jumps never lift the floor. Past 2*h the target
+    // glides smoothly back to LocalPlayer.X without ever zooming out.
+    public const float DuelHorizontalInset      = 0.12f;
+    public const float DuelLocalBias            = 0.10f;
+    public const float DuelFarFadeSpanFrac      = 0.24f;
+    public const float DuelOffsetSmoothRate     = 10f;
+    public const float DuelMaxPanSpeedWorld     = 480f;
+    public const float DuelRespawnSmoothRate    = 12f;
+    public const float DuelMaxRespawnPanSpeed   = 900f;
+    public const float DuelTeleportThreshold    = 64f;
+
+    public readonly struct DuelFrame
+    {
+        public readonly Vector2 DesiredTarget;
+        public readonly float   ClampMinX;
+        public readonly float   ClampMaxX;
+        public readonly float   InsetHalfWidthWorld;
+        public readonly float   PlayHalfWidthWorld;
+        public readonly bool    BothFit;
+        // -1 when opponent is left of local and !BothFit, +1 when right, 0 when BothFit.
+        public readonly int     DistantOpponentDirection;
+
+        public DuelFrame(Vector2 desiredTarget, float clampMinX, float clampMaxX,
+                         float insetHalfWidthWorld, float playHalfWidthWorld,
+                         bool bothFit, int distantOpponentDirection)
+        {
+            DesiredTarget            = desiredTarget;
+            ClampMinX                = clampMinX;
+            ClampMaxX                = clampMaxX;
+            InsetHalfWidthWorld      = insetHalfWidthWorld;
+            PlayHalfWidthWorld       = playHalfWidthWorld;
+            BothFit                  = bothFit;
+            DistantOpponentDirection = distantOpponentDirection;
+        }
+    }
+
+    // Read-only edge-marker descriptor populated whenever the opponent lies outside the
+    // visible play area in live 2P versus play (section 3C.4). Direction is strictly -1 or +1.
+    public readonly struct OffscreenOpponentIndicator
+    {
+        public readonly int     Direction;         // -1 = left edge, +1 = right edge
+        public readonly Vector2 OpponentWorldPos;
+        public readonly float   ScreenYFraction;   // clamped [0.12..0.88] along play-area edge
+        public readonly float   DistanceWorld;
+        public readonly float   EdgeOffsetWorld;
+
+        public OffscreenOpponentIndicator(int direction, Vector2 opponentWorldPos,
+                                          float screenYFraction, float distanceWorld, float edgeOffsetWorld)
+        {
+            Direction        = direction;
+            OpponentWorldPos = opponentWorldPos;
+            ScreenYFraction  = screenYFraction;
+            DistanceWorld    = distanceWorld;
+            EdgeOffsetWorld  = edgeOffsetWorld;
+        }
+    }
+
+    public static DuelFrame ComputeDuelFrame(Vector2 localPos, Vector2 opponentPos,
+                                             float playWidthPx, float zoom,
+                                             float horizontalInset = DuelHorizontalInset)
+    {
+        float safeZoom       = MathF.Max(1e-4f, zoom);
+        float safePlayW      = MathF.Max(1f, playWidthPx);
+        float playWidthWorld = safePlayW / safeZoom;
+        float halfPlayW      = 0.5f * playWidthWorld;
+        float inset          = MathHelper.Clamp(horizontalInset, 0f, 0.45f);
+        float h              = (0.5f - inset) * playWidthWorld;
+
+        float minX = MathF.Min(localPos.X, opponentPos.X);
+        float maxX = MathF.Max(localPos.X, opponentPos.X);
+        float lo   = maxX - h;
+        float hi   = minX + h;
+
+        bool  bothFit = lo <= hi;
+        float desiredX;
+        float clampMinX;
+        float clampMaxX;
+        int   distantDir;
+
+        if (bothFit)
+        {
+            float midX    = (localPos.X + opponentPos.X) * 0.5f;
+            float biasedX = MathHelper.Lerp(midX, localPos.X, DuelLocalBias);
+            desiredX      = MathHelper.Clamp(biasedX, lo, hi);
+            clampMinX     = lo;
+            clampMaxX     = hi;
+            distantDir    = 0;
+        }
+        else
+        {
+            float deltaX = opponentPos.X - localPos.X;
+            distantDir   = deltaX < 0f ? -1 : 1;
+            float dist   = MathF.Abs(deltaX);
+            float span   = MathF.Max(1e-4f, DuelFarFadeSpanFrac * playWidthWorld);
+            float t      = MathHelper.Clamp((dist - 2f * h) / span, 0f, 1f);
+            float s      = t * t * (3f - 2f * t);
+            float edgeX  = localPos.X + distantDir * h;
+            desiredX     = MathHelper.Lerp(edgeX, localPos.X, s);
+            clampMinX    = localPos.X - h;
+            clampMaxX    = localPos.X + h;
+        }
+
+        return new DuelFrame(new Vector2(desiredX, localPos.Y), clampMinX, clampMaxX,
+                             h, halfPlayW, bothFit, distantDir);
+    }
+
+    public static OffscreenOpponentIndicator? ComputeOffscreenOpponent(
+        Vector2 cameraPos, Vector2 localPos, Vector2 opponentPos,
+        float playWidthPx, float playHeightPx, float zoom)
+    {
+        float safeZoom        = MathF.Max(1e-4f, zoom);
+        float halfPlayW       = 0.5f * MathF.Max(1f, playWidthPx) / safeZoom;
+        float playHeightWorld = MathF.Max(1f, playHeightPx) / safeZoom;
+
+        float dx    = opponentPos.X - cameraPos.X;
+        float absDx = MathF.Abs(dx);
+        if (absDx <= halfPlayW)
+            return null;
+
+        int   dir         = dx < 0f ? -1 : 1;
+        float dy          = opponentPos.Y - cameraPos.Y;
+        float screenYFrac = MathHelper.Clamp(0.5f + dy / MathF.Max(1e-4f, playHeightWorld), 0.12f, 0.88f);
+        float dist        = Vector2.Distance(localPos, opponentPos);
+        return new OffscreenOpponentIndicator(dir, opponentPos, screenYFrac, dist, absDx - halfPlayW);
+    }
+
     public readonly struct VersusViewLayout
     {
         public readonly float     LogicalZoom;
@@ -90,8 +219,54 @@ public class Camera
     private float   _zoomPunch;
     private bool    _hitstopFrozen;
 
+    // Live 2P versus framing state (section 3C). Render-only, never read by sim.
+    private bool      _duelInitialized;
+    private float     _duelOffsetX;
+    private Vector2   _duelPrevLocalPos;
+    private Vector2   _duelRespawnOffset;
+    private bool      _duelArmed;
+    private Vector2   _duelLocalPos;
+    private Vector2   _duelOpponentPos;
+    private Rectangle _duelPlayAreaPx;
+    private bool      _duelHoldActive;
+    private OffscreenOpponentIndicator? _offscreenOpponent;
+
     public Vector2 ShakeOffset     => _shakeOffset;
     public float   ZoomPunchAmount => _zoomPunch;
+    public OffscreenOpponentIndicator? OffscreenOpponent => _offscreenOpponent;
+
+    public void ResetDuelCamera(Vector2 localPos, Vector2 opponentPos, Rectangle playAreaPx)
+    {
+        var frame = ComputeDuelFrame(localPos, opponentPos, playAreaPx.Width, Zoom);
+        Position           = frame.DesiredTarget;
+        _duelOffsetX       = frame.DesiredTarget.X - localPos.X;
+        _duelPrevLocalPos  = localPos;
+        _duelRespawnOffset = Vector2.Zero;
+        _duelInitialized   = true;
+        _duelArmed         = false;
+        _offscreenOpponent = ComputeOffscreenOpponent(
+            Position, localPos, opponentPos, playAreaPx.Width, playAreaPx.Height, Zoom);
+    }
+
+    public void ClearDuelFrame()
+    {
+        _duelArmed         = false;
+        _duelInitialized   = false;
+        _duelOffsetX       = 0f;
+        _duelRespawnOffset = Vector2.Zero;
+        _offscreenOpponent = null;
+    }
+
+    // Arms live 2P versus framing for the upcoming TrackTarget call this frame,
+    // without requiring CosmeticUpdateSystem to know about versus camera policy.
+    public void ArmDuelFrame(Vector2 localPos, Vector2 opponentPos, Rectangle playAreaPx, bool gestureHoldActive)
+    {
+        _duelLocalPos    = localPos;
+        _duelOpponentPos = opponentPos;
+        _duelPlayAreaPx  = playAreaPx;
+        _duelHoldActive  = gestureHoldActive;
+        _duelArmed       = true;
+    }
 
     public void SetHitstopFrozen(bool frozen) => _hitstopFrozen = frozen;
 
@@ -173,9 +348,7 @@ public class Camera
         }
     }
 
-    // Moves the camera only when target crosses inside the buffer boundary,
-    // then bleeds Y toward the target so vertical excursions self-recover.
-    public void TrackTarget(Vector2 target, Vector2 screenCenter, float dt)
+    private void UpdateShakeAndPunch(float dt)
     {
         if (dt > 0f)
         {
@@ -211,31 +384,157 @@ public class Camera
         {
             _shakeOffset = Vector2.Zero;
         }
+    }
 
-        float halfW = screenCenter.X / Zoom;
-        float halfH = screenCenter.Y / Zoom;
+    // Two-player live versus camera step (section 3C): frames both players inside 12%
+    // horizontal insets without ever changing Zoom, keeps Y anchored to localPos so
+    // opponent jumps never lift the floor, freezes opponent-driven horizontal pans during
+    // active mouse holds while preserving local tracking, and smooths target jumps on
+    // respawn/teleport.
+    public DuelFrame StepDuelCamera(Vector2 localPos, Vector2 opponentPos, Rectangle playAreaPx,
+                                    Vector2 screenCenter, float dt, bool gestureHoldActive = false)
+    {
+        UpdateShakeAndPunch(dt);
+
+        var   frame          = ComputeDuelFrame(localPos, opponentPos, playAreaPx.Width, Zoom);
+        float h              = frame.InsetHalfWidthWorld;
+        float desiredOffsetX = frame.DesiredTarget.X - localPos.X;
+        float basePosY       = _duelInitialized ? Position.Y - _duelRespawnOffset.Y : Position.Y;
+
+        if (!_duelInitialized)
+        {
+            _duelOffsetX       = MathHelper.Clamp(Position.X - localPos.X, -h, h);
+            _duelPrevLocalPos  = localPos;
+            _duelRespawnOffset = Vector2.Zero;
+            _duelInitialized   = true;
+        }
+        else if (Vector2.DistanceSquared(localPos, _duelPrevLocalPos)
+                 > DuelTeleportThreshold * DuelTeleportThreshold)
+        {
+            Vector2 oldPos = Position;
+            _duelOffsetX       = desiredOffsetX;
+            _duelRespawnOffset = oldPos - frame.DesiredTarget;
+            basePosY           = frame.DesiredTarget.Y;
+            _duelPrevLocalPos  = localPos;
+        }
+        else
+        {
+            _duelPrevLocalPos = localPos;
+        }
+
+        if (dt > 0f)
+        {
+            if (!gestureHoldActive)
+            {
+                float prevOffsetX = _duelOffsetX;
+                float alpha       = 1f - MathF.Exp(-DuelOffsetSmoothRate * dt);
+                float nextOffsetX = prevOffsetX + (desiredOffsetX - prevOffsetX) * alpha;
+
+                if (frame.BothFit)
+                {
+                    float minOff = frame.ClampMinX - localPos.X;
+                    float maxOff = frame.ClampMaxX - localPos.X;
+                    nextOffsetX  = MathHelper.Clamp(nextOffsetX, minOff, maxOff);
+                }
+
+                float maxDelta = DuelMaxPanSpeedWorld * dt;
+                _duelOffsetX   = prevOffsetX + MathHelper.Clamp(nextOffsetX - prevOffsetX, -maxDelta, maxDelta);
+            }
+
+            _duelOffsetX = MathHelper.Clamp(_duelOffsetX, -h, h);
+
+            if (_duelRespawnOffset.LengthSquared() > 0f)
+            {
+                float   rAlpha    = 1f - MathF.Exp(-DuelRespawnSmoothRate * dt);
+                Vector2 step      = -_duelRespawnOffset * rAlpha;
+                float   maxStep   = DuelMaxRespawnPanSpeed * dt;
+                float   stepLenSq = step.LengthSquared();
+                if (stepLenSq > maxStep * maxStep)
+                    step *= maxStep / MathF.Sqrt(stepLenSq);
+                _duelRespawnOffset += step;
+                if (_duelRespawnOffset.LengthSquared() < 0.04f)
+                    _duelRespawnOffset = Vector2.Zero;
+            }
+        }
+        else
+        {
+            _duelOffsetX = MathHelper.Clamp(_duelOffsetX, -h, h);
+        }
+
+        float baseTargetX = localPos.X + _duelOffsetX;
+        float baseTargetY = localPos.Y;
+        float halfH       = screenCenter.Y / MathF.Max(1e-4f, Zoom);
+
+        if (Buffer >= halfH)
+        {
+            basePosY = baseTargetY;
+        }
+        else
+        {
+            if (baseTargetY < basePosY - halfH + Buffer)
+                basePosY = baseTargetY + halfH - Buffer;
+            else if (baseTargetY > basePosY + halfH - Buffer)
+                basePosY = baseTargetY - halfH + Buffer;
+
+            if (dt > 0f && VerticalRelaxRate > 0f)
+            {
+                float k = MathF.Min(1f, VerticalRelaxRate * dt);
+                basePosY += (baseTargetY - basePosY) * k;
+            }
+        }
+
+        Position.X = baseTargetX + _duelRespawnOffset.X;
+        Position.Y = basePosY    + _duelRespawnOffset.Y;
+
+        _offscreenOpponent = ComputeOffscreenOpponent(
+            Position, localPos, opponentPos, playAreaPx.Width, playAreaPx.Height, Zoom);
+        return frame;
+    }
+
+    // Moves the camera only when target crosses inside the buffer boundary,
+    // then bleeds Y toward the target so vertical excursions self-recover.
+    public void TrackTarget(Vector2 target, Vector2 screenCenter, float dt)
+    {
+        if (_duelArmed)
+        {
+            _duelArmed = false;
+            StepDuelCamera(_duelLocalPos, _duelOpponentPos, _duelPlayAreaPx, screenCenter, dt, _duelHoldActive);
+            return;
+        }
+
+        UpdateShakeAndPunch(dt);
+
+        float safeZoom = MathF.Max(1e-4f, Zoom);
+        float halfW = screenCenter.X / safeZoom;
+        float halfH = screenCenter.Y / safeZoom;
         // Buffer is world-units, but the visible half-extents shrink with zoom; cap the
         // margin so the dead zone can't invert (halfExtent < Buffer would pin the camera
         // OFF-center — vertically it parked above the player at high zoom, horizontally
         // it jittered between the two crossed clamps). At the cap the zone is a point:
         // the camera locks to the target, the right behavior for a tight zoom.
-        float bufX = MathF.Min(Buffer, halfW);
-        float bufY = MathF.Min(Buffer, halfH);
+        if (Buffer >= halfW)
+            Position.X = target.X;
+        else if (target.X < Position.X - halfW + Buffer)
+            Position.X = target.X + halfW - Buffer;
+        else if (target.X > Position.X + halfW - Buffer)
+            Position.X = target.X - halfW + Buffer;
 
-        if (target.X < Position.X - halfW + bufX)
-            Position.X = target.X + halfW - bufX;
-        else if (target.X > Position.X + halfW - bufX)
-            Position.X = target.X - halfW + bufX;
-
-        if (target.Y < Position.Y - halfH + bufY)
-            Position.Y = target.Y + halfH - bufY;
-        else if (target.Y > Position.Y + halfH - bufY)
-            Position.Y = target.Y - halfH + bufY;
-
-        if (dt > 0f && VerticalRelaxRate > 0f)
+        if (Buffer >= halfH)
         {
-            float k = MathF.Min(1f, VerticalRelaxRate * dt);
-            Position.Y += (target.Y - Position.Y) * k;
+            Position.Y = target.Y;
+        }
+        else
+        {
+            if (target.Y < Position.Y - halfH + Buffer)
+                Position.Y = target.Y + halfH - Buffer;
+            else if (target.Y > Position.Y + halfH - Buffer)
+                Position.Y = target.Y - halfH + Buffer;
+
+            if (dt > 0f && VerticalRelaxRate > 0f)
+            {
+                float k = MathF.Min(1f, VerticalRelaxRate * dt);
+                Position.Y += (target.Y - Position.Y) * k;
+            }
         }
     }
 
