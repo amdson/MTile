@@ -165,6 +165,36 @@ public sealed partial class CharacterAnimator
     // overlay; slots 1+ serve driver requests).
     private readonly OverlayStack _overlays;
 
+    // Standing charge -> grounded StabAction pose bridge (§2C): saves slot 0's outgoing
+    // standing-charge local pose once before rebind and blends into the incoming StabAction
+    // over StabBridgeDuration (~3 sim ticks) before composition so solver, pose and hand
+    // attachments all agree without exposing stab.json's upright keyframe 0.
+    private const string StandingChargeKey    = "RecoveryAction.Charge";
+    private const string RunningChargeKey     = "RecoveryAction.ChargeRun";
+    private const string StabActionKey        = "StabAction";
+    internal const float StabBridgeDuration   = 0.05f;
+    private const float  StabBridgeStartAlpha = 0.15f;
+    // §4 charged reversal: while reversing direction under a grounded charge hold
+    // (RecoveryAction.Charge / ChargeRun), bring the shoulders nearer vertical over the
+    // plant before redirecting the lean so the scarf/head follow a beat later without
+    // delaying movement response or uncoiling the weapon arm.
+    private const float  ChargeReversalUprightWeight = 0.70f;
+    private readonly int _chestBone, _headBone, _shoulderLBone, _shoulderRBone;
+    private readonly SkeletonPose _stabBridgeFrom;
+    private bool  _stabBridgeActive;
+    private float _stabBridgeElapsed;
+    private float _stabBridgeLastActionTime;
+    private int   _stabBridgeFacing;
+
+    // Stationary grounded charge support-foot constraint (§2B.5): reuses SoftGroundContactConstraint
+    // on the single boot with reliable terrain beneath it, keeping the choice stable and leaving
+    // the other knee free. Allocation-free (one constraint instance per animator).
+    private readonly SoftGroundContactConstraint _chargeGround = new();
+    private readonly int[] _supportBones = new int[2];
+    private int   _supportBoneCount;
+    private int   _chargeSupportBone = -1;
+    private float _chargeSupportFloorY;
+
     // The settle: the last attack overlay seen, held so its SettleShare tail can play down
     // the recovery countdown after the action itself has exited (the FSM is in
     // RecoveryAction then, which binds nothing of its own). _settleTotal is the longest
@@ -391,9 +421,13 @@ public sealed partial class CharacterAnimator
         _lambdaSmooth   = new float[rig.Count];
         _easeB          = new float[rig.Count];
         _overlays  = new OverlayStack(rig, _regionMasks);
+        _stabBridgeFrom = rig.CreatePose();
+        ResolveSupportBones(rig);
 
         int I(string n) => rig.IndexOf(n);
         _aimHandL = _aimBoneL = I("arm_l_lower"); _aimHandR = _aimBoneR = I("arm_r_lower");   // the stab-aim hand pair
+        _chestBone = I("chest"); _headBone = I("head");
+        _shoulderLBone = I("shoulder_l"); _shoulderRBone = I("shoulder_r");
 
         // Variables: Δφ + the root offset d = (δ, d.x) + per-bone Δθ (rig.Count), with a
         // little headroom. Residuals: two rows per contact (H no-slip + V ground) + two per
@@ -725,13 +759,18 @@ public sealed partial class CharacterAnimator
         //     A clip with a SettleShare splits that timeline: the action's progress sweeps only
         //     the swing [0, 1−share]; the settle tail plays afterwards, down the recovery
         //     countdown (ResolveSettle), so the follow-through IS the end-lag.
+        bool wasStandingCharge = _overlays.ActionBound
+            && string.Equals(_overlays.ActionKey, StandingChargeKey, StringComparison.Ordinal);
         if (TryActionOverlay(in s, out string actKey, out AnimationDocument actClip, out float actTau))
         {
             _settleKey = actKey; _settleClip = actClip; _settleTotal = 0;   // arm the settle
         }
         else if (!ResolveSettle(in s, out actKey, out actClip, out actTau))
             _settleClip = null;
+        UpdateStabChargeBridge(wasStandingCharge, actKey, actClip, in s, dt);
         _overlays.Update(actKey, actClip, actTau, _frame.Overlays, dt);
+        if (_stabBridgeActive)
+            _overlays.BlendActionPoseFrom(_stabBridgeFrom, StabBridgeAlpha());
         _state.ActionWeight = _overlays.ActionWeight;   // upper-body stiffness ramp + tests
 
         // 1.6 Per-bone smoothing weights for THIS frame (the in-solve ease — polish item 1).
@@ -792,6 +831,7 @@ public sealed partial class CharacterAnimator
         }
         _surfacesNear = s.SurfacesNear && _surfaces.Count > 0;
         ResolveActionAim(in s, actClip, actTau);
+        ContributeChargeSupport(anim, hasClip, locomotion, actKey, in s);
 
         // 1.8 Assemble this frame's composite objective: the geometric core head, then any
         //     driver-contributed blocks (still inside the geometric band, before the priors),
@@ -1053,6 +1093,23 @@ public sealed partial class CharacterAnimator
         return true;
     }
 
+    // World position of a named bone's origin on the DRAWN skin, including horizontal TurnScale
+    // squash during turning clips and pivots (matching Game1's skin transform so hand cues stay
+    // on the visible hand while turning).
+    public bool TryDrawnBoneOrigin(string name, Vector2 worldPos, int facing, out Vector2 origin)
+    {
+        int b = _skeleton.IndexOf(name);
+        if (b < 0) { origin = worldPos; return false; }
+        int dir = facing == 0 ? 1 : facing;
+        var root = Affine2.FromTRS(worldPos, 0f, new Vector2(dir * _scale * _turnScale, _scale));
+        origin = _pose.ComputeWorld(root)[b].Translation;
+        return true;
+    }
+
+    internal bool  StabBridgeActive  => _stabBridgeActive;
+    internal int   ChargeSupportBone => _chargeSupportBone;
+    internal float ChargeSupportFloorY => _chargeSupportFloorY;
+
     // The clip's bundled center-of-mass reference point (the "com" Point addition),
     // in rig-local space, sampled at the pose drawn this frame. This is the anchor a
     // host maps onto the character's physics body (its polygon centroid = the real
@@ -1091,10 +1148,15 @@ public sealed partial class CharacterAnimator
             && !SettleWanted(in s))
         {
             string vk = VariantKey(s.Action, s.ActionVariant);
+            string runKey = vk + "Run";
             // The grounded stance plants both feet, so it is only right standing still; on the
             // move the "<Variant>Run" clip (upper body over the locomotion legs) takes over.
-            if (s.Grounded && MathF.Abs(s.Velocity.X) > MovingVariantSpeed
-                && _actionClips.TryGetValue(vk + "Run", out var rc)) { key = vk + "Run"; clip = rc; }
+            // Small local speed hysteresis prevents chattering across the threshold.
+            bool wasMovingVariant = _overlays.ActionBound
+                && string.Equals(_overlays.ActionKey, runKey, StringComparison.Ordinal);
+            float movingThresh = wasMovingVariant ? MovingVariantExitSpeed : MovingVariantSpeed;
+            if (s.Grounded && MathF.Abs(s.Velocity.X) > movingThresh
+                && _actionClips.TryGetValue(runKey, out var rc)) { key = runKey; clip = rc; }
             else if (_actionClips.TryGetValue(vk, out var bc)) { key = vk; clip = bc; }
         }
         tau = 0f;
@@ -1102,11 +1164,243 @@ public sealed partial class CharacterAnimator
         tau = s.ActionProgress >= 0f ? MathHelper.Clamp(s.ActionProgress, 0f, 1f)
             : AnimationSampler.NormalizedTime(clip, s.ActionTime);
         if (s.ActionProgress >= 0f) tau *= 1f - SettleShareOf(clip);
+        // Standing charge progression (§2B.2): ramp into the deepest brace at tau=0.5 through
+        // ChargeRampSeconds, hold taut across the sweet spot, then ease back slightly over 0.12s
+        // on overhold with a small breath. Moving and air variants keep their own looping clocks.
+        if (string.Equals(key, StandingChargeKey, StringComparison.Ordinal))
+            tau = StandingChargeTau(s.ActionTime);
         return true;
     }
 
-    // Ground speed (px/s) above which a variant-only action draws its "<Variant>Run" clip.
-    private const float MovingVariantSpeed = 25f;
+    // Ground speed (px/s) above which a variant-only action draws its "<Variant>Run" clip,
+    // with a small hysteresis band below it to prevent standing <-> running chatter.
+    private const float MovingVariantSpeed     = 25f;
+    private const float MovingVariantExitSpeed = 21f;
+
+    // Standing charge pose progression (§2B.2): 0 -> 0.5 during buildup, held at 0.5 through
+    // the perfect window, then eased back slightly over 0.12s into a steady coiled overhold.
+    private const float OverholdEaseSeconds = 0.12f;
+    private const float OverholdTargetTau   = 0.42f;
+    private const float OverholdBreathAmp   = 0.012f;
+    private const float OverholdBreathHz    = 0.75f;
+
+    internal static float StandingChargeTau(float actionTime)
+    {
+        float t = MathF.Max(0f, actionTime);
+        float ramp = RecoveryAction.ChargeRampSeconds;
+        float sweetEnd = ramp + RecoveryAction.SweetSpotSeconds;
+        if (t < ramp)
+            return 0.5f * MathHelper.Clamp(t / ramp, 0f, 1f);
+        if (t <= sweetEnd)
+            return 0.5f;
+        float over = t - sweetEnd;
+        float e = MathHelper.Clamp(over / OverholdEaseSeconds, 0f, 1f);
+        float smooth = e * e * (3f - 2f * e);
+        float baseTau = MathHelper.Lerp(0.5f, OverholdTargetTau, smooth);
+        float breathTime = MathF.Max(0f, over - OverholdEaseSeconds);
+        float breath = OverholdBreathAmp * 0.5f * (1f - MathF.Cos(breathTime * MathHelper.TwoPi * OverholdBreathHz));
+        return baseTau + breath;
+    }
+
+    private static float SmoothStep01(float edge0, float edge1, float x)
+    {
+        float u = MathHelper.Clamp((x - edge0) / MathF.Max(edge1 - edge0, 1e-5f), 0f, 1f);
+        return u * u * (3f - 2f * u);
+    }
+
+    // §4: when reversing direction during a grounded charge hold (RecoveryAction.Charge or
+    // ChargeRun), slot 0 paints full upper-body lean over WalkPivot/RunPivot. Modulate slot 0's
+    // freshly sampled chest (with counter-rotating shoulders so the coiled weapon arm stays
+    // aligned) nearer vertical over the plant, then redirect smoothly into the new lean.
+
+    private void ResolveSupportBones(Skeleton rig)
+    {
+        int n = 0;
+        if (rig.Points != null)
+            foreach (var pt in rig.Points)
+                if (string.Equals(pt.Role, "support", StringComparison.OrdinalIgnoreCase) && n < _supportBones.Length)
+                {
+                    int b = rig.IndexOf(pt.Bone);
+                    if (b >= 0) _supportBones[n++] = b;
+                }
+        if (n == 0)
+            foreach (var name in new[] { "leg_l_lower", "leg_r_lower" })
+            {
+                int b = rig.IndexOf(name);
+                if (b >= 0 && n < _supportBones.Length) _supportBones[n++] = b;
+            }
+        _supportBoneCount = n;
+    }
+
+    // Track the narrow standing-charge -> grounded-StabAction pose bridge (§2C).
+    // Captures slot 0's outgoing local pose once BEFORE slot 0 is rebound, advances strictly
+    // per Update step (never per solver iteration), and clears on interrupt/flip/reload/completion.
+    private void UpdateStabChargeBridge(bool wasStandingCharge, string actKey, AnimationDocument actClip,
+                                        in CharacterAnimSample s, float dt)
+    {
+        bool groundedStab = actClip != null
+            && string.Equals(actKey, StabActionKey, StringComparison.Ordinal)
+            && s.Grounded
+            && !s.HitRecoil
+            && s.Tag == AnimTag.None;
+        bool facingContinuous = _displayFacing == _prevDisplayFacing;
+
+        if (wasStandingCharge && groundedStab && facingContinuous)
+        {
+            _stabBridgeFrom.CopyFrom(_overlays.ActionPose);
+            _stabBridgeActive = true;
+            _stabBridgeElapsed = 0f;
+            _stabBridgeFacing = _displayFacing;
+            _stabBridgeLastActionTime = s.ActionTime;
+            return;
+        }
+
+        if (!_stabBridgeActive) return;
+
+        if (!groundedStab || !facingContinuous || _displayFacing != _stabBridgeFacing
+            || s.ActionTime < _stabBridgeLastActionTime - 1e-4f)
+        {
+            _stabBridgeActive = false;
+            return;
+        }
+
+        if (!s.HitstopFrozen && dt > 0f)
+        {
+            _stabBridgeElapsed += dt;
+            _stabBridgeLastActionTime = s.ActionTime;
+        }
+
+        if (_stabBridgeElapsed >= StabBridgeDuration - 1e-4f)
+            _stabBridgeActive = false;
+    }
+
+    private float StabBridgeAlpha()
+    {
+        float u = MathHelper.Clamp(_stabBridgeElapsed / StabBridgeDuration, 0f, 1f);
+        return MathHelper.Lerp(StabBridgeStartAlpha, 1f, u);
+    }
+
+    // Stationary grounded charge support-foot constraint (§2B.5): picks the single support boot
+    // with reliable terrain beneath it, holds the choice stable via hysteresis, fades with overlay
+    // weight, and leaves the other knee free. Released immediately on motion, loss of support,
+    // air/run charge variants, attack release, or interruption.
+    private void ContributeChargeSupport(AnimationDocument anim, bool hasClip, bool locomotion,
+                                         string actKey, in CharacterAnimSample s)
+    {
+        bool eligible = hasClip
+            && !locomotion
+            && _supportBoneCount > 0
+            && s.Chunks != null
+            && s.Grounded
+            && s.GroundGap <= GroundLocomotionDriver.PreContactGap
+            && !s.HitRecoil
+            && s.Tag == AnimTag.None
+            && MathF.Abs(s.Velocity.X) <= GroundLocomotionDriver.WalkSpeedThreshold
+            && string.Equals(actKey, StandingChargeKey, StringComparison.Ordinal)
+            && _overlays.ActionWeight > 1e-3f;
+
+        if (!eligible)
+        {
+            _chargeSupportBone = -1;
+            return;
+        }
+
+        float sampleT = SampleT(anim, in s);
+        AnimationSampler.SampleSmooth(anim, sampleT, _kfA, _kfB, _kfC, _kfD, _scratch);
+        _overlays.Compose(_scratch);
+        int dir = s.Facing == 0 ? 1 : s.Facing;
+        Vector2 rootPos = s.Position;
+        if (BodyPath.TrySampleAnchor(anim, sampleT, out var com, out _))
+            rootPos += BodyPath.RootOffset(com, dir, _scale);
+        _scratch.ComputeWorld(Affine2.FromTRS(rootPos, 0f, new Vector2(dir * _scale, _scale)));
+
+        float expectedFloorY = s.Position.Y + 2f * PlayerCharacter.Radius + s.GroundGap;
+        Span<SupportSegment> treads = stackalloc SupportSegment[16];
+
+        int bestBone = -1;
+        float bestFloorY = 0f;
+        float bestScore = float.MaxValue;
+        for (int i = 0; i < _supportBoneCount; i++)
+        {
+            int b = _supportBones[i];
+            Vector2 foot = _scratch.WorldOf(b).Translation;
+            if (!TryFindReliableTread(s.Chunks, foot, expectedFloorY, s.Position.Y, treads,
+                                      out float treadY, out float lipPenalty))
+                continue;
+
+            float gap = MathF.Abs(treadY - foot.Y);
+            float floorDev = MathF.Abs(treadY - expectedFloorY);
+            float score = gap + 1.5f * floorDev + lipPenalty;
+            if (b == _chargeSupportBone) score -= 3f;
+            if (score < bestScore)
+            {
+                bestScore = score;
+                bestBone = b;
+                bestFloorY = treadY;
+            }
+        }
+
+        if (bestBone < 0)
+        {
+            _chargeSupportBone = -1;
+            return;
+        }
+
+        _chargeSupportBone = bestBone;
+        _chargeSupportFloorY = bestFloorY;
+        _chargeGround.Bones[0] = bestBone;
+        _chargeGround.Count = 1;
+        _chargeGround.FloorY = bestFloorY;
+        _chargeGround.Weight = _overlays.ActionWeight;
+        _frame.Constraints.Add(_chargeGround);
+    }
+
+    private static bool TryFindReliableTread(ChunkMap chunks, Vector2 foot, float expectedFloorY,
+                                             float bodyY, Span<SupportSegment> treads,
+                                             out float treadY, out float lipPenalty)
+    {
+        treadY = 0f;
+        lipPenalty = 0f;
+        int n = SupportQuery.QueryTreads(chunks, new Vector2(foot.X, expectedFloorY),
+                                         Chunk.TileSize * 1.5f, treads);
+        if (n <= 0) return false;
+
+        const float MaxFloorDev  = 10f;
+        const float MaxDropBelow = 14f;
+        const float MaxRiseAbove = 4f;
+        const float LipSlop      = 1.5f;
+
+        bool found = false;
+        float bestMetric = float.MaxValue;
+        for (int i = 0; i < n; i++)
+        {
+            ref readonly var seg = ref treads[i];
+            if (seg.Y < bodyY) continue;
+            float floorDev = MathF.Abs(seg.Y - expectedFloorY);
+            if (floorDev > MaxFloorDev) continue;
+            float dy = seg.Y - foot.Y;
+            if (dy < -MaxRiseAbove || dy > MaxDropBelow) continue;
+
+            float dxOut = foot.X < seg.X0 ? seg.X0 - foot.X
+                        : foot.X > seg.X1 ? foot.X - seg.X1
+                        : 0f;
+            if (dxOut > LipSlop) continue;
+
+            float pen = dxOut * 4f;
+            if (seg.CornerL && foot.X - seg.X0 < 2f) pen += 2f - MathF.Max(0f, foot.X - seg.X0);
+            if (seg.CornerR && seg.X1 - foot.X < 2f) pen += 2f - MathF.Max(0f, seg.X1 - foot.X);
+
+            float metric = floorDev + MathF.Abs(dy) * 0.5f + pen;
+            if (metric < bestMetric)
+            {
+                bestMetric = metric;
+                treadY = seg.Y;
+                lipPenalty = pen;
+                found = true;
+            }
+        }
+        return found;
+    }
 
     // The clip Type of an action's phase clip (ActionState.AnimationVariant).
     public static string VariantKey(string action, string variant) => action + "." + variant;

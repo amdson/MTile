@@ -3,6 +3,123 @@ using Microsoft.Xna.Framework;
 
 namespace MTile;
 
+// Three-phase hand charge timing cue (§2A), evaluated purely from sim state so both
+// rendering (GlowRenderer.DrawChargeGlint) and headless tests inspect the exact same
+// geometry, phase transitions, and colors without needing a GraphicsDevice.
+public enum ChargeCuePhase : byte { None, Building, Perfect, Overheld }
+
+public readonly struct ChargeCueState
+{
+    public readonly ChargeCuePhase Phase;
+    public readonly float RampProgress;     // u = clamp(t / ChargeRampSeconds, 0, 1)
+    public readonly float StoredFraction;   // RecoveryAction.ChargeFraction(t)
+    public readonly int   MarkCount;        // 4 during Building, 0 otherwise
+    public readonly float MarkRadius;       // 12 - 8u during Building
+    public readonly float MarkHalfLength;   // 1.8 during Building
+    public readonly float MarkHalfWidth;    // 0.7 during Building
+    public readonly float MarkAngleOffset;  // converges smoothly to 0 (cardinal axes) as u -> 1
+    public readonly float CenterHalfHeight; // Building: 1.45 -> 2.7; Overheld: 1.75
+    public readonly float CenterHalfWidth;
+    public readonly float GlintHalfX;       // Perfect: 7
+    public readonly float GlintHalfY;       // Perfect: 9
+    public readonly float GlintWaist;       // Perfect: 2.0
+    public readonly float AuraRadius;       // Building: soft glow; Perfect: 8; Overheld: 4
+    public readonly float AuraIntensity;    // Overheld: 0.65 steady
+    public readonly Color InkColor;         // Warm ink #382C24
+    public readonly Color CenterColor;
+    public readonly Color OuterColor;
+    public readonly Color AuraColor;
+
+    public bool Visible => Phase != ChargeCuePhase.None;
+
+    public static readonly Color WarmInk      = new(0x38, 0x2C, 0x24);
+    public static readonly Color HoneyGold    = new(0xE6, 0xB1, 0x54);
+    public static readonly Color AirOuterTint = new(0xC8, 0xB2, 0xE6);
+    public static readonly Color OverheldAmber = new(0xD9, 0x9E, 0x39);
+
+    private ChargeCueState(
+        ChargeCuePhase phase, float rampProgress, float storedFraction,
+        int markCount, float markRadius, float markHalfLength, float markHalfWidth, float markAngleOffset,
+        float centerHalfHeight, float centerHalfWidth,
+        float glintHalfX, float glintHalfY, float glintWaist,
+        float auraRadius, float auraIntensity,
+        Color inkColor, Color centerColor, Color outerColor, Color auraColor)
+    {
+        Phase = phase; RampProgress = rampProgress; StoredFraction = storedFraction;
+        MarkCount = markCount; MarkRadius = markRadius; MarkHalfLength = markHalfLength;
+        MarkHalfWidth = markHalfWidth; MarkAngleOffset = markAngleOffset;
+        CenterHalfHeight = centerHalfHeight; CenterHalfWidth = centerHalfWidth;
+        GlintHalfX = glintHalfX; GlintHalfY = glintHalfY; GlintWaist = glintWaist;
+        AuraRadius = auraRadius; AuraIntensity = auraIntensity;
+        InkColor = inkColor; CenterColor = centerColor; OuterColor = outerColor; AuraColor = auraColor;
+    }
+
+    public static ChargeCueState Evaluate(PlayerCharacter player)
+    {
+        if (player == null || player.CurrentAction is not RecoveryAction) return default;
+        var vars = player.CurrentActionVars;
+        return Evaluate(vars.Charging, vars.TimeInState, vars.IsGrounded);
+    }
+
+    public static ChargeCueState Evaluate(bool charging, float timeInState, bool isGrounded)
+    {
+        if (!charging) return default;
+
+        float t = MathF.Max(0f, timeInState);
+        float u = Math.Clamp(t / RecoveryAction.ChargeRampSeconds, 0f, 1f);
+        bool perfect = RecoveryAction.InSweetSpot(t);
+        bool overheld = t > RecoveryAction.ChargeRampSeconds + RecoveryAction.SweetSpotSeconds;
+        float stored = RecoveryAction.ChargeFraction(t);
+
+        if (perfect)
+        {
+            return new ChargeCueState(
+                ChargeCuePhase.Perfect, u, stored,
+                markCount: 0, markRadius: 0f, markHalfLength: 0f, markHalfWidth: 0f, markAngleOffset: 0f,
+                centerHalfHeight: 0f, centerHalfWidth: 0f,
+                glintHalfX: 7f, glintHalfY: 9f, glintWaist: 2.0f,
+                auraRadius: 8f, auraIntensity: 0.90f,
+                inkColor: WarmInk, centerColor: Color.White, outerColor: Color.White,
+                auraColor: new Color(255, 250, 232));
+        }
+
+        if (overheld)
+        {
+            const float overHalfH = 1.75f;
+            return new ChargeCueState(
+                ChargeCuePhase.Overheld, u, stored,
+                markCount: 0, markRadius: 0f, markHalfLength: 0f, markHalfWidth: 0f, markAngleOffset: 0f,
+                centerHalfHeight: overHalfH, centerHalfWidth: overHalfH * 0.78f,
+                glintHalfX: 0f, glintHalfY: 0f, glintWaist: 0f,
+                auraRadius: 4f, auraIntensity: 0.65f,
+                inkColor: WarmInk, centerColor: OverheldAmber, outerColor: OverheldAmber,
+                auraColor: OverheldAmber);
+        }
+
+        // Building (t < ChargeRampSeconds): four tapered marks closing onto the cardinal axes
+        // around a growing center diamond. Center color stays posture-independent; only the
+        // outer converging marks take a subtle cool tint in air (§2A.6).
+        float radius = 12f - 8f * u;
+        float centerH = MathHelper.Lerp(1.45f, 2.7f, u);
+        float centerW = centerH * 0.78f;
+        float angleOffset = MathHelper.PiOver4 * (1f - u);
+        Color centerCol = Color.Lerp(HoneyGold, new Color(255, 238, 178), 0.35f * u);
+        Color outerCol = isGrounded ? HoneyGold : Color.Lerp(HoneyGold, AirOuterTint, 0.55f);
+        float auraR = MathHelper.Lerp(3.5f, 6.5f, u);
+        float auraInt = MathHelper.Lerp(0.22f, 0.50f, u);
+
+        return new ChargeCueState(
+            ChargeCuePhase.Building, u, stored,
+            markCount: 4, markRadius: radius, markHalfLength: 1.8f, markHalfWidth: 0.7f,
+            markAngleOffset: angleOffset,
+            centerHalfHeight: centerH, centerHalfWidth: centerW,
+            glintHalfX: 0f, glintHalfY: 0f, glintWaist: 0f,
+            auraRadius: auraR, auraIntensity: auraInt,
+            inkColor: WarmInk, centerColor: centerCol, outerColor: outerCol,
+            auraColor: HoneyGold);
+    }
+}
+
 // The attack glow cluster: feeds a knife-anchored Trail from the animated blade
 // bone and renders the glowing slash/stab effect — either through the reaction–
 // diffusion GlowTrailField (primary player) or the lightweight GlowRenderer streak
@@ -102,9 +219,8 @@ public sealed class AttackGlowSystem
                     RenderActionGlow(cam, p.CurrentAction, p.CurrentActionVars);
         }
 
-        // Charge glow rides its own orb pass either way — it's a stationary circle on
-        // the body, not a motion streak, so the reaction–diffusion field (built for
-        // swept segments that linger) is the wrong tool for it.
+        // Charge cue rides its own inked hand-glint pass either way — it tracks the weapon
+        // hand with crisp timing shapes rather than a lingering motion-streak field.
         RenderChargeGlow(cam, player, _animator);
         RenderPulseGlow(cam, player);
         RenderBurstGlow(cam, player);
@@ -212,41 +328,25 @@ public sealed class AttackGlowSystem
         }
     }
 
-    // The stab-charge wind-up (RecoveryAction's ready posture): a circle of glow
-    // centred on the weapon hand (ChargeCenter) that intensifies and widens along the charge curve, snaps
-    // to a white flash through the release sweet spot, and dims to the settle level
-    // on an overhold. All inputs are sim state (vars.TimeInState is the charge
-    // clock), so the effect is deterministic and rollback-consistent; hue matches
-    // the stab the charge becomes (gold grounded / purple airborne).
+    // The stab-charge timing cue (§2A): three distinct inked shapes anchored to the drawn
+    // weapon hand (ChargeCenter) — four closing marks around a growing diamond during buildup,
+    // a crisp white four-point glint held steady through the perfect window, and a single
+    // steady amber diamond on overhold. Derived purely from sim state every draw so it stays
+    // deterministic and rollback-consistent for both players.
     private void RenderChargeGlow(Matrix cam, PlayerCharacter player, CharacterAnimator anim)
     {
-        if (player.CurrentAction is not RecoveryAction) return;
-        var vars = player.CurrentActionVars;
-        if (!vars.Charging) return;
-
-        float t = vars.TimeInState;
-        float f = RecoveryAction.ChargeFraction(t);
-        // Slow breath so the orb reads as building energy rather than a static decal.
-        float pulse = 0.92f + 0.08f * MathF.Sin(t * MathF.PI * 4f);
-        float aura  = PlayerCharacter.Radius * (1.1f + 1.2f * f) * pulse;
-        float core  = PlayerCharacter.Radius * (0.25f + 0.45f * f);
-        var   hue   = vars.IsGrounded ? Color.Goldenrod : Color.MediumPurple;
-        float inten = 0.25f + 0.55f * f;
-        if (RecoveryAction.InSweetSpot(t))
-        {
-            hue    = Color.White;
-            inten  = 1f;
-            aura  *= 1.25f;
-        }
-        _glow.DrawChargeOrb(cam, ChargeCenter(player, anim, _skeletonScale), aura, core, hue, inten);
+        var cue = ChargeCueState.Evaluate(player);
+        if (!cue.Visible) return;
+        _glow.DrawChargeGlint(cam, ChargeCenter(player, anim, _skeletonScale), in cue);
     }
 
     // Where the stab charge gathers: the weapon hand — the knife bone's origin on the
-    // drawn (live) pose — falling back to the body centre with no animator or no knife.
+    // DRAWN (live, TurnScale-squashed) pose — falling back to the body centre with no
+    // animator or no knife.
     internal static Vector2 ChargeCenter(PlayerCharacter player, CharacterAnimator anim, float scale)
     {
-        if (anim != null && anim.TryBoneOrigin(KnifeBone, RigRoot(player, anim, scale),
-                                               anim.DisplayFacing, out var hand))
+        if (anim != null && anim.TryDrawnBoneOrigin(KnifeBone, RigRoot(player, anim, scale),
+                                                    anim.DisplayFacing, out var hand))
             return hand;
         return player.Body.Position;
     }

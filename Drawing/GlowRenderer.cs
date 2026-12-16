@@ -157,10 +157,8 @@ public sealed class GlowRenderer
 
     // A stationary glowing orb — soft aura, whitened inner halo, hot sphere core — with a
     // thin ring at the aura rim so the glow reads as a deliberate CIRCLE, not just bloom.
-    // The stab-charge indicator (AttackGlowSystem.RenderChargeGlow); no trail, so it gets
-    // its own pass rather than piggybacking on a ribbon head. This is also what finally
-    // makes CoreSphere reachable outside the never-passed GlowCore.Sphere branch
-    // (BACKLOG 5.17).
+    // Used by PulseAction / BurstAction startup compression and detonation core flashes;
+    // stab charge uses the crisp inked hand glint (DrawChargeGlint) below.
     public void DrawChargeOrb(Matrix cam, Vector2 center, float auraRadius, float coreSize,
                               Color color, float intensity)
     {
@@ -179,6 +177,111 @@ public sealed class GlowRenderer
             float a = MathHelper.TwoPi * i / ringSegs;
             GlowDisc(center + new Vector2(MathF.Cos(a), MathF.Sin(a)) * auraRadius,
                      dabR, ringCol, segments: 8);
+        }
+        _prims.End();
+    }
+
+    // Two-triangle filled diamond oriented along `axis` (unit) with half-length `halfLen`
+    // along `axis` and half-width `halfWid` perpendicular to it.
+    private void FilledDiamond(Vector2 center, Vector2 axis, float halfLen, float halfWid, Color color)
+    {
+        if (halfLen <= 0.01f || halfWid <= 0.01f) return;
+        var perp = new Vector2(-axis.Y, axis.X);
+        Vector2 p0 = center + axis * halfLen;
+        Vector2 p1 = center + perp * halfWid;
+        Vector2 p2 = center - axis * halfLen;
+        Vector2 p3 = center - perp * halfWid;
+        _prims.Triangle(p0, p1, p2, color);
+        _prims.Triangle(p0, p2, p3, color);
+    }
+
+    // Ink-edged diamond: outer diamond in `inkColor`, then an inset inner fill in `fillColor`
+    // leaving a crisp `inkEdge` world-unit border around the contour.
+    private void InkedDiamond(Vector2 center, Vector2 axis, float halfLen, float halfWid,
+                              Color inkColor, Color fillColor, float inkEdge = 0.45f)
+    {
+        FilledDiamond(center, axis, halfLen, halfWid, inkColor);
+        float insetLen = MathF.Min(inkEdge, halfLen * 0.45f);
+        float insetWid = MathF.Min(inkEdge, halfWid * 0.50f);
+        FilledDiamond(center, axis, halfLen - insetLen, halfWid - insetWid, fillColor);
+    }
+
+    // Concave four-point glint star aligned to the cardinal axes (8 triangles fanning from
+    // center so there are no overlapping internal seams), drawn with an outer warm-ink edge
+    // and an inset bright core.
+    private void FilledFourPointGlint(Vector2 center, float halfX, float halfY, float waist, Color color)
+    {
+        if (halfX <= 0.05f || halfY <= 0.05f || waist <= 0.02f) return;
+        Vector2 t  = center + new Vector2(0f, -halfY);
+        Vector2 b  = center + new Vector2(0f,  halfY);
+        Vector2 r  = center + new Vector2( halfX, 0f);
+        Vector2 l  = center + new Vector2(-halfX, 0f);
+        Vector2 ne = center + new Vector2( waist, -waist);
+        Vector2 se = center + new Vector2( waist,  waist);
+        Vector2 sw = center + new Vector2(-waist,  waist);
+        Vector2 nw = center + new Vector2(-waist, -waist);
+        _prims.Triangle(center, t,  ne, color);
+        _prims.Triangle(center, ne, r,  color);
+        _prims.Triangle(center, r,  se, color);
+        _prims.Triangle(center, se, b,  color);
+        _prims.Triangle(center, b,  sw, color);
+        _prims.Triangle(center, sw, l,  color);
+        _prims.Triangle(center, l,  nw, color);
+        _prims.Triangle(center, nw, t,  color);
+    }
+
+    private void InkedFourPointGlint(Vector2 center, float halfX, float halfY, float waist,
+                                     Color inkColor, Color fillColor, float inkEdge = 0.45f)
+    {
+        FilledFourPointGlint(center, halfX, halfY, waist, inkColor);
+        // Scale tip inset along each ray to preserve a uniform ~inkEdge perpendicular border.
+        float insetY = MathF.Min(halfY * 0.45f, inkEdge * MathF.Sqrt(1f + (halfY / MathF.Max(waist, 0.25f)) * (halfY / MathF.Max(waist, 0.25f))) * 0.45f);
+        float insetX = MathF.Min(halfX * 0.45f, inkEdge * MathF.Sqrt(1f + (halfX / MathF.Max(waist, 0.25f)) * (halfX / MathF.Max(waist, 0.25f))) * 0.45f);
+        float insetW = MathF.Min(waist * 0.45f, inkEdge * 1.15f);
+        FilledFourPointGlint(center, halfX - insetX, halfY - insetY, waist - insetW, fillColor);
+    }
+
+    // Three-phase hand charge cue (§2A): soft additive light first, then all solid ink-edged
+    // marks batched together in one AlphaBlend pass so dark ink contours read clearly over
+    // bright skies and backdrops. Portable DesktopGL + KNI (BasicEffect + VertexPositionColor).
+    public void DrawChargeGlint(Matrix cam, Vector2 center, in ChargeCueState cue)
+    {
+        if (!cue.Visible) return;
+
+        if (cue.AuraRadius > 0.1f && cue.AuraIntensity > 0f)
+        {
+            _prims.Begin(cam, PrimitiveType.TriangleList, BlendState.Additive);
+            GlowDisc(center, cue.AuraRadius, cue.AuraColor * (0.55f * cue.AuraIntensity));
+            GlowDisc(center, cue.AuraRadius * 0.5f,
+                     Color.Lerp(cue.AuraColor, Color.White, 0.35f) * (0.65f * cue.AuraIntensity));
+            _prims.End();
+        }
+
+        _prims.Begin(cam, PrimitiveType.TriangleList, BlendState.AlphaBlend);
+        switch (cue.Phase)
+        {
+            case ChargeCuePhase.Building:
+                for (int i = 0; i < cue.MarkCount; i++)
+                {
+                    float angle = cue.MarkAngleOffset + i * MathHelper.PiOver2;
+                    var dir = new Vector2(MathF.Cos(angle), MathF.Sin(angle));
+                    Vector2 markCenter = center + dir * cue.MarkRadius;
+                    InkedDiamond(markCenter, dir, cue.MarkHalfLength, cue.MarkHalfWidth,
+                                 cue.InkColor, cue.OuterColor, inkEdge: 0.4f);
+                }
+                InkedDiamond(center, Vector2.UnitY, cue.CenterHalfHeight, cue.CenterHalfWidth,
+                             cue.InkColor, cue.CenterColor, inkEdge: 0.45f);
+                break;
+
+            case ChargeCuePhase.Perfect:
+                InkedFourPointGlint(center, cue.GlintHalfX, cue.GlintHalfY, cue.GlintWaist,
+                                    cue.InkColor, cue.CenterColor, inkEdge: 0.45f);
+                break;
+
+            case ChargeCuePhase.Overheld:
+                InkedDiamond(center, Vector2.UnitY, cue.CenterHalfHeight, cue.CenterHalfWidth,
+                             cue.InkColor, cue.CenterColor, inkEdge: 0.45f);
+                break;
         }
         _prims.End();
     }

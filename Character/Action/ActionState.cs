@@ -101,7 +101,7 @@ public abstract class ActionState
 
     public abstract void Update(EnvironmentContext ctx, PlayerAbilityState abilities, ref ActionVars vars);
 
-    // Declare this frame's world-space overlay shapes (charge dots, rings, cell
+    // Declare this frame's world-space overlay shapes (shield arcs, rings, cell
     // flashes) into the frame's TelegraphList. Render-only: Game1 calls it once per
     // rendered frame, Drawing/TelegraphRenderer draws the list. Never touches a
     // SpriteBatch — see Presentation/TelegraphList.cs.
@@ -431,9 +431,9 @@ public class RecoveryAction : ActionState
     public override string AnimationVariant(in ActionVars vars)
         => !vars.Charging ? null : vars.IsGrounded ? "Charge" : "ChargeAir";
 
-    // Inside the full-charge release window? Shared by the telegraph dot and the
-    // render-side charge glow (AttackGlowSystem) so the flash and the curve can
-    // never disagree about where the sweet spot is.
+    // Inside the full-charge release window? Shared by the render-side hand charge
+    // cue (AttackGlowSystem) and motion FX so the glint and the curve can never
+    // disagree about where the sweet spot is.
     public static bool InSweetSpot(float t)
         => t >= ChargeRampSeconds && t <= ChargeRampSeconds + SweetSpotSeconds;
 
@@ -484,7 +484,7 @@ public class RecoveryAction : ActionState
         if (ChargeInputLive(ctx) && !vars.Charging)
         {
             vars.Charging    = true;
-            vars.TimeInState = 0f;   // charge clock — drives the curve + pulse indicator
+            vars.TimeInState = 0f;   // charge clock — drives the curve + hand charge cue
             vars.IsGrounded  = ctx.GroundedForActions;
             vars.Facing      = ab.Facing == 0 ? 1 : ab.Facing;
         }
@@ -547,19 +547,7 @@ public class RecoveryAction : ActionState
 
     public override void Telegraph(TelegraphList t, PhysicsBody body, in ActionVars vars)
     {
-        // Wind-up indicator (the old ReadyAction visual): pulsing dot offset
-        // toward facing, colored by posture. Nothing drawn for a bare countdown.
-        // The dot grows with the charge fraction and flashes white through the
-        // sweet spot — the release-timing cue the whole curve exists for.
-        if (!vars.Charging) return;
-        const float ArcR = PlayerCharacter.Radius * 1.5f;
-        float pulse  = MathF.Sin(vars.TimeInState * MathF.PI * 4f) * 0.5f + 0.5f;
-        float offset = ArcR * 0.5f * pulse;
-        var pos = body.Position + new Vector2(vars.Facing * offset, 0f);
-        float f = ChargeFraction(vars.TimeInState);
-        bool sweet = InSweetSpot(vars.TimeInState);
-        var color = sweet ? Color.White
-                          : (vars.IsGrounded ? Color.Red : Color.DeepSkyBlue) * 0.7f;
-        t.Rect(pos, 3f + 3f * f, color);
+        // Normal-play charge timing is drawn on the weapon hand by AttackGlowSystem
+        // (three-phase glint cue); no body-side rectangle is emitted here.
     }
 }

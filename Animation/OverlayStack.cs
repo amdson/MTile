@@ -76,11 +76,26 @@ public sealed class OverlayStack
     // upper-body stiffness ramp) and whether an action clip is currently bound (vs fading).
     public float        ActionWeight => _slots[0].Weight;
     public bool         ActionBound  => _slots[0].Clip != null;
+    public string       ActionKey    => _slots[0].Key;
     // The bound action clip's region (meaningful only while ActionBound).
     public AnimRegion   ActionRegion => _slots[0].Clip?.Region ?? AnimRegion.UpperBody;
     // The raw action-overlay pose (authored attack trajectory at its τ, full weight, no pose
     // smoothing) — for hosts anchoring effects to the full authored motion (the slash glow).
     public SkeletonPose ActionPose   => _slots[0].Pose;
+
+    // Blend the freshly-sampled Action slot pose (slot 0) from an outgoing saved pose toward
+    // this frame's newly sampled clip pose BEFORE composition. Called at most once per frame
+    // after Update (never inside the solver) so Compose, ActionPose, aim capture, and hand
+    // attachments all see the same bridged pose.
+    public void BlendActionPoseFrom(SkeletonPose fromPose, float targetAlpha)
+    {
+        var slot = _slots[0];
+        if (slot.Clip == null || fromPose == null) return;
+        float t = MathHelper.Clamp(targetAlpha, 0f, 1f);
+        if (t >= 1f) return;
+        for (int i = 0; i < _rig.Count; i++)
+            slot.Pose.Local[i] = BoneTransform.Lerp(fromPose.Local[i], slot.Pose.Local[i], t);
+    }
 
     public void AppendAttachments(List<AttachmentSample> output)
     {
