@@ -20,17 +20,21 @@ public sealed class CreativeMode
 {
     public bool Active { get; private set; }
     public TileType Material { get; private set; } = TileType.Stone;
+    public bool PaintWater { get; private set; }
     public int Brush { get; private set; } = 1;     // odd square side, in cells
     public int UnsavedEdits { get; private set; }
 
+    private static readonly Color WaterSwatch = new(46, 128, 210);
     private static readonly TileType[] Materials =
-        { TileType.Stone, TileType.Dirt, TileType.Sand, TileType.Foam, TileType.Hardened, TileType.Root };
-    private static readonly Keys[] MaterialKeys = { Keys.D1, Keys.D2, Keys.D3, Keys.D4, Keys.D5, Keys.D6 };
+        { TileType.Stone, TileType.Dirt, TileType.Sand, TileType.Foam, TileType.Hardened, TileType.Root,
+          TileType.Wood, TileType.Leaves, TileType.Planks, TileType.Cobblestone };
+    private static readonly Keys[] MaterialKeys =
+        { Keys.D1, Keys.D2, Keys.D3, Keys.D4, Keys.D5, Keys.D6, Keys.D7, Keys.D8, Keys.D9, Keys.D0 };
     private const int MaxBrush = 9;
     private const float PanSpeed = 700f;            // screen px/s; divided by zoom
     private const float MinZoom = 0.25f, MaxZoom = 6f;
 
-    private readonly record struct Edit(int Gtx, int Gty, TileState State, TileType Type);
+    private readonly record struct Edit(int Gtx, int Gty, TileState State, TileType Type, byte Fluid);
     private readonly List<List<Edit>> _undo = new();
     private List<Edit> _stroke;
     private readonly HashSet<(int, int)> _strokeCells = new();
@@ -67,7 +71,8 @@ public sealed class CreativeMode
         bool shift = k.IsKeyDown(Keys.LeftShift) || k.IsKeyDown(Keys.RightShift);
 
         for (int i = 0; i < Materials.Length; i++)
-            if (Pressed(MaterialKeys[i])) Material = Materials[i];
+            if (Pressed(MaterialKeys[i])) { Material = Materials[i]; PaintWater = false; }
+        if (Pressed(Keys.OemMinus)) PaintWater = true;
         if (Pressed(Keys.OemCloseBrackets)) Brush = Math.Min(MaxBrush, Brush + 2);
         if (Pressed(Keys.OemOpenBrackets))  Brush = Math.Max(1, Brush - 2);
 
@@ -119,7 +124,7 @@ public sealed class CreativeMode
                 float t = steps == 0 ? 1f : s / (float)steps;
                 int cx = (int)MathF.Round(MathHelper.Lerp(from.x, _hover.x, t));
                 int cy = (int)MathF.Round(MathHelper.Lerp(from.y, _hover.y, t));
-                Stamp(sim.Chunks, cx, cy, paint ? TileState.Solid : TileState.Empty);
+                Stamp(sim.Chunks, cx, cy, paint);
             }
             _lastCell = _hover;
         }
@@ -129,7 +134,7 @@ public sealed class CreativeMode
         _prevMouse = m;
     }
 
-    private void Stamp(ChunkMap map, int cx, int cy, TileState state)
+    private void Stamp(ChunkMap map, int cx, int cy, bool paint)
     {
         int r = Brush / 2;
         for (int x = cx - r; x <= cx + r; x++)
@@ -137,8 +142,21 @@ public sealed class CreativeMode
             {
                 var prevState = map.GetCellState(x, y) == TileState.Solid ? TileState.Solid : TileState.Empty;
                 var prevType  = map.GetCellType(x, y);
-                if (!map.EditorSetCell(x, y, state, Material)) continue;
-                if (_strokeCells.Add((x, y))) _stroke.Add(new Edit(x, y, prevState, prevType));
+                byte prevFluid = map.GetCellFluid(x, y);
+                bool changed;
+                if (paint)
+                {
+                    changed = PaintWater
+                        ? map.EditorSetFluid(x, y, Fluid.SourceCell)
+                        : map.EditorSetCell(x, y, TileState.Solid, Material);
+                }
+                else
+                {
+                    changed  = map.EditorSetCell(x, y, TileState.Empty, Material);
+                    changed |= map.EditorSetFluid(x, y, Fluid.None);
+                }
+                if (!changed) continue;
+                if (_strokeCells.Add((x, y))) _stroke.Add(new Edit(x, y, prevState, prevType, prevFluid));
                 UnsavedEdits++;
             }
     }
@@ -159,7 +177,9 @@ public sealed class CreativeMode
         for (int i = stroke.Count - 1; i >= 0; i--)
         {
             var e = stroke[i];
-            if (map.EditorSetCell(e.Gtx, e.Gty, e.State, e.Type)) UnsavedEdits++;
+            bool changed  = map.EditorSetCell(e.Gtx, e.Gty, e.State, e.Type);
+            changed |= map.EditorSetFluid(e.Gtx, e.Gty, e.Fluid);
+            if (changed) UnsavedEdits++;
         }
     }
 
@@ -195,7 +215,7 @@ public sealed class CreativeMode
         int r = Brush / 2;
         var origin = new Vector2((_hover.x - r) * ts, (_hover.y - r) * ts);
         float side = Brush * ts;
-        var fill = TilePalette.BaseColor(Material);
+        var fill = PaintWater ? WaterSwatch : TilePalette.BaseColor(Material);
         sb.Draw(pixel, origin, null, fill * 0.35f, 0f, Vector2.Zero, new Vector2(side, side), SpriteEffects.None, 0f);
         float w = 2f / camera.Zoom;
         sb.Draw(pixel, origin, null, Color.White, 0f, Vector2.Zero, new Vector2(side, w), SpriteEffects.None, 0f);
@@ -207,20 +227,27 @@ public sealed class CreativeMode
 
     public void DrawHud(SpriteBatch sb, SpriteFont font, Texture2D pixel, int viewportWidth)
     {
-        string title = $"CREATIVE   {Material}   brush {Brush}x{Brush}   cell {_hover.x},{_hover.y}"
+        string matName = PaintWater ? "Water" : Material.ToString();
+        string title = $"CREATIVE   {matName}   brush {Brush}x{Brush}   cell {_hover.x},{_hover.y}"
                      + (UnsavedEdits > 0 ? $"   {UnsavedEdits} unsaved" : "   saved");
-        const string help = "LMB paint  RMB erase  1-6 material  [ ] brush  wheel zoom  WASD/MMB pan  "
+        const string help = "LMB paint  RMB erase  1-0 material  - water  [ ] brush  wheel zoom  WASD/MMB pan  "
                           + "Ctrl+Z undo  T teleport  Ctrl+S save level  Tab play";
         var pos = new Vector2(MathF.Max(8f, (viewportWidth - font.MeasureString(help).X) / 2f), 8f);
         // Material swatches, the selected one outlined.
         for (int i = 0; i < Materials.Length; i++)
         {
             var at = new Rectangle((int)pos.X + i * 26, (int)pos.Y, 22, 22);
-            if (Materials[i] == Material) sb.Draw(pixel, new Rectangle(at.X - 2, at.Y - 2, 26, 26), Color.White);
+            if (!PaintWater && Materials[i] == Material) sb.Draw(pixel, new Rectangle(at.X - 2, at.Y - 2, 26, 26), Color.White);
             sb.Draw(pixel, at, TilePalette.BaseColor(Materials[i]));
-            sb.DrawString(font, (i + 1).ToString(), new Vector2(at.X + 7, at.Y + 3), Color.Black);
+            sb.DrawString(font, ((i + 1) % 10).ToString(), new Vector2(at.X + 7, at.Y + 3), Color.Black);
         }
-        var text = pos + new Vector2(Materials.Length * 26 + 12, 3);
+        // Water source swatch ('-' key).
+        var wat = new Rectangle((int)pos.X + Materials.Length * 26, (int)pos.Y, 22, 22);
+        if (PaintWater) sb.Draw(pixel, new Rectangle(wat.X - 2, wat.Y - 2, 26, 26), Color.White);
+        sb.Draw(pixel, wat, WaterSwatch);
+        sb.DrawString(font, "~", new Vector2(wat.X + 6, wat.Y + 3), Color.White);
+
+        var text = pos + new Vector2((Materials.Length + 1) * 26 + 12, 3);
         sb.DrawString(font, title, text + Vector2.One, Color.Black);
         sb.DrawString(font, title, text, UnsavedEdits > 0 ? Color.Orange : Color.LightGreen);
         var helpPos = pos + new Vector2(0, 30);

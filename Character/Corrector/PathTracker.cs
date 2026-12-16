@@ -44,11 +44,15 @@ public struct PathTrackSettings
     public int     H;
     public float   Dt;
     public Vector2 Origin;          // body position
+    public Vector2 Vel0;            // body velocity relative to support surface (for soft hover damping)
     public float   ArcStart;        // the body's arc position on the polyline (0 when it IS vertex 0; may be < 0)
     public int     VertexCount;     // polyline vertices in s.BeadVerts (< 2: no path)
     public float   Band;            // perpendicular following tolerance
     public float   ArcSpeedCap;     // hard cap on along-path speed; ∞ = none
     public float   HoverLineY;      // no path: band rows on y around this line; NaN = none
+    public float   HoverY;          // continuous C-space hover target when HoverCenter is true; NaN = none
+    public float   HoverDownMaxAccel; // downward accel cap for soft hover settling (≤ 1g: no suction)
+    public bool    HoverCenter;     // emit critically-damped soft centerline rows inside the band
     public Vector2 FallbackTangent; // progress direction when there is no path
     public int     WallRows;        // rows already in s.Rows (terrain clearance)
     public int     Iterations;      // CorrectionSolver inner iterations
@@ -64,6 +68,30 @@ public static class PathTracker
     private const int   ExactSweepCount    = 3;      // exact coordinate sweeps after the gradient solve
     public  const float HingeWeight        = 1e6f;   // the solver's stiffness constant
     public  const float ProgressHingeScale = 0.02f;
+    // Soft hover-centering inside the ±Band dead-zone (50× softer than hard
+    // wall/band rows so obstacles always win, strong enough to damp zero-g drift).
+    public  const float CenterHingeScale   = 0.02f;
+    private const float HoverOmega         = 24f;    // rad/s (τ = 42 ms, critically damped ζ = 1)
+    private const float HoverUpMaxAccel    = 2400f;  // px/s² upward cap for soft settling
+
+    // Critically-damped exponential settling profile from (e0, v0) toward 0,
+    // with asymmetric acceleration caps (downward ≤ 1g so descending to hover
+    // never pulls faster than gravity). Unconditionally stable at any dt.
+    private static void ComputeCenterProfile(float e0, float v0, float dt, float maxDownAccel,
+                                             Span<float> eCmd)
+    {
+        float e = e0, v = v0;
+        float decay = MathF.Exp(-HoverOmega * dt);
+        float downCap = maxDownAccel > 0f ? maxDownAccel : Simulation.WorldGravityY;
+        for (int T = 0; T < eCmd.Length; T++)
+        {
+            float vExact = (v - HoverOmega * (v + HoverOmega * e) * dt) * decay;
+            float aEff = Math.Clamp((vExact - v) / dt, -HoverUpMaxAccel, downCap);
+            v += aEff * dt;
+            e += v * dt;
+            eCmd[T] = e;
+        }
+    }
 
     // Half a lattice cell: the following tolerance every path tracker uses —
     // the path's resolution, not a clearance (the tiles are the wall rows).
@@ -138,6 +166,7 @@ public static class PathTracker
         // Each tick's own projection, before the bead's forward-only clamp:
         // negative = behind vertex 0, on the first segment's backward extension.
         Span<float>   rawS  = stackalloc float[H];
+        Span<float>   eCmd  = stackalloc float[H];
 
         for (int pass = 0; pass < BeadPasses; pass++)
         {
@@ -178,6 +207,33 @@ public static class PathTracker
                     s.Rows[rowCount++] = wall[i];
             }
 
+            // Soft critically-damped hover settling profile inside the ±band
+            // dead-zone (eliminates zero-g vertical ping-pong on flat ground and
+            // after landings/vaults while staying 50× softer than hard rows).
+            bool doCenter = set.HoverCenter && (havePath || hoverLine);
+            if (doCenter)
+            {
+                if (havePath)
+                {
+                    PointAt(s.BeadVerts, s.BeadArc, nv, set.ArcStart, out var q0, out var t0);
+                    var n0 = new Vector2(-t0.Y, t0.X);
+                    if (n0.Y < 0f) n0 = -n0;
+                    // On flat segments where continuous HoverY lies inside the cell's band,
+                    // center on HoverY rather than the quantized lattice cell center so
+                    // starting/stopping and cell boundaries never cause a height kick.
+                    var q0Target = (MathF.Abs(t0.Y) < 0.05f && !float.IsNaN(set.HoverY)
+                                    && MathF.Abs(set.HoverY - q0.Y) <= band + 0.05f)
+                        ? new Vector2(q0.X, set.HoverY) : q0;
+                    float e0 = Vector2.Dot(set.Origin - q0Target, n0);
+                    float v0 = Vector2.Dot(set.Vel0, n0);
+                    ComputeCenterProfile(e0, v0, dt, set.HoverDownMaxAccel, eCmd);
+                }
+                else
+                {
+                    ComputeCenterProfile(set.Origin.Y - set.HoverLineY, set.Vel0.Y, dt, set.HoverDownMaxAccel, eCmd);
+                }
+            }
+
             for (int T = 0; T < H; T++)
             {
                 Vector2 delta = pass == 0 ? Vector2.Zero : s.TrackDelta[T];
@@ -203,6 +259,16 @@ public static class PathTracker
                     {
                         s.Rows[rowCount++] = new ClearanceRow { Tick = T, Normal = n,  Depth = -band - e, HingeScale = 1f, Reference = true };
                         s.Rows[rowCount++] = new ClearanceRow { Tick = T, Normal = -n, Depth = e - band,  HingeScale = 1f, Reference = true };
+                        if (doCenter)
+                        {
+                            var nDown = n.Y < 0f ? -n : n;
+                            var qTarget = (MathF.Abs(t.Y) < 0.05f && !float.IsNaN(set.HoverY)
+                                           && MathF.Abs(set.HoverY - q.Y) <= band + 0.05f)
+                                ? new Vector2(q.X, set.HoverY) : q;
+                            float eFree = Vector2.Dot(pT - qTarget, nDown) - Vector2.Dot(delta, nDown);
+                            s.Rows[rowCount++] = new ClearanceRow { Tick = T, Normal =  nDown, Depth = eCmd[T] - eFree, HingeScale = CenterHingeScale, Reference = true };
+                            s.Rows[rowCount++] = new ClearanceRow { Tick = T, Normal = -nDown, Depth = eFree - eCmd[T], HingeScale = CenterHingeScale, Reference = true };
+                        }
                     }
                     if (arcSpeed)
                     {
@@ -219,6 +285,11 @@ public static class PathTracker
                     float e = s.DeliverySamples[T].Pos.Y - set.HoverLineY;
                     s.Rows[rowCount++] = new ClearanceRow { Tick = T, Normal = new Vector2(0f, 1f),  Depth = -band - e, HingeScale = 1f, Reference = true };
                     s.Rows[rowCount++] = new ClearanceRow { Tick = T, Normal = new Vector2(0f, -1f), Depth = e - band,  HingeScale = 1f, Reference = true };
+                    if (doCenter)
+                    {
+                        s.Rows[rowCount++] = new ClearanceRow { Tick = T, Normal = new Vector2(0f, 1f),  Depth = eCmd[T] - e, HingeScale = CenterHingeScale, Reference = true };
+                        s.Rows[rowCount++] = new ClearanceRow { Tick = T, Normal = new Vector2(0f, -1f), Depth = e - eCmd[T], HingeScale = CenterHingeScale, Reference = true };
+                    }
                 }
             }
             rowCount = policy.AddRows(s, H, dt, pass, rowCount);
@@ -242,11 +313,25 @@ public static class PathTracker
             if (policy.ProgressAuthority(s, tLast, out float capAlong))
             {
                 int T9 = H - 1;
-                s.Rows[rowCount++] = new ClearanceRow
+                float progDepth = capAlong * dt * dt * (T9 + 1) * (T9 + 2) * 0.5f;
+                // Never ask Progress for more displacement than ArcSpeedCap allows:
+                // otherwise Progress stays perpetually unsatisfied at walk speed and
+                // pushes Drive past ArcSpeed, triggering a tug-of-war with Redirect.
+                if (arcSpeed)
                 {
-                    Tick = T9, Normal = tLast, HingeScale = ProgressHingeScale,
-                    Depth = capAlong * dt * dt * (T9 + 1) * (T9 + 2) * 0.5f,
-                };
+                    Vector2 delta9 = pass == 0 ? Vector2.Zero : s.TrackDelta[T9];
+                    float sFree9 = beadS[T9] - set.ArcStart - Vector2.Dot(delta9, beadT[T9]);
+                    float legal = MathF.Max(0f, set.ArcSpeedCap * (T9 + 1) * dt - sFree9);
+                    progDepth = MathF.Min(progDepth, legal);
+                }
+                if (progDepth > 1e-5f)
+                {
+                    s.Rows[rowCount++] = new ClearanceRow
+                    {
+                        Tick = T9, Normal = tLast, HingeScale = ProgressHingeScale,
+                        Depth = progDepth,
+                    };
+                }
             }
 
             pr.H = H; pr.Dt = dt;
@@ -293,20 +378,23 @@ public static class PathTracker
         var body = ctx.Body;
         float dt = ctx.Dt;
         int H = Math.Min(Horizon, BallisticPredictor.MaxHorizon);
-        FreeRollout(s, body, ctx.Gravity, H, dt);
+        FreeRollout(s, body, ctx.Gravity + ctx.ExternalAccel, H, dt);
         HoldSamples(s, body, H, floorY, grounded);
         // The path is guidance; the tiles are the constraint (LatticeTracker's
         // wall rows, same margin).
         int wallRows = ClearanceConstraintBuilder.Build(ctx.Chunks, body.Polygon, s.DeliverySamples, H,
             LatticePathPlanner.Clearance, ClearanceConstraintBuilder.DefaultDeepViolation, s.Rows, out _);
         wallRows = Math.Min(wallRows, ClearanceConstraintBuilder.MaxEvents - (3 * H + 1));
+        float arcStart = nv >= 2 ? ProjectArc(s.BeadVerts, s.BeadArc, nv, body.Position) : 0f;
+        Vector2 fallbackT = Vector2.Zero;
+        if (nv >= 2) PointAt(s.BeadVerts, s.BeadArc, nv, arcStart, out _, out fallbackT);
         var set = new PathTrackSettings
         {
-            H = H, Dt = dt, Origin = body.Position, VertexCount = nv,
+            H = H, Dt = dt, Origin = body.Position, ArcStart = arcStart, VertexCount = nv,
             Band = FollowBand(cfg),
             ArcSpeedCap = float.PositiveInfinity,
             HoverLineY  = float.NaN,
-            FallbackTangent = nv >= 2 ? Vector2.Normalize(s.BeadVerts[1] - s.BeadVerts[0]) : Vector2.Zero,
+            FallbackTangent = fallbackT,
             WallRows = wallRows,
             Iterations = cfg.FoldIterations,
         };
@@ -384,6 +472,10 @@ public static class PathTracker
     // Returns the vertex count in s.BeadVerts; totalArc = the full clip's
     // retargeted length (for deriving a pace from an authored duration).
     public const int ClipPathSamples = 24;
+    // Penetration tolerance (px) for IsPolylineClear: ignores tiny flush wall/floor
+    // grazes at maneuver start while catching any real obstacle (ceiling, overhang,
+    // hanging block) intersecting the authored clip.
+    public const float ClipGrazeTolerance = 1.0f;
 
     public static int BuildClipPolyline(CorrectorScratch s, Vector2 origin,
         HermiteClipDocument clip, in ReferenceFrame frame, out float totalArc)
@@ -415,5 +507,71 @@ public static class PathTracker
             AppendVertex(s, ref nv, end + dir * ahead);
         }
         return nv;
+    }
+
+    // C-space filter for an authored clip polyline: true when every vertex after
+    // `origin` stays clear of solid C-obstacles (within `grazeTolerance`).
+    public static bool IsPolylineClear(ChunkMap chunks, Polygon body,
+        ReadOnlySpan<Vector2> verts, int nv, float grazeTolerance = ClipGrazeTolerance)
+    {
+        var template = CObstacleTemplate.For(body);
+        for (int i = 1; i < nv; i++)
+            if (template.Penetration(chunks, verts[i]) > grazeTolerance)
+                return false;
+        return true;
+    }
+
+    // Clip-first, C-space lattice fallback for any preset Hermite clip:
+    //   1. Retarget the authored clip and filter its remaining path in C-space.
+    //   2. Clear → keep the exact preset clip (zero lattice work, exact animation sync).
+    //   3. Obstructed → fall back to the existing LatticePathPlanner.Solve along
+    //      `fallbackDir` in real C-space (writes the planned samples into s.LatticePath
+    //      and loads the polyline into s.BeadVerts; returns `latticeCount` so the caller
+    //      can inspect where the plan goes).
+    //   4. Blocked (Solve returns < 2 samples) → keep the original clip for an honest
+    //      bonk until state timeout (`usedFallback = false`).
+    public static int BuildClipOrFallback(
+        ChunkMap chunks, Polygon body, CorrectorScratch s, Vector2 origin, Vector2 velocity,
+        HermiteClipDocument clip, in ReferenceFrame frame,
+        Vector2 fallbackDir, bool hover, float hoverOffset, float riseCost, float recoverCost,
+        out float totalArc, out int latticeCount, out bool usedFallback,
+        float lookahead = 0f)
+    {
+        int clipNv = BuildClipPolyline(s, origin, clip, frame, out totalArc);
+        if (IsPolylineClear(chunks, body, s.BeadVerts, clipNv))
+        {
+            latticeCount = 0;
+            usedFallback = false;
+            return clipNv;
+        }
+
+        latticeCount = s.Lattice.Solve(chunks, body, origin, velocity,
+            fallbackDir, hover, hoverOffset, riseCost, recoverCost,
+            s.LatticePath, out _, out _, lookahead);
+        if (latticeCount >= 2)
+        {
+            int nv = BeginPolyline(s, s.LatticePath[0].Pos);
+            for (int i = 1; i < latticeCount; i++) AppendVertex(s, ref nv, s.LatticePath[i].Pos);
+            if (nv >= 2)
+            {
+                usedFallback = true;
+                return nv;
+            }
+        }
+        else if (latticeCount == 1)
+        {
+            int nv = BeginPolyline(s, origin);
+            AppendVertex(s, ref nv, s.LatticePath[0].Pos);
+            if (nv >= 2)
+            {
+                usedFallback = true;
+                return nv;
+            }
+        }
+
+        // No route from the planner: keep the clip so the body makes an honest bonk
+        // until timeout rather than dropping limply.
+        usedFallback = false;
+        return clipNv;
     }
 }

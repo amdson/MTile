@@ -59,7 +59,7 @@ public static class SnapperFigure
     /// <paramref name="time"/>: seconds; drives sway / flashing only. Allocates a Pose: cache per quantised args if hot.
     /// </summary>
     public static Pose Build(State pose, float growth01, float lean, float rearm01,
-                             RootFace rootFace, Color team, float time)
+                             RootFace rootFace, Color team, float time, float? aimAngle = null)
     {
         var b = new Builder(rootFace, pose == State.Dormant);
         growth01 = MathHelper.Clamp(growth01, 0f, 1f);
@@ -84,16 +84,31 @@ public static class SnapperFigure
                 // positional shake is 3x that (~6.7 Hz) so one WindupLoop tiles both exactly.
                 float shake = MathF.Sin(time * 3f * PulseOmega) * 0.5f;
                 float pulse = 0.5f + 0.5f * MathF.Sin(time * PulseOmega);
-                float nx = -dir * 4.0f * g + shake;
-                Plant(b, team, g, nx: nx, hf: 0.9f, phi: up - dir * 0.55f, open: 1.0f, armed: 1f, flash: pulse, lunge: 0f);
-                Ticks(b, g, nx, StalkHeight * g * 0.9f, pulse);
+                float aim = aimAngle.HasValue
+                    ? MathHelper.Clamp(aimAngle.Value, -MathHelper.Pi + 0.12f, -0.12f)
+                    : up + dir * 1.25f;
+                float ax = MathF.Cos(aim), ay = MathF.Sin(aim);
+                float nx = -ax * 4.2f * g + shake;
+                float hf = MathHelper.Clamp(0.88f - 0.14f * (-ay), 0.70f, 0.96f);
+                float phi = MathHelper.Lerp(up, aim, 0.45f) - ax * 0.25f;
+                Plant(b, team, g, nx: nx, hf: hf, phi: phi, open: 1.0f, armed: 1f, flash: pulse, lunge: 0f);
+                Ticks(b, g, nx, StalkHeight * g * hf, pulse);
                 break;
             }
             case State.Bite:
-                Plant(b, team, g, nx: dir * 8.5f * g, hf: 0.62f, phi: up + dir * 1.25f,
+            {
+                float aim = aimAngle.HasValue
+                    ? MathHelper.Clamp(aimAngle.Value, -MathHelper.Pi + 0.12f, -0.12f)
+                    : up + dir * 1.25f;
+                float ax = MathF.Cos(aim), ay = MathF.Sin(aim);
+                // Lunge stalk & jaws straight along the locked bite angle (overhead, diagonal, or horizontal).
+                float nx = ax * 8.5f * g;
+                float hf = MathHelper.Clamp(0.58f + (-ay) * 0.72f, 0.58f, 1.30f);
+                Plant(b, team, g, nx: nx, hf: hf, phi: aim,
                       open: 0.04f, armed: 1f, flash: 0.35f, lunge: 1f);
-                Streaks(b, g, dir);
+                Streaks(b, g, nx, StalkHeight * g * hf, aim);
                 break;
+            }
             case State.Rearm:
             {
                 float droop = 1f - rearm01;
@@ -267,15 +282,19 @@ public static class SnapperFigure
         }
     }
 
-    private static void Streaks(Builder b, float g, float dir)
+    private static void Streaks(Builder b, float g, float neckX, float neckH, float aim)
     {
-        // Motion lines trailing back from the lunging head, and an impact star at the tips.
-        for (int i = 0; i < 3; i++)
+        // Motion lines trailing back along the bite direction, and an impact star at the jaw tip.
+        var u = V(MathF.Cos(aim), MathF.Sin(aim));
+        var n = V(-u.Y, u.X);
+        var neck = V(neckX, -neckH);
+        for (int i = -1; i <= 1; i++)
         {
-            float y = -StalkHeight * g * (0.45f + 0.18f * i);
-            b.Line(V(dir * 8.5f * g - dir * 3f, y), V(dir * 8.5f * g - dir * (9f + 2f * i), y + 1.5f - i), Alarm, 1.1f);
+            var p0 = neck - u * (2.5f * g) + n * (i * 2.4f * g);
+            var p1 = p0 - u * ((6.5f + 1.5f * MathF.Abs(i)) * g);
+            b.Line(p0, p1, Alarm, 1.1f);
         }
-        var tip = V(dir * 17f * g, -StalkHeight * g * 0.62f - 1.5f);
+        var tip = neck + u * (JawLength * 1.15f * g);
         for (int i = 0; i < 4; i++)
         {
             float a = i * MathHelper.PiOver2 + 0.4f;

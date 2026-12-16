@@ -1,0 +1,30 @@
+{
+  "//": "Desert biome showcase (Stages 'desert'; painted as dune sand / red clay / sandstone by Drawing/TerrainBiome.cs). Endless, the adventure generator with taller rolling dunes and low spiky hills: a deep sand crust everywhere, clay under it, sandstone below with clay and sand pockets. The hills are steep enough that their soil slides off, so they stand as bare sandstone outcrops. Not hot-reloaded (a mid-match change would desync rollback peers).",
+  "WorldGen": {
+    "Seed": 4107,
+    "GroundLevel": 0,
+
+    "BaseScale": 0.016,
+    "BaseOctaves": 3,
+    "BaseAmplitude": 12,
+
+    "HillScale": 0.02,
+    "HillFloor": 0.62,
+    "HillAmplitude": 22,
+    "SpireAmplitude": 0,
+    "MaxHeight": 64,
+
+    "SoilFadeStart": 14,
+    "SoilFadeSpan": 16,
+    "SandMin": 3,
+    "SandRange": 5,
+    "DirtMin": 4,
+    "DirtRange": 6,
+
+    "DirtPocketLevel": 0.3,
+    "SandPocketLevel": 0.4,
+
+    "StreamRadiusX": 8,
+    "StreamRadiusY": 6
+  }
+}

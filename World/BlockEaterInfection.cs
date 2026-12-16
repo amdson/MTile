@@ -79,10 +79,10 @@ public sealed class BlockEaterInfection
 
     public static float EatSecondsFor(TileType type) => type switch
     {
-        TileType.Dirt  => EatSecondsDirt,
-        TileType.Sand  => EatSecondsSand,
-        TileType.Foam  => EatSecondsFoam,
-        _              => EatSecondsStone,
+        TileType.Dirt or TileType.Mud or TileType.Wood or TileType.Planks => EatSecondsDirt,
+        TileType.Sand or TileType.Gravel => EatSecondsSand,
+        TileType.Foam or TileType.Leaves => EatSecondsFoam,
+        _                                => EatSecondsStone,
     };
 
     // Per-frame tile damage an infection deals to a cell of `type`. The tiny overshoot

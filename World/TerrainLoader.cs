@@ -127,8 +127,20 @@ public static class TerrainLoader
                     // Hardened rock has no in-game source — authoring it here is the
                     // only way it enters the world.
                     case 'H': case 'h': t.IsSolid = true; t.Type = TileType.Hardened; break;
+                    case '~': t.Fluid = Fluid.SourceCell; break;   // water source (World/Fluids.cs)
                     // Root wood (tutorial walls): Hardened's rules, wood's colour.
                     case 'R': case 'r': t.IsSolid = true; t.Type = TileType.Root; break;
+                    // Painted natural & built materials.
+                    case 'W': case 'w': t.IsSolid = true; t.Type = TileType.Wood;        break;
+                    case 'L': case 'l': t.IsSolid = true; t.Type = TileType.Leaves;      break;
+                    case 'P': case 'p': t.IsSolid = true; t.Type = TileType.Planks;      break;
+                    case 'C': case 'c': t.IsSolid = true; t.Type = TileType.Cobblestone; break;
+                    case 'M': case 'm': t.IsSolid = true; t.Type = TileType.Mud;         break;
+                    case 'G': case 'g': t.IsSolid = true; t.Type = TileType.Gravel;      break;
+                    case 'B': case 'b': t.IsSolid = true; t.Type = TileType.Brick;       break;
+                    case 'O': case 'o': t.IsSolid = true; t.Type = TileType.Ore;         break;
+                    case 'K': case 'k': t.IsSolid = true; t.Type = TileType.Obsidian;    break;
+                    case 'A': case 'a': t.IsSolid = true; t.Type = TileType.Magma;       break;
                     default:            t.IsSolid = false; break;
                 }
             }

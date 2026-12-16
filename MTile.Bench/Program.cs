@@ -32,6 +32,15 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        // Keep the line protocol free of the benchmark banner and sim diagnostics.
+        if (args.Length > 0 && args[0] == "--duel")
+        {
+            SimTrace.Enabled = false;
+            var protocol = Console.Out;
+            Console.SetOut(Console.Error);
+            return DuelCli.Run(args, protocol);
+        }
+
         Console.WriteLine($"MTile.Bench — {(Debugger.IsAttached ? "DEBUGGER ATTACHED — numbers invalid" : "release profiling")}");
 #if DEBUG
         Console.WriteLine("WARNING: Debug build — run with -c Release for real numbers.");
@@ -42,6 +51,7 @@ internal static class Program
 
         if (Array.IndexOf(args, "--depths") >= 0) return DepthsBench.Run(args);
         if (Array.IndexOf(args, "--anim-baseline") >= 0) return AnimBaseline.Run(args);
+        if (Array.IndexOf(args, "--anim-stress") >= 0) return AnimStressSuite.Run(args);
         if (Array.IndexOf(args, "--forge") >= 0) return Forge.Run(args);
         if (Array.IndexOf(args, "--record-fight") >= 0) return FightRecorderCli.Run(args);
         if (Array.IndexOf(args, "--spec") >= 0) return FightRecorderCli.Report(args);

@@ -85,6 +85,7 @@ public static class EntityFactory
         EntityKind.Stormcaller => new StormcallerEnemy(pos),
         EntityKind.Spearman  => new SpearmanEnemy(pos),
         EntityKind.Pulser    => new PulserEnemy(pos),
+        EntityKind.Hopshot   => new HopshotEnemy(pos),
         // Random stream, timers and state come back through ReadState.
         EntityKind.Frog       => new FrogEnemy(pos),
         EntityKind.FrogMutant => new FrogEnemy(pos, mutant: true),
@@ -132,6 +133,8 @@ public static class EntityFactory
             // EntityData slot LobbedArea uses (disjoint kinds, one slot).
             EntityKind.RailBolt      => new RailBoltProjectile(body.Position, body.Velocity, d.HitId, d.Faction, d.Budget, bodyDamage: d.ProjDamage),
             EntityKind.AspidFireball => new AspidFireballProjectile(body.Position, body.Velocity, d.HitId, d.Faction),
+            // The burst flag and its linger clock come back through ReadState.
+            EntityKind.HopshotBolt   => new HopshotBolt(body.Position, body.Velocity, d.HitId, d.Faction),
             // The landing point rides in the Aim slot; the fuse flag comes back through ReadState.
             EntityKind.StormBomb     => new StormBombProjectile(body.Position, body.Velocity, d.Aim, d.HitId, d.Faction, d.Budget),
             // Heading and power ride in StateTime / ProjDamage; the seed in Budget.
@@ -147,6 +150,8 @@ public static class EntityFactory
             EntityKind.HoverTarget   => HoverTarget.FromState(in d, body.Position),
             // Fuse position (Age) and the fired flag come back through RestoreState.
             EntityKind.ChargedBlast  => new ChargedBlast(body.Position, d.HitId),
+            // Fuse, charge, owner, and detonated flag come back through RestoreState.
+            EntityKind.TntExplosive  => TntExplosive.FromState(in d, body.Position, body.Velocity),
             // Plants (Entities/Plants): the site/owner come back from EntityData.Plant, the
             // rest through RestoreState.
             EntityKind.PlantSpitter    => SpitterPlant.FromState(in d, body.Position),

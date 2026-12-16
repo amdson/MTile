@@ -49,10 +49,12 @@ public class IntentBuffer
     // Compile-time constant because it's a default parameter value.
     public const int DefaultLookbackFrames = 20;
     // Window for an attack OPENER's click (todo J, 2026-11-05): short, so a mashed click
-    // does not auto-fire on the first actionable frame - timing matters again. Combo
-    // steps keep DefaultLookbackFrames (a click 3f into S1 must survive the ~17f until
-    // S2 may start, or "three rapid clicks = three slashes" breaks), and the swipe /
-    // circle gestures are classified at the release edge regardless of this window.
+    // does not auto-fire on the first actionable frame - timing matters again. The
+    // ground string's combo steps (S2, S3) use this window too since 2026-12-15
+    // (SlashLikeAction.GroundComboClickLookbackFrames: a click from S1's startup on still
+    // reaches S2 at ~17f, an earlier stray one no longer does); other combo steps keep
+    // DefaultLookbackFrames. The swipe / circle gestures are classified at the release
+    // edge regardless of this window.
     public const int OpenerLookbackFrames  = 12;
 
     // Jump presses use a much shorter window than the global gesture cap: a

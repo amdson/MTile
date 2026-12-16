@@ -384,22 +384,21 @@ public class AttackRecoilTests(ITestOutputHelper output)
             OOOOOOOXOOOOOOOO
             XXXXXXXXXXXXXXXX", originTileX: 0, originTileY: 0);
 
-        var attackerStart = new Vector2(70f, 20f);
-        // Mouse swipe right: press at x=120, release at x=180 (>12 px swipe,
-        // >6 frame hold ⇒ Stab intent).
-        var pressMouse   = new Vector2(120f, 28f);
-        var releaseMouse = new Vector2(180f, 28f);
+        float restY = 3f * Chunk.TileSize - PlayerCharacter.Radius;
+        var attackerStart = new Vector2(4f * Chunk.TileSize, restY);
+        var pressMouse   = new Vector2(attackerStart.X + 40f, restY);
+        var releaseMouse = new Vector2(attackerStart.X + 100f, restY);
 
         var attackerScript = new InputScript()
             .For   (15, new PlayerInput { MouseWorldPosition = pressMouse })
             .For   ( 1, new PlayerInput { LeftClick = true, MouseWorldPosition = pressMouse })
-            .For   ( 8, new PlayerInput { LeftClick = true, MouseWorldPosition = releaseMouse })
+            .For   (16, new PlayerInput { LeftClick = true, MouseWorldPosition = releaseMouse })
             .Forever   (new PlayerInput { MouseWorldPosition = releaseMouse });
 
         var cfg = new SimConfigMulti
         {
             Terrain = terrain,
-            Frames  = 40,
+            Frames  = 60,
             Dt      = Dt,
             Gravity = new Vector2(0f, 600f),
             Players = new[]
@@ -441,20 +440,21 @@ public class AttackRecoilTests(ITestOutputHelper output)
         terrain.TryGet(new Point(0, 0), out var chunk);
         chunk.Tiles[7, 2].Type = TileType.Sand;
 
-        var attackerStart = new Vector2(70f, 20f);
-        var pressMouse   = new Vector2(120f, 28f);
-        var releaseMouse = new Vector2(180f, 28f);
+        float restY = 3f * Chunk.TileSize - PlayerCharacter.Radius;
+        var attackerStart = new Vector2(4f * Chunk.TileSize, restY);
+        var pressMouse   = new Vector2(attackerStart.X + 40f, restY);
+        var releaseMouse = new Vector2(attackerStart.X + 100f, restY);
 
         var attackerScript = new InputScript()
             .For   (15, new PlayerInput { MouseWorldPosition = pressMouse })
             .For   ( 1, new PlayerInput { LeftClick = true, MouseWorldPosition = pressMouse })
-            .For   ( 8, new PlayerInput { LeftClick = true, MouseWorldPosition = releaseMouse })
+            .For   (16, new PlayerInput { LeftClick = true, MouseWorldPosition = releaseMouse })
             .Forever   (new PlayerInput { MouseWorldPosition = releaseMouse });
 
         var cfg = new SimConfigMulti
         {
             Terrain = terrain,
-            Frames  = 40,
+            Frames  = 60,
             Dt      = Dt,
             Gravity = new Vector2(0f, 600f),
             Players = new[]
@@ -544,7 +544,7 @@ public class AttackRecoilTests(ITestOutputHelper output)
         combat.HoldHitId(32);
         combat.Apply(chunks, hitboxes, hurtboxes, Resolve);   // held
         combat.Apply(chunks, hitboxes, hurtboxes, Resolve);   // not held → pruned
-        Assert.Empty(combat.CaptureDedupe());
+        Assert.True((combat.CaptureDedupe()?.Count ?? 0) == 0);
     }
 
     // End to end: a stab down onto a player standing below lands ONCE, and

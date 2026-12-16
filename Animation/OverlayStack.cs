@@ -37,7 +37,7 @@ public sealed class OverlayStack
     private const float EaseIn    = 25f;   // 1/s — weight rise rate while a clip is bound
     private const float EaseOut   = 8f;    // 1/s — weight release rate while fading
     private const int   SlotCount = 3;     // Action (0) + two movement overlays
-    private const float WeightEps = 1e-3f;
+    private const float WeightEps = 0.02f; // snap invisible <2% fade tails cleanly to 0 (~0.5s)
 
     private sealed class Slot
     {

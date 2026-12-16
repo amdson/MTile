@@ -13,9 +13,10 @@ public readonly struct Bone
     public readonly float         Rotation; // rest-pose local rotation
     public readonly float         Length;   // drawn length along local +X (leaf orientation ticks)
     public readonly float?        MinRotation, MaxRotation; // optional local joint interval, radians
+    public readonly string        Driver;   // optional runtime driver (e.g. "aim", "upright"); null = animated
 
     public Bone(string name, int parent, float rotation, float length,
-                float? minRotation = null, float? maxRotation = null)
+                float? minRotation = null, float? maxRotation = null, string driver = null)
     {
         if (minRotation.HasValue != maxRotation.HasValue || (minRotation.HasValue &&
             (!float.IsFinite(minRotation.Value) || !float.IsFinite(maxRotation.Value) ||
@@ -23,6 +24,7 @@ public readonly struct Bone
             throw new ArgumentException($"Bone '{name}' needs a finite, ordered joint interval of at most one turn.");
         Name = name; Parent = parent; Rotation = rotation; Length = length; 
         MinRotation = minRotation; MaxRotation = maxRotation;
+        Driver = driver;
     }
 
     // The interval on the same angular branch as the pose. Clips may serialize equivalent
@@ -84,13 +86,13 @@ public sealed class Skeleton
     // poses must be recreated against the result (they're sized to the old bone count);
     // clips reference bones by name, so they're unaffected (the new bone sits at bind).
     public Skeleton WithBone(string name, int parentIndex, float rotation, float length = 0f,
-                             float? minRotation = null, float? maxRotation = null)
+                             float? minRotation = null, float? maxRotation = null, string driver = null)
     {
         if (parentIndex >= Bones.Length)
             throw new ArgumentOutOfRangeException(nameof(parentIndex), "Parent must be an existing bone.");
         var arr = new Bone[Bones.Length + 1];
         Array.Copy(Bones, arr, Bones.Length);
-        arr[Bones.Length] = new Bone(name, parentIndex, rotation, length, minRotation, maxRotation);
+        arr[Bones.Length] = new Bone(name, parentIndex, rotation, length, minRotation, maxRotation, driver);
         return new Skeleton(Name, arr, Points);
     }
 }
@@ -108,19 +110,19 @@ public sealed class SkeletonBuilder
     public void AddPoint(NamedPoint p) => _points.Add(p);
 
     public int Add(string name, int parent, float rotation, float length = 0f,
-                   float? minRotation = null, float? maxRotation = null)
+                   float? minRotation = null, float? maxRotation = null, string driver = null)
     {
         if (parent >= _bones.Count)
             throw new ArgumentOutOfRangeException(nameof(parent),
                 "A parent bone must be added before its children.");
-        _bones.Add(new Bone(name, parent, rotation, length, minRotation, maxRotation));
+        _bones.Add(new Bone(name, parent, rotation, length, minRotation, maxRotation, driver));
         return _bones.Count - 1;
     }
 
     // A root bone (no parent).
     public int AddRoot(string name, float rotation, float length = 0f,
-                       float? minRotation = null, float? maxRotation = null)
-        => Add(name, -1, rotation, length, minRotation, maxRotation);
+                       float? minRotation = null, float? maxRotation = null, string driver = null)
+        => Add(name, -1, rotation, length, minRotation, maxRotation, driver);
 
     public Skeleton Build() => new(_name, _bones.ToArray(), _points.Count > 0 ? _points.ToArray() : null);
 }

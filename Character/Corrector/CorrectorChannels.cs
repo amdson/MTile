@@ -33,16 +33,31 @@ public static class CorrectorChannels
     // 2026-08-24; it was HoverDist + 20 = 42 px, and a falling body could
     // hang at leg reach for 25 px of height where Standing was not yet
     // active).
-    // StandingProbeSlack carries BodyHeightTrim: the C-surface tracks the polygon bottom,
-    // which the 2026-09-04 shrink raised by 4.8px — the trim keeps the legs' PHYSICAL reach
-    // unchanged, and the standing probe now carries it too (it had been left out of it).
-    internal const float LegReach    = PlayerCharacter.Radius + GroundChecker.StandingProbeSlack;   // 21.8 px (17 pre-shrink)
+    // Fold-stack leg reach in C-space (above the C-obstacle floor): ~hover (13.0) + 3.5 px,
+    // nearly 2× the half-band above hover so flat standing/bumping never flickers while
+    // jumping/arcing over a lip stays honestly airborne instead of being caught 9 px high.
+    internal const float LegReach    = 16.5f;
     private const float WeakTraction = 800f;             // scenario: deliberately underpowered legs-forward
     // Channel authority caps live in MovementConfig (Fold*Force — the hot-
     // reloadable tuning surface); the constants left here are structural.
     internal const float CatchFadeBand = 60f;   // px/s — catch authority ramps out across
                                                // MaxGroundEngageVnRel ± this window
     private const float RedirectEpsilon = 1e-6f;         // uniqueness regularizer, not a knob
+
+    // Dimensionless channel regularization normalized to a tick-0 hard hinge
+    // (HingeWeight · dt⁴ for Force channels). Keeping Weight proportional to dt⁴
+    // preserves the hard-row delivery ratio 1 / (1 + relWeight) across step rates
+    // (30 vs 60 Hz) instead of collapsing by 16× when dt halves.
+    internal const float LegRelWeight      = 0.001f;   // primary vertical actuators (LegServo, Jump, Grip, Slide)
+    internal const float DriveRelWeight    = 0.005f;   // horizontal drive & contact push (5× LegServo)
+    internal const float TuckRelWeight     = 0.01f;    // downward tuck (10× LegServo, 2× Drive — still 99% on tick 0)
+    internal const float RedirectRelWeight = 0.02f;    // plant-and-deflect (4× Drive — yields to primary actuators)
+
+    internal static float ForceWeight(float relWeight, float dt)
+    {
+        float dt2 = dt * dt;
+        return relWeight * PathTracker.HingeWeight * dt2 * dt2;
+    }
 
     // The fold channel stack (the lattice tracker's). Masks come from the
     // resource layer and nothing else (Plans/MOVEMENT_RESOURCE_MODEL.md §3.2):
@@ -121,8 +136,11 @@ public static class CorrectorChannels
         {
             s.ChannelMask[0][k] = legs && jumpTicks == 0;                 // LegServo (the jump replaces it)
             s.ChannelMask[1][k] = legs;                                   // Drive
-            s.ChannelMask[2][k] = cfg.FoldRedirectEnabled                 // Redirect: floor or corner
-                                  && (legs || (hands && s.CornerPlant[k]));
+            // Redirect: floor deflection is off while the jump channel owns the takeoff
+            // (prevents floor Redirect from cannibalizing running-jump vx into vy);
+            // hand corner-plants stay active so ceiling/lip bevels still work mid-jump.
+            s.ChannelMask[2][k] = cfg.FoldRedirectEnabled
+                                  && ((legs && jumpTicks == 0) || (hands && s.CornerPlant[k]));
             s.ChannelMask[3][k] = legs;                                   // Tuck
             s.ChannelMask[4][k] = legs;                                   // Drive, −x side
 
@@ -138,18 +156,31 @@ public static class CorrectorChannels
             s.ChannelCap[0][k] = LegForce * Math.Clamp(1f - sep / VPushMax, 0f, 1f) * catchScale;
         }
 
+        float dt = s.Problem.Dt > 0f ? s.Problem.Dt : Simulation.FixedDt;
+        float wLeg   = ForceWeight(LegRelWeight, dt);
+        float wDrive = ForceWeight(DriveRelWeight, dt);
+        float wTuck  = ForceWeight(TuckRelWeight, dt);
+
+        // LegServo is masked off during jumps (jumpTicks == 0), so it only serves
+        // grounded support/step-ups. Cap its rise just below SpringMaxRiseSpeed so
+        // standing up from a crouch or low spawn never self-launches into Falling.
+        float legRiseCap = MathF.Max(1f, cfg.SpringMaxRiseSpeed - 1f) + frameRise;
+
         ch[0] = new ChannelDef {   // LegServo: strong, up-only
             Id = CorrectionChannel.LegServo,
-            Lever = LeverKind.Force, Weight = 0.01f, AxisOnly = true, Unilateral = true,
-            Axis = new Vector2(0f, -1f), CapPerTick = s.ChannelCap[0], RiseCap = RiseMax,
+            Lever = LeverKind.Force, Weight = wLeg, AxisOnly = true, Unilateral = true,
+            Axis = new Vector2(0f, -1f), CapPerTick = s.ChannelCap[0], RiseCap = legRiseCap,
             ActiveMask = s.ChannelMask[0] };
         ch[1] = new ChannelDef {   // Drive, +x side
             Id = CorrectionChannel.Drive,
-            Lever = LeverKind.Force, Weight = 0.05f, AxisOnly = true, Unilateral = true,
-            Axis = new Vector2(1f, 0f), Cap = DriveSideCap(driveCap, walk - vRelX), ActiveMask = s.ChannelMask[1] };
+            Lever = LeverKind.Force, Weight = wDrive, AxisOnly = true, Unilateral = true,
+            Axis = new Vector2(1f, 0f), Cap = DriveSideCap(driveCap, walk - vRelX, dt), ActiveMask = s.ChannelMask[1] };
         ch[2] = new ChannelDef {   // Redirect: Thales disc, a bounded plant-and-deflect.
-                                   // Serves hard rows and soft VERTICAL references;
-                                   // never the soft x-progress rows.
+                                   // Grounded/jumping: serves hard rows + soft vertical refs.
+                                   // Free-air (!legs && jumpTicks == 0): serves ONLY real
+                                   // terrain clearance rows (!row.Reference) so it deflects
+                                   // actual corner grazes without cancelling gravity against
+                                   // FoldProfile.Fall's level horizontal band.
             Id = CorrectionChannel.Redirect,
             Lever = LeverKind.VelocityUpdate, Weight = RedirectEpsilon, Redirect = true,
             Cap = cfg.FoldRedirectForce,
@@ -157,15 +188,17 @@ public static class CorrectorChannels
             // converts forward speed into rise, and unbounded that outran the
             // legs' own ceiling.
             RiseCap = RiseMax,
-            ActiveMask = s.ChannelMask[2], SkipSoftHorizontal = true };
+            ActiveMask = s.ChannelMask[2],
+            SkipSoftHorizontal = true,
+            SkipReference = !legs && jumpTicks == 0 };
         ch[3] = new ChannelDef {   // Tuck: down-only (legs pull down)
             Id = CorrectionChannel.Tuck,
-            Lever = LeverKind.Force, Weight = 0.5f, AxisOnly = true, Unilateral = true,
+            Lever = LeverKind.Force, Weight = wTuck, AxisOnly = true, Unilateral = true,
             Axis = new Vector2(0f, 1f), Cap = TuckForce, ActiveMask = s.ChannelMask[3] };
         ch[4] = new ChannelDef {   // Drive, −x side (the same cap)
             Id = CorrectionChannel.Drive,
-            Lever = LeverKind.Force, Weight = 0.05f, AxisOnly = true, Unilateral = true,
-            Axis = new Vector2(-1f, 0f), Cap = DriveSideCap(driveCap, walk + vRelX), ActiveMask = s.ChannelMask[4] };
+            Lever = LeverKind.Force, Weight = wDrive, AxisOnly = true, Unilateral = true,
+            Axis = new Vector2(-1f, 0f), Cap = DriveSideCap(driveCap, walk + vRelX, dt), ActiveMask = s.ChannelMask[4] };
         return AddJump(s, n, jumpTicks, jumpRiseCap,
             AddContactPush(s, n, dir, hands, AddCornerPlant(s, n, hands, 5)));
     }
@@ -179,10 +212,11 @@ public static class CorrectorChannels
     private static int AddJump(CorrectorScratch s, int n, int jumpTicks, float riseCap, int slot)
     {
         if (jumpTicks <= 0) return slot;
+        float dt = s.Problem.Dt > 0f ? s.Problem.Dt : Simulation.FixedDt;
         for (int k = 0; k < n; k++) s.ChannelMask[slot][k] = k < jumpTicks;
         s.Problem.Channels[slot] = new ChannelDef {
             Id = CorrectionChannel.Jump,
-            Lever = LeverKind.Force, Weight = 0.01f, AxisOnly = true, Unilateral = true,
+            Lever = LeverKind.Force, Weight = ForceWeight(LegRelWeight, dt), AxisOnly = true, Unilateral = true,
             Axis = new Vector2(0f, -1f), Cap = MovementConfig.Current.JumpPushForce, RiseCap = riseCap,
             ActiveMask = s.ChannelMask[slot] };
         return slot + 1;
@@ -190,8 +224,8 @@ public static class CorrectorChannels
 
     // A Drive side's cap: the one cap, but never more than adds `room` px/s
     // (the speed left before walk speed in that direction) this tick.
-    private static float DriveSideCap(float cap, float room)
-        => MathF.Max(0f, MathF.Min(cap, room / Simulation.FixedDt));
+    private static float DriveSideCap(float cap, float room, float dt)
+        => dt > 0f ? MathF.Max(0f, MathF.Min(cap, room / dt)) : 0f;
 
     // Contact push: an airborne hand shove off an exposed wall face or lower
     // corner within hand reach (MarkContactPush). Two unilateral lateral
@@ -203,20 +237,21 @@ public static class CorrectorChannels
     // at 121 px/s instead of the slide's 80). Neutral, both sides. Lateral only:
     // it never adds rise or brakes a fall. The solve decides when — the
     // wall rows and the path band — never a centering rule. Cap 0 → omitted.
-    private const float ContactPushWeight = 0.05f;   // AirLateral's price
     private static int AddContactPush(CorrectorScratch s, int n, int dir, bool hands, int slot)
     {
         float cap = MovementConfig.Current.FoldContactPushForce;
         if (cap <= 0f) return slot;
+        float dt = s.Problem.Dt > 0f ? s.Problem.Dt : Simulation.FixedDt;
+        float wPush = ForceWeight(DriveRelWeight, dt);
         var ch = s.Problem.Channels;
         ch[slot] = new ChannelDef {
             Id = CorrectionChannel.ContactPushLeft,
-            Lever = LeverKind.Force, Weight = ContactPushWeight, AxisOnly = true, Unilateral = true,
+            Lever = LeverKind.Force, Weight = wPush, AxisOnly = true, Unilateral = true,
             SkipSoftHorizontal = true,
             Axis = new Vector2(-1f, 0f), Cap = cap, ActiveMask = s.ChannelMask[slot] };
         ch[slot + 1] = new ChannelDef {
             Id = CorrectionChannel.ContactPushRight,
-            Lever = LeverKind.Force, Weight = ContactPushWeight, AxisOnly = true, Unilateral = true,
+            Lever = LeverKind.Force, Weight = wPush, AxisOnly = true, Unilateral = true,
             SkipSoftHorizontal = true,
             Axis = new Vector2(1f, 0f), Cap = cap, ActiveMask = s.ChannelMask[slot + 1] };
         for (int k = 0; k < n; k++)
@@ -227,35 +262,45 @@ public static class CorrectorChannels
         return slot + 2;
     }
 
+    // Wall-shove reach (center → exposed vertical face): arm reach ahead of facing
+    // (~6 px past HalfW = 5.04), tight shoulder-brush behind (~2.5 px past HalfW) so
+    // 1-wide shafts still center cleanly without ghost-pushing off walls behind the back.
+    public const float ContactPushFrontReach = 11f;
+    public const float ContactPushBackReach  = 7.5f;
+
     // Scalar contact-push surface scan: is an EXPOSED vertical tile face
-    // (open on the body's side) within hand reach of `pos`? A face on the right
-    // lets the body push left, and vice versa.
-    public static void CheckContactPush(ChunkMap chunks, Vector2 pos, out bool pushLeft, out bool pushRight)
+    // (open on the body's side) within facing-aware hand/shoulder reach of `pos`?
+    // A face on the right lets the body push left, and vice versa.
+    public static void CheckContactPush(ChunkMap chunks, Vector2 pos, out bool pushLeft, out bool pushRight,
+                                        int facing = 0)
     {
         pushLeft = pushRight = false;
-        const float R = CornerPlantReach;
+        float rLeftFace  = facing < 0 ? ContactPushFrontReach : facing > 0 ? ContactPushBackReach  : ContactPushFrontReach;
+        float rRightFace = facing > 0 ? ContactPushFrontReach : facing < 0 ? ContactPushBackReach  : ContactPushFrontReach;
+        float rMax = MathF.Max(rLeftFace, rRightFace);
+        float rLeft2  = rLeftFace  * rLeftFace;
+        float rRight2 = rRightFace * rRightFace;
         const float ts = Chunk.TileSize;
-        const float r2 = R * R;
-        int gx0 = (int)MathF.Floor((pos.X - R) / ts), gx1 = (int)MathF.Floor((pos.X + R) / ts);
-        int gy0 = (int)MathF.Floor((pos.Y - R) / ts), gy1 = (int)MathF.Floor((pos.Y + R) / ts);
+        int gx0 = (int)MathF.Floor((pos.X - rMax) / ts), gx1 = (int)MathF.Floor((pos.X + rMax) / ts);
+        int gy0 = (int)MathF.Floor((pos.Y - rMax) / ts), gy1 = (int)MathF.Floor((pos.Y + rMax) / ts);
         for (int gy = gy0; gy <= gy1; gy++)
         {
             float y0 = gy * ts, y1 = y0 + ts;
             float dy = pos.Y < y0 ? y0 - pos.Y : pos.Y > y1 ? pos.Y - y1 : 0f;
             float dy2 = dy * dy;
-            if (dy2 > r2) continue;
+            if (dy2 > rMax * rMax) continue;
             for (int gx = gx0; gx <= gx1; gx++)
             {
                 if (!chunks.IsSolidCell(gx, gy)) continue;
                 float faceR = gx * ts + ts, faceL = gx * ts;
-                // Right face, body to its right → shove right.
+                // Right face of tile on body's LEFT → shove right (uses rLeftFace).
                 if (!pushRight && faceR < pos.X
-                    && (pos.X - faceR) * (pos.X - faceR) + dy2 <= r2
+                    && (pos.X - faceR) * (pos.X - faceR) + dy2 <= rLeft2
                     && !chunks.IsSolidCell(gx + 1, gy))
                     pushRight = true;
-                // Left face, body to its left → shove left.
+                // Left face of tile on body's RIGHT → shove left (uses rRightFace).
                 if (!pushLeft && faceL > pos.X
-                    && (faceL - pos.X) * (faceL - pos.X) + dy2 <= r2
+                    && (faceL - pos.X) * (faceL - pos.X) + dy2 <= rRight2
                     && !chunks.IsSolidCell(gx - 1, gy))
                     pushLeft = true;
                 if (pushLeft && pushRight) return;
@@ -264,10 +309,10 @@ public static class CorrectorChannels
     }
 
     public static void MarkContactPush(ChunkMap chunks, CoastSample[] samples, int n,
-                                       bool[] outLeft, bool[] outRight)
+                                       bool[] outLeft, bool[] outRight, int facing = 0)
     {
         for (int k = 0; k < n; k++)
-            CheckContactPush(chunks, samples[k].Pos, out outLeft[k], out outRight[k]);
+            CheckContactPush(chunks, samples[k].Pos, out outLeft[k], out outRight[k], facing);
     }
 
     // TEMP EXPERIMENT: an UNRESTRICTED 2D force channel at convex-corner plant
@@ -384,9 +429,10 @@ public static class CorrectorChannels
     }
 
     // Hand-plant reach for convex-corner redirect anchors (body center →
-    // corner point). Half-height ~10.4 + a forearm; deliberately shorter
-    // than LegReach — a plant is a touch, not a stride.
-    public const float CornerPlantReach = 26f;
+    // corner point): ~10 px arm reach past HalfW (5.04 px), deliberately shorter
+    // than LegReach (16.5 px) and directional along Facing — a plant is a forward
+    // touch, never grabbing a shelf 20 px away or behind the character's back.
+    public const float CornerPlantReach = 15f;
 
     // Convex-corner plant scan (cave-mouth entry, movement_todo #2): the
     // This scan marks airborne predicted ticks
@@ -403,7 +449,7 @@ public static class CorrectorChannels
     // ledges), which a lip above the head is not. The mirror holds for a
     // DESCENDING tick: only corners at or below the center.
     public static bool HasCornerPlant(ChunkMap chunks, Vector2 pos, Vector2 vel,
-                                      bool grounded, bool risingLips = false)
+                                      bool grounded, bool risingLips = false, int facing = 0)
     {
         const float R = CornerPlantReach;
         const float r2 = R * R;
@@ -428,12 +474,16 @@ public static class CorrectorChannels
             {
                 if (!chunks.IsSolidCell(gx, gy)) continue;
                 if (chunks.IsSolidCell(gx, gy + 1)) continue;   // underside must be open
-                float dxL = pos.X - gx * ts;
-                if (dxL * dxL + dy2 <= r2
+                float cornerXL = gx * ts;
+                float dxL = pos.X - cornerXL;
+                if ((facing == 0 || facing * (cornerXL - pos.X) >= -2f)
+                    && dxL * dxL + dy2 <= r2
                     && !chunks.IsSolidCell(gx - 1, gy) && !chunks.IsSolidCell(gx - 1, gy + 1))
                     return true;
-                float dxR = pos.X - (gx * ts + ts);
-                if (dxR * dxR + dy2 <= r2
+                float cornerXR = gx * ts + ts;
+                float dxR = pos.X - cornerXR;
+                if ((facing == 0 || facing * (cornerXR - pos.X) >= -2f)
+                    && dxR * dxR + dy2 <= r2
                     && !chunks.IsSolidCell(gx + 1, gy) && !chunks.IsSolidCell(gx + 1, gy + 1))
                     return true;
             }
@@ -442,10 +492,10 @@ public static class CorrectorChannels
     }
 
     public static void MarkCornerPlants(ChunkMap chunks, CoastSample[] samples, int n,
-                                        bool[] outMask, bool risingLips = false)
+                                        bool[] outMask, bool risingLips = false, int facing = 0)
     {
         for (int k = 0; k < n; k++)
-            outMask[k] = HasCornerPlant(chunks, samples[k].Pos, samples[k].Vel, samples[k].Grounded, risingLips);
+            outMask[k] = HasCornerPlant(chunks, samples[k].Pos, samples[k].Vel, samples[k].Grounded, risingLips, facing);
     }
 
     // The grip channel set — hands on a gripped corner, the ledge family's
@@ -505,22 +555,24 @@ public static class CorrectorChannels
             s.ChannelCap[2][k] = cfg.LipLiftForce * PaceFade(pace, v, hold, pathDir);
             s.ChannelCap[3][k] = cfg.LipPushForce * PaceFade(pace, v, new Vector2(-overDir, 0f), pathDir);
         }
+        float dt = s.Problem.Dt > 0f ? s.Problem.Dt : Simulation.FixedDt;
+        float wGrip = ForceWeight(LegRelWeight, dt);
         var ch = s.Problem.Channels;
         ch[0] = new ChannelDef {
             Id = CorrectionChannel.GripLift,
-            Lever = LeverKind.Force, Weight = 0.01f, AxisOnly = true, Unilateral = true,
+            Lever = LeverKind.Force, Weight = wGrip, AxisOnly = true, Unilateral = true,
             Axis = new Vector2(0f, -1f), CapPerTick = s.ChannelCap[0], ActiveMask = s.ChannelMask[0] };
         ch[1] = new ChannelDef {
             Id = CorrectionChannel.GripPull,
-            Lever = LeverKind.Force, Weight = 0.01f, AxisOnly = true, Unilateral = true,
+            Lever = LeverKind.Force, Weight = wGrip, AxisOnly = true, Unilateral = true,
             Axis = new Vector2(overDir, 0f), CapPerTick = s.ChannelCap[1], ActiveMask = s.ChannelMask[1] };
         ch[2] = new ChannelDef {
             Id = CorrectionChannel.GripHold,
-            Lever = LeverKind.Force, Weight = 0.01f, AxisOnly = true, Unilateral = true,
+            Lever = LeverKind.Force, Weight = wGrip, AxisOnly = true, Unilateral = true,
             Axis = hold, CapPerTick = s.ChannelCap[2], ActiveMask = s.ChannelMask[2] };
         ch[3] = new ChannelDef {
             Id = CorrectionChannel.GripBrace,
-            Lever = LeverKind.Force, Weight = 0.01f, AxisOnly = true, Unilateral = true,
+            Lever = LeverKind.Force, Weight = wGrip, AxisOnly = true, Unilateral = true,
             Axis = new Vector2(-overDir, 0f), CapPerTick = s.ChannelCap[3], ActiveMask = s.ChannelMask[3] };
         return 4;
     }
@@ -551,18 +603,20 @@ public static class CorrectorChannels
             s.ChannelCap[1][k] = cfg.FoldTuckForce  * PaceFade(pace, v, new Vector2(0f, 1f), pathDir);
             s.ChannelCap[2][k] = cfg.FoldDriveForce * PaceFade(pace, v, new Vector2(dir, 0f), pathDir);
         }
+        float dt = s.Problem.Dt > 0f ? s.Problem.Dt : Simulation.FixedDt;
+        float wSlide = ForceWeight(LegRelWeight, dt);
         var ch = s.Problem.Channels;
         ch[0] = new ChannelDef {
             Id = CorrectionChannel.LegServo,
-            Lever = LeverKind.Force, Weight = 0.01f, AxisOnly = true, Unilateral = true,
+            Lever = LeverKind.Force, Weight = wSlide, AxisOnly = true, Unilateral = true,
             Axis = new Vector2(0f, -1f), CapPerTick = s.ChannelCap[0], ActiveMask = s.ChannelMask[0] };
         ch[1] = new ChannelDef {
             Id = CorrectionChannel.Tuck,
-            Lever = LeverKind.Force, Weight = 0.01f, AxisOnly = true, Unilateral = true,
+            Lever = LeverKind.Force, Weight = wSlide, AxisOnly = true, Unilateral = true,
             Axis = new Vector2(0f, 1f), CapPerTick = s.ChannelCap[1], ActiveMask = s.ChannelMask[1] };
         ch[2] = new ChannelDef {
             Id = CorrectionChannel.Drive,
-            Lever = LeverKind.Force, Weight = 0.01f, AxisOnly = true, Unilateral = true,
+            Lever = LeverKind.Force, Weight = wSlide, AxisOnly = true, Unilateral = true,
             Axis = new Vector2(dir, 0f), CapPerTick = s.ChannelCap[2], ActiveMask = s.ChannelMask[2] };
         return 3;
     }

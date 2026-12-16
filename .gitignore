@@ -36,6 +36,9 @@ imgui.ini
 # Recorded gameplay takes (Ctrl+S in the recorder; opened via MTile.Demo -- --load)
 Takes/
 
+# Local turn-based duels, including unplayed inputs
+/.duels/
+
 # macOS Finder metadata — created anywhere the user browses the repo.
 .DS_Store
 

@@ -25,11 +25,15 @@ public sealed class ApexSense
         public int     Facing;
         public bool    Grounded;
         public bool    Helpless;
+        public bool    Ungrabbable;
         public bool    Grabbed;
     }
 
     private readonly Sample[] _ring = new Sample[Ring];
     private int _seen;
+    // Stock Apex bootstraps with the initial spawn. A strict reader waits for a full sample.
+    internal bool WaitForHistory;
+    internal bool Ready => !WaitForHistory || _seen > ReactionFrames;
 
     // ── Delayed opponent snapshot ──────────────────────────────────────────
     public Vector2 TargetPos;
@@ -40,6 +44,7 @@ public sealed class ApexSense
     public int     TargetFacing = 1;
     public bool    TargetGrounded = true;
     public bool    TargetHelpless;
+    public bool    TargetUngrabbable;
     public bool    TargetGrabbed;
 
     public bool    TargetAttacking;
@@ -55,6 +60,7 @@ public sealed class ApexSense
     public float   Aggression;      // swings per second while near
     public float   CampScore;       // 0..1: opponent holding ground / fortifying
     public float   GuardRate;       // 0..1: how often opponent guards when near
+    public bool    OpponentUsesClods; // true once opponent is observed peeling or throwing a clod (delayed/aged)
     private int    _nearFrames, _swingsNear, _guardFrames, _campFrames, _midFrames;
     private bool   _prevAtk;
 
@@ -65,14 +71,19 @@ public sealed class ApexSense
     // ── Live visible projectiles (seen for >= ReactionFrames) ──────────────
     public Entity  IncomingProj;       // SpitProjectile or LobbedAreaProjectile
     public bool    IncomingProjIsSpit;
+    public bool    IncomingClodCharged;
     public float   ProjEtaFrames = float.MaxValue;
-    public Vector2 ProjOrigin;
+    public Vector2 ProjOrigin;         // shield aim point (oncoming vector for direct hit, blast center for splash)
+    public Point?  ClodInterceptCell;  // open cell >=54 px away on the incoming clod's trajectory for 1-block Foam intercept
     private readonly System.Collections.Generic.Dictionary<EntityId, int> _projFirstSeen = new();
 
     // ── Live visible opposing plants & hazards ─────────────────────────────
-    public PlantEntity OpposingSpitter;
-    public bool        OpposingSpitterHasLos;
-    public bool        EnemyHasSpikesAhead;
+    public PlantEntity  OpposingSpitter;
+    public bool         OpposingSpitterHasLos;
+    public bool         EnemyHasSpikesAhead;
+    public TntExplosive NearestTnt;
+    public float        TntDist = float.MaxValue;
+    public bool         TntDanger;
 
     public static bool IsMelee(string a)
         => a.Contains("Slash") || a == "StabAction" || a == "AirWhipKick"
@@ -93,11 +104,13 @@ public sealed class ApexSense
             Action   = t.CurrentActionName,
             Move     = t.CurrentStateName,
             Facing   = t.Facing,
-            Grounded = t.IsGrounded,
-            Helpless = c.HitstunActive || c.StunActive || c.GrabbedActive,
-            Grabbed  = c.GrabbedActive,
+            Grounded    = t.IsGrounded,
+            Helpless    = c.HitstunActive || c.StunActive || c.GrabbedActive,
+            Ungrabbable = c.Helpless || c.GrabbedActive,
+            Grabbed     = c.GrabbedActive,
         };
         _seen++;
+        if (!Ready) return;
 
         int now    = Idx(ReactionFrames);
         int before = Idx(ReactionFrames + 1);
@@ -108,9 +121,10 @@ public sealed class ApexSense
         TargetVel       = _seen > ReactionFrames + 1 ? (s.Pos - _ring[before].Pos) / Simulation.FixedDt : Vector2.Zero;
         TargetVelSmooth = _seen > ReactionFrames + 6 ? (s.Pos - _ring[far].Pos) / (6f * Simulation.FixedDt) : Vector2.Zero;
         TargetFacing    = s.Facing;
-        TargetGrounded  = s.Grounded;
-        TargetHelpless  = s.Helpless;
-        TargetGrabbed   = s.Grabbed;
+        TargetGrounded    = s.Grounded;
+        TargetHelpless    = s.Helpless;
+        TargetUngrabbable = s.Ungrabbable;
+        TargetGrabbed     = s.Grabbed;
 
         if (s.Action == Action) ActionAge++;
         else { Action = s.Action; ActionAge = 0; }
@@ -128,6 +142,7 @@ public sealed class ApexSense
         TargetGuarding  = Action == "GuardAction";
         TargetDashing   = Move == "DashState";
         TargetRanged    = IsRanged(Action);
+        if (Action == "BlockGrabAction") OpponentUsesClods = true;
 
         if (TargetAttacking) { LastMelee = Action; SinceMelee = 0; }
         else SinceMelee++;
@@ -159,18 +174,41 @@ public sealed class ApexSense
     {
         // 1. Incoming opposing projectiles (SpitProjectile & LobbedAreaProjectile),
         //    seen for >= ReactionFrames (6f) so reaction timing stays strictly human-fair.
-        IncomingProj       = null;
-        IncomingProjIsSpit = false;
-        ProjEtaFrames      = float.MaxValue;
+        IncomingProj        = null;
+        IncomingProjIsSpit  = false;
+        IncomingClodCharged = false;
+        ProjEtaFrames       = float.MaxValue;
+        ClodInterceptCell   = null;
         foreach (var e in v.Sim.Entities)
         {
             if (e.IsDead) continue;
             bool isSpit = e is SpitProjectile;
-            bool isClod = e is LobbedAreaProjectile lp && !lp.Detonated && !lp.Tracking;
-            if (!isSpit && !isClod) continue;
+            LobbedAreaProjectile clod = e as LobbedAreaProjectile;
+            bool clodFlying = false;
+            if (clod != null && !clod.Detonated)
+            {
+                if (!clod.Tracking)
+                    clodFlying = true;
+                else if (clod.PointId != EntityId.None)
+                {
+                    // Mid-range thrown clods remain Tracking for up to 15f (200 px!) while
+                    // chasing the released PullPointEntity. Once Driven is false, the thrower
+                    // has visibly released the clod and it is flying toward us.
+                    foreach (var pe in v.Sim.Entities)
+                    {
+                        if (pe.Id == clod.PointId && pe is PullPointEntity pt)
+                        {
+                            clodFlying = !pt.Driven;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!isSpit && !clodFlying) continue;
             if (e.Faction == v.Self.Faction || !SpikeContactSystem.Opposes(e.Team, v.Self.Team)) continue;
             if (!_projFirstSeen.TryGetValue(e.Id, out int first)) { _projFirstSeen[e.Id] = v.Frame; continue; }
             if (v.Frame - first < ReactionFrames) continue;
+            if (clodFlying) OpponentUsesClods = true;
 
             if (isSpit)
             {
@@ -186,33 +224,77 @@ public sealed class ApexSense
                 float eta = MathF.Max(0f, along - PlayerCharacter.Radius) / (spd * Simulation.FixedDt);
                 if (eta < ProjEtaFrames)
                 {
-                    ProjEtaFrames      = eta;
-                    IncomingProj       = e;
-                    IncomingProjIsSpit = true;
-                    ProjOrigin         = e.Body.Position;
+                    ProjEtaFrames       = eta;
+                    IncomingProj        = e;
+                    IncomingProjIsSpit  = true;
+                    IncomingClodCharged = false;
+                    ProjOrigin          = e.Body.Position;
+                    ClodInterceptCell   = null;
                 }
             }
             else
             {
                 // Ballistic prediction for flying LobbedAreaProjectile (gravity = 600 px/s^2).
-                var p = e.Body.Position;
+                // OnSensorContact fires on frame k (pinning terrain hits to Velocity = 0 with
+                // ContactPending = true) and Detonate publishes the hitbox on k + 1.
+                var p   = e.Body.Position;
                 var vel = e.Body.Velocity;
-                if (vel.LengthSquared() < 400f) continue;
                 const float dt = Simulation.FixedDt;
-                for (int k = 1; k <= 14; k++)
+                float radMul = 1f + 0.35f * clod!.ChargedBlocks;
+                // True outer splash reach: ring radius (48*radMul) + segment half-size (9*radMul)
+                // + player hurtbox radius + small safety margin (~73 px for a plain clod).
+                float blastR = 48f * radMul + 9f * radMul + PlayerCharacter.Radius + 4f;
+                if (clod.ContactPending)
                 {
-                    vel.Y += 600f * dt;
+                    if (Vector2.Distance(p, v.Me) <= blastR + 4f && 0.5f < ProjEtaFrames)
+                    {
+                        ProjEtaFrames       = 0.5f;
+                        IncomingProj        = e;
+                        IncomingProjIsSpit  = false;
+                        IncomingClodCharged = clod.ChargedBlocks > 0;
+                        ProjOrigin          = p;
+                        ClodInterceptCell   = null;
+                    }
+                    continue;
+                }
+                if (vel.LengthSquared() < 400f) continue;
+                Point? intercept = null;
+                var mePos = v.Me;
+                var meVel = v.MyVel;
+                float clodGrav = Simulation.WorldGravityY * (clod.Tracking
+                    ? MovementConfig.Current.GrabClodGravityScale
+                    : clod.GravityScale);
+                for (int k = 1; k <= 26; k++)
+                {
+                    // While still chasing the released PullPointEntity, GravityScale is 0 briefly.
+                    if (!clod.Tracking || k >= 5)
+                        vel.Y += clodGrav * dt;
                     p += vel * dt;
-                    float dist = Vector2.Distance(p, v.Me);
+                    var myEst = mePos + new Vector2(meVel.X * dt * MathF.Min(k, 6), 0f);
+                    float dist = Vector2.Distance(p, myEst);
                     bool hitFloor = v.Solid(p);
-                    if (dist <= 32f || (hitFloor && dist <= 52f))
+                    if (!hitFloor && k >= 2 && intercept == null && dist >= blastR + 4f && dist <= 84f)
+                    {
+                        var cell = BotView.Cell(p);
+                        if (!v.Solid(cell.X, cell.Y) && BarrierPlanner.InReach(v.Me, cell))
+                            intercept = cell;
+                    }
+                    bool directHit = dist <= 26f;
+                    bool splashHit = hitFloor && dist <= blastR;
+                    if (directHit || splashHit)
                     {
                         if (k < ProjEtaFrames)
                         {
-                            ProjEtaFrames      = k;
-                            IncomingProj       = e;
-                            IncomingProjIsSpit = false;
-                            ProjOrigin         = p;
+                            ProjEtaFrames       = k;
+                            IncomingProj        = e;
+                            IncomingProjIsSpit  = false;
+                            IncomingClodCharged = clod.ChargedBlocks > 0;
+                            // Core hit knockback follows vel (so shield aims at -vel); splash
+                            // knockback radiates from p (so shield aims directly at p).
+                            ProjOrigin = directHit && vel.LengthSquared() > 900f
+                                ? myEst - Vector2.Normalize(vel) * 60f
+                                : p;
+                            ClodInterceptCell = intercept;
                         }
                         break;
                     }
@@ -250,6 +332,35 @@ public sealed class ApexSense
                 if (SpikeGuard.Hostile(v, gx, me.groundRow)) { EnemyHasSpikesAhead = true; break; }
             }
         }
+
+        // 4. Live visible TNT explosives (aged >= ReactionFrames for human fairness).
+        NearestTnt = null;
+        TntDist    = float.MaxValue;
+        TntDanger  = false;
+        float minAge = ReactionFrames * Simulation.FixedDt;
+        foreach (var e in v.Sim.Entities)
+        {
+            if (e is not TntExplosive tnt || tnt.IsDead || tnt.Detonated) continue;
+            if (tnt.FuseElapsed < minAge) continue;
+            float d = Vector2.Distance(v.Me, tnt.Body.Position);
+            if (d < TntDist) { TntDist = d; NearestTnt = tnt; }
+            float safeR = tnt.BlastRadius + PlayerCharacter.Radius + 18f;
+            if (d <= safeR && tnt.FuseRemaining <= 1.65f) TntDanger = true;
+        }
+    }
+
+    // True when `pos` lies inside any visible TNT explosive's imminent blast radius.
+    public static bool IsImminentTntDanger(BotView v, Vector2 pos, float windowSeconds = 1.65f)
+    {
+        float minAge = ReactionFrames * Simulation.FixedDt;
+        foreach (var e in v.Sim.Entities)
+        {
+            if (e is not TntExplosive tnt || tnt.IsDead || tnt.Detonated) continue;
+            if (tnt.FuseElapsed < minAge || tnt.FuseRemaining > windowSeconds) continue;
+            float safeR = tnt.BlastRadius + PlayerCharacter.Radius + 18f;
+            if (Vector2.Distance(pos, tnt.Body.Position) <= safeR) return true;
+        }
+        return false;
     }
 
     // Extrapolated target position accounting for perception lag + optional extra frames.
@@ -265,8 +376,32 @@ public sealed class ApexSense
     // Closing speed of opponent toward us (px/s, positive = approaching).
     public float Closing(BotView v) => -TargetVelSmooth.X * v.Toward;
 
+    // Set on the island version (ApexBot.CreateIsland): a drop into the void behind us
+    // counts as a wall, so spacing and retreats stop backing up at the rim.
+    public VoidGuard Void;
+    // Is the bot planting at all (ApexBot.Plants)?
+    public bool Planting = true;
+
+    // ── Edge play (void stages; filled by ApexBot.UpdateEdge, inert defaults elsewhere) ──
+    // Walkable px from us to the rim on each side, from us to the rim behind us (away from
+    // the target), and from the target to the rim behind THEM. TargetOffStage: nothing
+    // under the target but the void.
+    public float RimLeft = float.PositiveInfinity, RimRight = float.PositiveInfinity;
+    public float MyBack = float.PositiveInfinity, TargetBack = float.PositiveInfinity;
+    public bool  TargetOffStage;
+    public bool  OnVoidStage;        // edge play is live this frame
+    public bool  CraterBehind = true;       // ablation: dig clods on the side away from the target on void stages
+    public const float PinnedPx   = 9f * Chunk.TileSize;    // the target's back this close: launch them out
+    public const float ThrowRimPx = 16f * Chunk.TileSize;   // a rim this near is a throw destination
+    // Sub-knobs (ablation): which edge behaviours are on.
+    public bool EdgeThrow = true, EdgePin = true, EdgeGuard = true;
+    public bool  TargetPinned => EdgePin && (TargetOffStage || TargetBack < PinnedPx);
+    // Side (-1/+1) of the nearer rim if one is within ThrowRimPx, else 0.
+    public int   ThrowRimSide => !EdgeThrow || MathF.Min(RimLeft, RimRight) > ThrowRimPx ? 0 : RimLeft <= RimRight ? -1 : 1;
+
     public bool WallBehind(BotView v)
-        => v.Solid(v.Me + new Vector2(-v.Toward * (Chunk.TileSize * 2f), 0f));
+        => v.Solid(v.Me + new Vector2(-v.Toward * (Chunk.TileSize * 2f), 0f))
+        || (Void != null && !Void.FloorAt(v, v.Me.X - v.Toward * (Chunk.TileSize * 3f), v.Self.Body.Bounds.Bottom));
 
     // Whether we can start a normal attack right now (or within `early` buffer frames).
     public static bool CanAttack(BotView v, int early = 2)

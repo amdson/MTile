@@ -3,7 +3,7 @@
   "Type": "AirSlash2",
   "Skeleton": "biped_rabbit",
   "Duration": 0.14,
-  "Loop": true,
+  "Loop": false,
   "Region": "UpperBody",
   "SettleShare": 0.45,
   "Scene": {

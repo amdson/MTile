@@ -23,6 +23,7 @@ public sealed class DenseTerrainCapture
         public TileState[] State;   // flattened, index = tx * Chunk.Size + ty
         public TileType[]  Type;
         public byte[]      Team;    // spike tiles' team; null in captures that predate it
+        public byte[]      Fluid;   // Tile.Fluid; null when the chunk holds none
     }
 
     public ChunkCells[] Chunks;

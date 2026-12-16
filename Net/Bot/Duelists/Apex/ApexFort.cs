@@ -106,6 +106,7 @@ public sealed class ApexGarden : BotManeuver
 
     public bool SavingForPriorityPlant(BotView v)
     {
+        if (!_s.Planting) return false;
         float adx = MathF.Abs(v.Dx);
         if (adx < MinRange || MathF.Abs(v.Me.X - _s.HomeX) > 2f * Chunk.TileSize) return false;
         float have = v.Self.Abilities.Meters.BuildMove + v.Self.Abilities.Meters.EruptMove;
@@ -126,13 +127,16 @@ public sealed class ApexGarden : BotManeuver
 
         // Priority 1: SiegePod! 6s growth, 120-tile lance piercing 3 stone / 12 dirt, kills
         // enemy spitters/snappers/spikes and blasts opponent for 1.6 HP + stun + launch!
+        // Skip slow Soil-laying on stone arenas at close/mid range (< 12.5 tiles) once the
+        // opponent is observed using clods (adaptive tempo vs clod-throwers, full garden vs forts!).
+        bool allowSoil = !_s.OpponentUsesClods || adx >= 12.5f * Chunk.TileSize;
         if (WantSiegePod(v))
         {
             if (have >= PlantTuning.SiegePodCost)
             {
                 if (Try(v, SeedKind.SiegePod, 0, 1, ref job) || Try(v, SeedKind.SiegePod, 0, 2, ref job))
                     return true;
-                if (have >= PlantTuning.SiegePodCost + dirtCost)
+                if (allowSoil && have >= PlantTuning.SiegePodCost + dirtCost)
                     foreach (int stand in SoilStandsFront)
                         if (SoilCell(v, _s.HomeX + v.Toward * stand * Chunk.TileSize, 1, false, out _))
                         { job = new Job { Kind = SeedKind.SiegePod, StandDx = stand, CellDx = 1, Soil = true }; return true; }
@@ -147,7 +151,7 @@ public sealed class ApexGarden : BotManeuver
             if (have < PlantTuning.SpitterCost) return false;
             if (Try(v, SeedKind.Spitter, 0, -1, ref job) || Try(v, SeedKind.Spitter, 0, -2, ref job)
                 || Try(v, SeedKind.Spitter, -3, -1, ref job)) return true;
-            if (have >= PlantTuning.SpitterCost + dirtCost)
+            if (allowSoil && have >= PlantTuning.SpitterCost + dirtCost)
                 foreach (int stand in SoilStandsBack)
                     if (SoilCell(v, _s.HomeX + v.Toward * stand * Chunk.TileSize, -1, false, out _))
                     { job = new Job { Kind = SeedKind.Spitter, StandDx = stand, CellDx = -1, Soil = true }; return true; }
@@ -830,6 +834,140 @@ public sealed class ApexSiegeDodge : BotManeuver
             if (MathF.Abs(escape.Value) > 2f) BotInput.Move(ref input, escape.Value > 0f ? 1 : -1);
         }
         else if (TimeToFire(_pod) <= HopSeconds) input.Space = true;
+        return true;
+    }
+}
+
+// ── ApexTntReact: avoid live TNT explosions or bat them toward the opponent ────────────
+// Reacts strictly after ApexSense.ReactionFrames (6f) of visibility. When a live TNT has
+// plenty of fuse left and sits right between us and the opponent, bats it away with a fast
+// slash; once the fuse gets short or we're inside its blast radius, sprints / dashes cleanly
+// outside BlastRadius + safety margin (respecting walls and void rims) and hands control back.
+public sealed class ApexTntReact : BotManeuver
+{
+    private readonly ApexSense _s;
+    public ApexTntReact(ApexSense s) => _s = s;
+
+    public const float EvadeWindowSeconds = 1.50f;
+    public const float DashUrgentSeconds  = 0.70f;
+    public const float BatMinFuseSeconds  = 1.15f;
+
+    public override int  Cooldown       => _mode == 1 ? 26 : 0;
+    public override bool OwnsLocomotion => true;
+
+    private TntExplosive _tnt;
+    private int          _mode;   // 0 = evade blast, 1 = bat TNT toward opponent
+    private int          _t, _escapeDir;
+    private bool         _dashed;
+
+    public int Evades, Bats;
+
+    public override float Score(BotView v)
+    {
+        var tnt = _s.NearestTnt;
+        if (tnt == null || tnt.IsDead || tnt.Detonated) return 0f;
+        if (v.Self.Combat.GrabbedActive) return 0f;
+
+        float safeR = tnt.BlastRadius + PlayerCharacter.Radius + 18f;
+        float dist  = _s.TntDist;
+
+        // 1. High-urgency evade: inside blast footprint with detonation approaching!
+        if (dist <= safeR && (tnt.FuseRemaining <= EvadeWindowSeconds || dist <= tnt.BlastRadius * 0.72f))
+            return 2.38f;
+
+        // 2. Tactical bat-away: plenty of fuse left, TNT sitting right in front of us toward
+        //    the opponent (or between us and them) — smack it toward them before moving clear!
+        if (v.Grounded && tnt.FuseRemaining >= BatMinFuseSeconds
+            && dist <= 52f && MathF.Abs(tnt.Body.Position.Y - v.Me.Y) <= 28f
+            && ApexSense.CanAttack(v, early: 1)
+            && !(_s.TargetAttacking && v.Dist < 66f))
+        {
+            float tntDx = tnt.Body.Position.X - v.Me.X;
+            bool towardTarget = tntDx * v.Toward >= -6f && MathF.Abs(v.Dx) >= 44f;
+            if (towardTarget) return 1.84f;
+        }
+        return 0f;
+    }
+
+    public override void Begin(BotView v)
+    {
+        _t = 0;
+        _dashed = false;
+        _tnt = _s.NearestTnt;
+        if (_tnt == null) { _mode = 0; return; }
+        float safeR = _tnt.BlastRadius + PlayerCharacter.Radius + 18f;
+        bool urgent = _s.TntDist <= safeR && (_tnt.FuseRemaining <= EvadeWindowSeconds || _s.TntDist <= _tnt.BlastRadius * 0.72f);
+        _mode = urgent ? 0 : 1;
+        if (_mode == 0) { _escapeDir = PickEscapeDir(v, _tnt); Evades++; }
+        else Bats++;
+    }
+
+    public override bool Step(BotView v, ref PlayerInput input)
+    {
+        _t++;
+        if (_tnt == null || _tnt.IsDead || _tnt.Detonated || _t > 120) return false;
+
+        if (_mode == 1)
+        {
+            // Quick swing to knock TNT away toward the opponent, then yield immediately.
+            var pos = _tnt.Body.Position;
+            int dir = pos.X >= v.Me.X ? 1 : -1;
+            input.MouseWorldPosition = pos + new Vector2(dir * 20f, -12f);
+            if (v.Facing != dir && _t == 1) { BotInput.Move(ref input, dir); return true; }
+            if (_t <= 2) { input.LeftClick = true; return true; }
+            return false;
+        }
+
+        // Evade mode: release control the instant we are safely outside the blast radius!
+        if (!ApexSense.IsImminentTntDanger(v, v.Me, EvadeWindowSeconds + 0.25f)) return false;
+
+        int dirEsc = PickEscapeDir(v, _tnt);
+        if (dirEsc != 0) _escapeDir = dirEsc;
+        BotInput.Move(ref input, _escapeDir);
+        input.MouseWorldPosition = v.Me + new Vector2(_escapeDir * 90f, -24f);
+
+        // If detonation is imminent and walking alone won't clear the blast, dash out!
+        if (!_dashed && _tnt.FuseRemaining <= DashUrgentSeconds && !v.Self.Abilities.HasDashed)
+        {
+            bool safeToDash = !VoidGuard.Active(v)
+                || (_s.Void?.FloorAt(v, v.Me.X + _escapeDir * 6f * Chunk.TileSize, v.Self.Body.Bounds.Bottom) ?? true);
+            if (safeToDash)
+            {
+                input.Space = true;
+                input.Shift = true;
+                _dashed = true;
+            }
+        }
+        return true;
+    }
+
+    private int PickEscapeDir(BotView v, TntExplosive tnt)
+    {
+        float step = Chunk.TileSize * 0.5f;
+        float safeR = tnt.BlastRadius + PlayerCharacter.Radius + 20f;
+        float feet = v.Self.Body.Bounds.Bottom;
+        bool voidStage = VoidGuard.Active(v);
+        int prefer = v.Me.X >= tnt.Body.Position.X ? 1 : -1;
+
+        for (int k = 1; k <= 28; k++)
+        {
+            int d1 = prefer, d2 = -prefer;
+            bool ok1 = SafeSpot(v, v.Me.X + d1 * k * step, v.Me.Y, feet, tnt.Body.Position, safeR, voidStage);
+            bool ok2 = SafeSpot(v, v.Me.X + d2 * k * step, v.Me.Y, feet, tnt.Body.Position, safeR, voidStage);
+            if (ok1) return d1;
+            if (ok2) return d2;
+        }
+        // Fallback: prefer side with more room to wall/rim.
+        bool wallPref = v.Solid(v.Me + new Vector2(prefer * 2f * Chunk.TileSize, 0f))
+                     || (voidStage && _s.Void != null && !_s.Void.FloorAt(v, v.Me.X + prefer * 3f * Chunk.TileSize, feet));
+        return wallPref ? -prefer : prefer;
+    }
+
+    private bool SafeSpot(BotView v, float x, float y, float feet, Vector2 tntPos, float safeR, bool voidStage)
+    {
+        if (Vector2.Distance(new Vector2(x, y), tntPos) < safeR) return false;
+        if (v.Solid(new Vector2(x, y))) return false;
+        if (voidStage && _s.Void != null && !_s.Void.FloorAt(v, x, feet)) return false;
         return true;
     }
 }

@@ -6,7 +6,7 @@ namespace MTile.Net;
 // next one (GGPO_PLAN §F). Inputs[i] is the input for frame FirstFrame + i.
 //
 // Stage 2 keeps this a plain struct passed in-process; Stage 4 adds the byte
-// Encode/Decode (the ~10-byte packed form from §E) for the real WebRTC channel.
+// Encode/Decode (the packed form from §E) for the real WebRTC channel.
 public struct InputPacket
 {
     public int           Player;      // sender's player index (0 or 1) — informational
@@ -55,5 +55,6 @@ public static class InputCompare
         a.Num4       == b.Num4       &&
         a.Num5       == b.Num5       &&
         a.R          == b.R          &&
-        a.MouseWorldPosition == b.MouseWorldPosition;
+        a.MouseWorldPosition == b.MouseWorldPosition &&
+        a.MouseGesturePosition == b.MouseGesturePosition;
 }

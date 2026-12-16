@@ -116,6 +116,16 @@
           "Bone": "knife",
           "Rotation": -0.16255
         }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
+        }
       ]
     },
     {
@@ -176,6 +186,16 @@
         {
           "Bone": "knife",
           "Rotation": 1.07361
+        }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
         }
       ]
     },
@@ -239,6 +259,16 @@
           "Bone": "knife",
           "Rotation": -0.03206
         }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
+        }
       ]
     },
     {
@@ -300,6 +330,16 @@
           "Bone": "knife",
           "Rotation": -0.32186
         }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
+        }
       ]
     },
     {
@@ -360,6 +400,16 @@
           "Bone": "knife",
           "Rotation": -0.06437
         }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
+        }
       ]
     },
     {
@@ -418,6 +468,16 @@
           "Bone": "knife",
           "Rotation": -0.02141
         }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
+        }
       ]
     },
     {
@@ -475,6 +535,16 @@
           "Bone": "knife",
           "Rotation": -0.43754
         }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
+        }
       ]
     },
     {
@@ -530,6 +600,16 @@
         {
           "Bone": "knife",
           "Rotation": -0.64876
+        }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
         }
       ]
     }

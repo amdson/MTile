@@ -164,4 +164,48 @@ public class VfxCatalogTests
                             new[] { "direction", "againstdirection", "random", "none" });
         }
     }
+
+    [Fact]
+    public void ClipsheetStyle_UsesClipsheetsForSwings_SparksForImpacts_AndFallsBackForProps()
+    {
+        string dir = EffectsDir();
+        var catalog = VfxPlayer.ParseCatalog(File.ReadAllText(Path.Combine(dir, "vfx.json")));
+        string[] swings =
+        {
+            "slash_crescent", "slash_heavy", "crouch_slash", "down_air_slash", "air_hammer",
+            "pulse_wave", "burst_wave", "stab_streak", "back_kick",
+        };
+        string[] impacts =
+        {
+            "body_hit", "body_hit_heavy", "terrain_strike",
+            "guard_block", "parry", "guard_break", "clank_blade", "clank_blunt",
+        };
+
+        var original = VfxVariants.Style;
+        try
+        {
+            VfxVariants.Style = VfxRenderStyle.Clipsheet;
+            foreach (var name in swings)
+            {
+                string resolved = VfxVariants.ResolveForStyle(name, catalog);
+                Assert.Equal(VfxVariants.ClipPrefix + name, resolved);
+                Assert.True(catalog.ContainsKey(resolved), $"Missing clipsheet catalog entry '{resolved}'.");
+                Assert.False(VfxVariants.UsesSparksInActiveStyle(resolved));
+            }
+            foreach (var name in impacts)
+            {
+                string resolved = VfxVariants.ResolveForStyle(name, catalog);
+                Assert.Equal(name, resolved);
+                Assert.True(VfxVariants.UsesSparksInActiveStyle(resolved),
+                    $"Expected '{name}' to render via SparkVfxEngine particles in Clipsheet style.");
+            }
+            // Non-combat props without a clip_ override fall back to their base entry.
+            Assert.Equal("spearman_spear", VfxVariants.ResolveForStyle("spearman_spear", catalog));
+            Assert.False(VfxVariants.UsesSparksInActiveStyle("spearman_spear"));
+        }
+        finally
+        {
+            VfxVariants.Style = original;
+        }
+    }
 }

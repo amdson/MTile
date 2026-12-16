@@ -19,7 +19,7 @@
   },
   "Keyframes": [
     {
-      "Time": 0,
+      "Time": 0.0,
       "Bones": [
         {
           "Bone": "hip",
@@ -27,43 +27,43 @@
         },
         {
           "Bone": "chest",
-          "Rotation": -1.5708
+          "Rotation": -2.22
         },
         {
           "Bone": "head",
-          "Rotation": 0
+          "Rotation": -0.52
         },
         {
           "Bone": "arm_l_upper",
-          "Rotation": 3.7570467
+          "Rotation": 5.953185
         },
         {
           "Bone": "arm_l_lower",
-          "Rotation": -0.73048395
+          "Rotation": -0.85
         },
         {
           "Bone": "arm_r_upper",
-          "Rotation": 2.5270872
+          "Rotation": 1.57
         },
         {
           "Bone": "arm_r_lower",
-          "Rotation": 0.53083247
+          "Rotation": -1.1
         },
         {
           "Bone": "leg_l_upper",
-          "Rotation": 1.0636978
+          "Rotation": 1.92
         },
         {
           "Bone": "leg_l_lower",
-          "Rotation": 0.4529341
+          "Rotation": 0.45
         },
         {
           "Bone": "leg_r_upper",
-          "Rotation": 1.8126074
+          "Rotation": 0.85
         },
         {
           "Bone": "leg_r_lower",
-          "Rotation": 0.3180468
+          "Rotation": 1.35
         }
       ],
       "Additions": [
@@ -78,7 +78,7 @@
       ]
     },
     {
-      "Time": 0.3,
+      "Time": 0.14,
       "Bones": [
         {
           "Bone": "hip",
@@ -86,43 +86,43 @@
         },
         {
           "Bone": "chest",
-          "Rotation": -1.92
+          "Rotation": -2.26
         },
         {
           "Bone": "head",
-          "Rotation": -0.3
+          "Rotation": -0.58
         },
         {
           "Bone": "arm_l_upper",
-          "Rotation": 4.8665857
+          "Rotation": 6.123185
         },
         {
           "Bone": "arm_l_lower",
-          "Rotation": -1.9927437
+          "Rotation": -1.0
         },
         {
           "Bone": "arm_r_upper",
-          "Rotation": 1.8158637
+          "Rotation": 1.71
         },
         {
           "Bone": "arm_r_lower",
-          "Rotation": 2.5193062
+          "Rotation": -1.22
         },
         {
           "Bone": "leg_l_upper",
-          "Rotation": 1.0644795
+          "Rotation": 1.95
         },
         {
           "Bone": "leg_l_lower",
-          "Rotation": 0.7023528
+          "Rotation": 0.5
         },
         {
           "Bone": "leg_r_upper",
-          "Rotation": 1.7819169
+          "Rotation": 0.82
         },
         {
           "Bone": "leg_r_lower",
-          "Rotation": 0.37915337
+          "Rotation": 1.42
         }
       ],
       "Additions": [
@@ -137,7 +137,7 @@
       ]
     },
     {
-      "Time": 0.65,
+      "Time": 0.58,
       "Bones": [
         {
           "Bone": "hip",
@@ -145,43 +145,43 @@
         },
         {
           "Bone": "chest",
-          "Rotation": -1.5
+          "Rotation": -1.46
         },
         {
           "Bone": "head",
-          "Rotation": -0.08
+          "Rotation": 0.1
         },
         {
           "Bone": "arm_l_upper",
-          "Rotation": 3.9375591
+          "Rotation": 3.64
         },
         {
           "Bone": "arm_l_lower",
-          "Rotation": -0.8654158
+          "Rotation": -0.85
         },
         {
           "Bone": "arm_r_upper",
-          "Rotation": 2.1634765
+          "Rotation": 2.38
         },
         {
           "Bone": "arm_r_lower",
-          "Rotation": 1.4910986
+          "Rotation": -1.15
         },
         {
           "Bone": "leg_l_upper",
-          "Rotation": 1.0570797
+          "Rotation": 1.15
         },
         {
           "Bone": "leg_l_lower",
-          "Rotation": 0.5884623
+          "Rotation": 0.55
         },
         {
           "Bone": "leg_r_upper",
-          "Rotation": 1.8126074
+          "Rotation": 1.78
         },
         {
           "Bone": "leg_r_lower",
-          "Rotation": 0.3180468
+          "Rotation": 0.4
         }
       ],
       "Additions": [
@@ -196,7 +196,7 @@
       ]
     },
     {
-      "Time": 1,
+      "Time": 1.0,
       "Bones": [
         {
           "Bone": "hip",

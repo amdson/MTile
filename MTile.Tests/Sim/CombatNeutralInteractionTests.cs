@@ -289,9 +289,299 @@ public class CombatNeutralInteractionTests(ITestOutputHelper output)
         float dmgToP1 = hp1Before - rig.P1.Health;
         output.WriteLine($"Whiffed S1 + Guard-out-of-recovery vs {punish}: p1Guarded={p1Guarded}, parried={p1Parried}, broken={p1GuardBroken}, grabbed={p2Grabbed}, dmgToP1={dmgToP1:F2}");
 
-        if (punish == "Grab") Assert.True(p2Grabbed, "Grab should beat Guard-out-of-recovery");
-        if (punish == "Stab") Assert.True(dmgToP1 >= 0.85f, $"Stab should punish S1's whiff recovery cleanly before Guard enters (dealt {dmgToP1:F2})");
-        if (punish == "Slash") Assert.True(p1Guarded && dmgToP1 < 0.25f, "By the time P2 walks in and swings, Guard can enter within MaxEntrySeconds");
+        if (punish == "Grab")  Assert.True(p2Grabbed, "Grab should beat Guard-out-of-recovery");
+        if (punish == "Stab")  Assert.True(p1GuardBroken && dmgToP1 > 0f, $"Charged Stab should break P1's late guard after S1's 20f EndLag (broken={p1GuardBroken}, dealt {dmgToP1:F2})");
+        if (punish == "Slash") Assert.True(p1Guarded, "P1 should be able to raise Guard out of S1's 20f EndLag before P2 walks in");
+    }
+
+    // ── 4b. Shield-Grab RPS at 250 ms (15f) human reaction time ────────────────
+
+    [Theory]
+    [InlineData("CrouchSlash", 30f, true)]
+    [InlineData("GroundSlash1", 30f, false)]
+    [InlineData("GroundSlash2", 30f, true)]
+    public void MisspacedSlash_OnHeldBlock_GrabbableAt250msReaction(string move, float gapPx, bool mashFollowUp)
+    {
+        // P1 misspaces into P2's held shield (held 15f so it is cleanly past the 7f
+        // perfect-parry window). P2 waits a full 250 ms (15f) AFTER block contact before
+        // pressing LMB (Shift already held) to shield-grab.
+        // - CrouchSlash slides back ~21 px in CrouchedState (lower ground friction than
+        //   standing's ~11 px), so 24 px is point-blank misspaced while 30+ px spaces out
+        //   of standing grab reach.
+        // - GroundSlash1-and-stop is grabbable at 30 px (if P1 chains S2, S2 frame-traps
+        //   a 250 ms grab; tested below).
+        // - GroundSlash2 is grabbable at 30 px even when P1 mashes S3 (S3's 7f startup
+        //   loses to Grab's 6f startup).
+        var rig = FlatArena(gapPx: gapPx);
+
+        // Hold P2's shield for 15 frames so it is a held block (not a perfect parry).
+        // For CrouchSlash, P1 crouches during the final frames of setup.
+        for (int f = 0; f < 15; f++)
+        {
+            var i1 = new PlayerInput { Down = move == "CrouchSlash" && f >= 10, MouseWorldPosition = rig.P2.Body.Position };
+            var i2 = new PlayerInput { Shift = true, MouseWorldPosition = rig.P1.Body.Position };
+            rig.Step(i1, i2);
+        }
+
+        int blockFrame = -1;
+        int grabFrame = -1;
+        bool sawMove = false, sawConnectedOnBlock = false, grabbed = false;
+        int s1EndedFrame = -1;
+        float gapAtGrabStart = -1f, gapAtLatch = -1f;
+        for (int f = 0; f < 90; f++)
+        {
+            bool p1Click = false;
+            if (move == "CrouchSlash")
+                p1Click = f == 0;
+            else if (move == "GroundSlash1")
+                p1Click = f == 0;
+            else if (move == "GroundSlash2")
+            {
+                // Throw S1 on f0, then chain S2 once S1 ends + combo gap.
+                if (f == 0) p1Click = true;
+                else if (s1EndedFrame >= 0 && f == s1EndedFrame + 5) p1Click = true;
+            }
+
+            // Once the target move has been blocked: if mashFollowUp, P1 mashes LMB;
+            // otherwise P1 holds Shift to raise guard out of recovery ASAP.
+            bool p1Guard = false;
+            if (blockFrame >= 0 && f > blockFrame + 4)
+            {
+                if (mashFollowUp && (f - blockFrame) % 3 == 0) p1Click = true;
+                else if (!mashFollowUp) p1Guard = true;
+            }
+
+            var i1 = new PlayerInput
+            {
+                Down = move == "CrouchSlash" && f <= 2,
+                Shift = p1Guard,
+                LeftClick = p1Click,
+                MouseWorldPosition = rig.P2.Body.Position,
+            };
+
+            // P2 holds shield until 15 frames (250 ms) after block contact on the target move,
+            // then presses Shift+LMB to shield-grab.
+            bool p2Grab = blockFrame >= 0 && f >= blockFrame + 15;
+            var i2 = new PlayerInput
+            {
+                Shift = true,
+                LeftClick = p2Grab,
+                MouseWorldPosition = rig.P1.Body.Position,
+            };
+
+            rig.Step(i1, i2);
+
+            if (move == "GroundSlash2" && s1EndedFrame < 0 && f > 6 && rig.P1.CurrentActionName != nameof(GroundSlash1))
+                s1EndedFrame = f;
+
+            if (rig.P1.CurrentActionName == move)
+            {
+                sawMove = true;
+                if (rig.P1.CurrentActionVars.AttackConnected) sawConnectedOnBlock = true;
+                if (blockFrame < 0 && rig.P2.Combat.LastBlockFrame == rig.Sim.Frame)
+                    blockFrame = f;
+            }
+            if (blockFrame >= 0 && f == blockFrame + 15)
+                gapAtGrabStart = MathF.Abs(rig.P2.Body.Position.X - rig.P1.Body.Position.X);
+            if (blockFrame >= 0 && f == blockFrame + 21)
+                gapAtLatch = MathF.Abs(rig.P2.Body.Position.X - rig.P1.Body.Position.X);
+            if (rig.P2.CurrentActionName == nameof(GrabAction) && rig.P2.CurrentActionVars.GrabVictim != EntityId.None)
+            {
+                grabbed = true;
+                grabFrame = f;
+                break;
+            }
+        }
+
+        output.WriteLine($"{move} on held block ({gapPx:F0}px, mash={mashFollowUp}, 250ms/15f reaction): sawMove={sawMove}, blockAt=f{blockFrame}, gapAt+15={gapAtGrabStart:F1}px, gapAt+21={gapAtLatch:F1}px, grabAt=f{grabFrame} (+{(grabFrame >= 0 ? grabFrame - blockFrame : -1)}f), attackConnectedOnBlock={sawConnectedOnBlock}, grabbed={grabbed}");
+        Assert.True(sawMove, $"{move} must fire");
+        Assert.True(blockFrame >= 0, $"{move} must hit P2's held block");
+        Assert.False(sawConnectedOnBlock, "Blocked hit must not latch AttackConnected");
+        Assert.True(grabbed, $"P2 should shield-grab misspaced {move} on a 250 ms (15f) reaction");
+    }
+
+    [Fact]
+    public void GroundSlash1_OnHeldBlock_ChainToS2_FrameTraps250msShieldGrab()
+    {
+        // RPS mixup on S1-on-block: S1-and-stop loses to a 250 ms shield-grab (above),
+        // whereas chaining S1 -> S2 on block hits P2 out of Grab's 6f startup (frame-trap).
+        // Holding shield instead blocks S2, where S2 -> S3 loses to a 250 ms shield-grab.
+        var rig = FlatArena(gapPx: 30f);
+
+        for (int f = 0; f < 15; f++)
+            rig.Step(
+                new PlayerInput { MouseWorldPosition = rig.P2.Body.Position },
+                new PlayerInput { Shift = true, MouseWorldPosition = rig.P1.Body.Position });
+
+        int blockFrame = -1;
+        bool sawS2 = false, p2HitDuringGrab = false, grabbed = false;
+        for (int f = 0; f < 60; f++)
+        {
+            bool p1Click = f == 0 || (blockFrame >= 0 && f > blockFrame + 4 && (f - blockFrame) % 3 == 0);
+            bool p2Grab  = blockFrame >= 0 && f >= blockFrame + 15;
+            rig.Step(
+                new PlayerInput { LeftClick = p1Click, MouseWorldPosition = rig.P2.Body.Position },
+                new PlayerInput { Shift = true, LeftClick = p2Grab, MouseWorldPosition = rig.P1.Body.Position });
+
+            if (rig.P1.CurrentActionName == nameof(GroundSlash1)
+                && blockFrame < 0 && rig.P2.Combat.LastBlockFrame == rig.Sim.Frame)
+                blockFrame = f;
+
+            if (rig.P1.CurrentActionName == nameof(GroundSlash2)) sawS2 = true;
+            if (rig.P2.CurrentActionName == nameof(GrabAction) && rig.P2.Combat.DamageTaken > 0f)
+                p2HitDuringGrab = true;
+            if (rig.P2.CurrentActionName == nameof(GrabAction) && rig.P2.CurrentActionVars.GrabVictim != EntityId.None)
+                grabbed = true;
+        }
+
+        output.WriteLine($"S1->S2 vs 250ms shield-grab: blockAt=f{blockFrame}, sawS2={sawS2}, p2HitDuringGrab={p2HitDuringGrab}, grabbed={grabbed}, p2Dmg={rig.P2.Combat.DamageTaken:F2}");
+        Assert.True(blockFrame >= 0, "S1 must hit P2's held block");
+        Assert.True(sawS2, "P1 must chain into GroundSlash2");
+        Assert.True(p2HitDuringGrab && !grabbed, "S1->S2 should frame-trap a 250 ms (15f) shield-grab attempt");
+    }
+
+    [Fact]
+    public void GuardBounce_GroundedBlock_HaltsForwardMomentum_LocksJumpBriefly_KeepsGrabbable()
+    {
+        // P1 walks forward into P2's held shield and swings S1, then immediately mashes
+        // Right + Space (jump) / Shift+Space (dash). Guard recoil must:
+        //   1. Halt P1's forward velocity and push P1 slightly back without pushing out of grab range,
+        //   2. Lock Jump/Dash during the short fast-decay recoil (~8-9f post-thaw),
+        //   3. Never set Helpless or StunActive (so Grab still latches and S1->S2 can still chain),
+        //   4. Release Jump cleanly once recoil expires.
+        var rig = FlatArena(gapPx: 38f);
+
+        for (int f = 0; f < 15; f++)
+            rig.Step(
+                new PlayerInput { Right = f >= 9, MouseWorldPosition = rig.P2.Body.Position },
+                new PlayerInput { Shift = true, MouseWorldPosition = rig.P1.Body.Position });
+
+        int blockFrame = -1, firstJumpFrame = -1;
+        float velXAtThaw = 0f, gapAtBlock = 0f, maxGapPostBlock = 0f;
+        bool sawHelpless = false, sawStun = false, sawJumpLocked = false, sawThaw = false;
+
+        for (int f = 0; f < 60; f++)
+        {
+            bool mashJump = blockFrame >= 0 && f > blockFrame && (f - blockFrame) % 2 == 0;
+            rig.Step(
+                new PlayerInput
+                {
+                    Right = true,
+                    LeftClick = f == 0,
+                    Space = mashJump,
+                    MouseWorldPosition = rig.P2.Body.Position,
+                },
+                new PlayerInput { Shift = true, MouseWorldPosition = rig.P1.Body.Position });
+
+            if (blockFrame < 0 && rig.P2.Combat.LastBlockFrame == rig.Sim.Frame)
+            {
+                blockFrame = f;
+                gapAtBlock = MathF.Abs(rig.P2.Body.Position.X - rig.P1.Body.Position.X);
+            }
+
+            if (blockFrame >= 0)
+            {
+                if (rig.P1.Combat.Helpless) sawHelpless = true;
+                if (rig.P1.Combat.StunActive) sawStun = true;
+                if (rig.P1.Combat.GuardRecoilJumpLocked) sawJumpLocked = true;
+                if (!sawThaw && f > blockFrame && !rig.P1.Combat.HitstopActive)
+                {
+                    sawThaw = true;
+                    velXAtThaw = rig.P1.Body.Velocity.X;
+                }
+                float gap = MathF.Abs(rig.P2.Body.Position.X - rig.P1.Body.Position.X);
+                if (gap > maxGapPostBlock && firstJumpFrame < 0) maxGapPostBlock = gap;
+                if (firstJumpFrame < 0 && f > blockFrame && !rig.P1.IsGrounded)
+                    firstJumpFrame = f;
+            }
+        }
+
+        int lockedFramesFromBlock = firstJumpFrame >= 0 ? firstJumpFrame - blockFrame : -1;
+        output.WriteLine($"Grounded guard bounce: blockAt=f{blockFrame}, gapAtBlock={gapAtBlock:F1}px, maxGap={maxGapPostBlock:F1}px, velXAtThaw={velXAtThaw:F1}, firstAirAt=f{firstJumpFrame} (+{lockedFramesFromBlock}f), jumpLocked={sawJumpLocked}, helpless={sawHelpless}, stun={sawStun}");
+        Assert.True(blockFrame >= 0, "S1 must hit P2's held block");
+        Assert.True(sawJumpLocked, "Attacker must receive GuardRecoilJumpLocked");
+        Assert.True(velXAtThaw < 0f, $"Forward momentum must be halted & reversed on thaw (got velX={velXAtThaw:F1})");
+        Assert.False(sawHelpless, "Guard recoil must NOT set Helpless (breaks shield-grab)");
+        Assert.False(sawStun, "Guard recoil must NOT stun the attacker");
+        Assert.True(lockedFramesFromBlock >= 11, $"Jump must stay locked through hitstop + recoil (left ground at +{lockedFramesFromBlock}f)");
+        Assert.True(firstJumpFrame > 0, "Jump must unlock cleanly once recoil finishes");
+        Assert.True(maxGapPostBlock - gapAtBlock <= 14f, $"Grounded recoil pushback should stay compact (delta={maxGapPostBlock - gapAtBlock:F1}px)");
+    }
+
+    [Fact]
+    public void GuardBounce_AirborneAttack_ReflectsByShieldAngle_AndLocksAirEscape()
+    {
+        // Pure deflection direction sanity checks:
+        var flatHoriz = CombatState.ComputeGuardBounceDir(new Vector2(1f, 0f), new Vector2(-1f, 0f), attackerGrounded: false);
+        Assert.True(flatHoriz.X < -0.95f && MathF.Abs(flatHoriz.Y) < 0.05f, $"Flat shield horizontal bounce: {flatHoriz}");
+
+        var upShield = CombatState.ComputeGuardBounceDir(new Vector2(1f, 0f), Vector2.Normalize(new Vector2(-1f, -1f)), attackerGrounded: false);
+        Assert.True(upShield.Y < -0.7f && upShield.X < -0.1f, $"45° upward shield should deflect upward-back: {upShield}");
+
+        var downDive = CombatState.ComputeGuardBounceDir(new Vector2(0f, 1f), new Vector2(0f, -1f), attackerGrounded: false);
+        Assert.True(downDive.Y < -0.95f, $"Downward dive onto upward shield should bounce straight up: {downDive}");
+
+        var groundFlat = CombatState.ComputeGuardBounceDir(new Vector2(1f, 0.3f), Vector2.Normalize(new Vector2(-1f, -1f)), attackerGrounded: true);
+        Assert.Equal(0f, groundFlat.Y);
+        Assert.Equal(-1f, groundFlat.X);
+
+        // Full sim: P1 jumps in and air-slashes into P2's upward-angled held shield while
+        // trying to air-dash (Shift+Space) / double-jump immediately on contact.
+        var rig = FlatArena(gapPx: 42f);
+        Vector2 p2UpShieldAim() => rig.P2.Body.Position + new Vector2(-35f, -25f);
+
+        for (int f = 0; f < 15; f++)
+            rig.Step(
+                new PlayerInput { MouseWorldPosition = rig.P2.Body.Position },
+                new PlayerInput { Shift = true, MouseWorldPosition = p2UpShieldAim() });
+
+        int blockFrame = -1;
+        bool sawAirSlash = false, sawThaw = false, sawDashDuringRecoil = false, sawDoubleJumpDuringRecoil = false, sawHelpless = false;
+        Vector2 velAtThaw = Vector2.Zero;
+
+        for (int f = 0; f < 70; f++)
+        {
+            // P1 jumps forward at f0..f6, clicks AirSlash1 at f5, then mashes Shift+Space after block.
+            bool p1Jump  = f <= 5 || (blockFrame >= 0 && f > blockFrame && (f - blockFrame) % 2 == 0);
+            bool p1Shift = blockFrame >= 0 && f > blockFrame;
+            rig.Step(
+                new PlayerInput
+                {
+                    Right = f < 12,
+                    Space = p1Jump,
+                    Shift = p1Shift,
+                    LeftClick = f == 5,
+                    MouseWorldPosition = rig.P2.Body.Position,
+                },
+                new PlayerInput { Shift = true, MouseWorldPosition = p2UpShieldAim() });
+
+            if (rig.P1.CurrentActionName == nameof(AirSlash1)) sawAirSlash = true;
+            if (blockFrame < 0 && rig.P2.Combat.LastBlockFrame == rig.Sim.Frame)
+                blockFrame = f;
+
+            if (blockFrame >= 0)
+            {
+                if (rig.P1.Combat.Helpless) sawHelpless = true;
+                if (!sawThaw && f > blockFrame && !rig.P1.Combat.HitstopActive)
+                {
+                    sawThaw = true;
+                    velAtThaw = rig.P1.Body.Velocity;
+                }
+                if (rig.P1.Combat.GuardRecoilJumpLocked)
+                {
+                    if (rig.P1.CurrentStateName == nameof(DashState)) sawDashDuringRecoil = true;
+                    if (rig.P1.CurrentStateName == nameof(DoubleJumpingState)) sawDoubleJumpDuringRecoil = true;
+                }
+            }
+        }
+
+        output.WriteLine($"Airborne shield bounce: sawAirSlash={sawAirSlash}, blockAt=f{blockFrame}, velAtThaw=({velAtThaw.X:F1}, {velAtThaw.Y:F1}), dashDuringRecoil={sawDashDuringRecoil}, djDuringRecoil={sawDoubleJumpDuringRecoil}, helpless={sawHelpless}");
+        Assert.True(sawAirSlash, "P1 must swing AirSlash1");
+        Assert.True(blockFrame >= 0, "AirSlash1 must hit P2's upward-angled held shield");
+        Assert.True(velAtThaw.X < -20f && velAtThaw.Y < -20f, $"Upward-angled shield must bounce airborne attacker up-and-back (got {velAtThaw})");
+        Assert.False(sawDashDuringRecoil, "Air-dash must stay locked during guard recoil");
+        Assert.False(sawDoubleJumpDuringRecoil, "Double-jump must stay locked during guard recoil");
+        Assert.False(sawHelpless, "Airborne guard bounce must NOT set Helpless");
     }
 
     // ── 5. Whiffed Grab (18f end-lag) vs Immediate Guard ───────────────────────

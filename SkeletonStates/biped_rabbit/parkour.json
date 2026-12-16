@@ -33,12 +33,6 @@
       "Start": 0,
       "End": 0.65,
       "Source": "SelfPlant"
-    },
-    {
-      "Point": "support_l",
-      "Start": 1,
-      "End": 1,
-      "Source": "SelfPlant"
     }
   ],
   "Keyframes": [
@@ -158,7 +152,7 @@
         },
         {
           "Bone": "leg_l_upper",
-          "Rotation": 2.81909
+          "Rotation": -3.464095
         },
         {
           "Bone": "leg_l_lower",
@@ -243,7 +237,7 @@
         },
         {
           "Bone": "leg_l_upper",
-          "Rotation": 2.94159
+          "Rotation": -3.341595
         },
         {
           "Bone": "leg_l_lower",
@@ -330,7 +324,7 @@
         },
         {
           "Bone": "leg_l_upper",
-          "Rotation": -2.5215955
+          "Rotation": -2.521596
         },
         {
           "Bone": "leg_l_lower",

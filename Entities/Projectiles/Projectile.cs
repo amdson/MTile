@@ -29,6 +29,7 @@ public abstract class Projectile : Entity
     {
         Lifetime = lifetime;
         Faction  = owner;
+        Body.FluidResponse = FluidResponse.Projectile;
     }
 
     public sealed override void Update(float dt, PlayerCharacter player, HitboxWorld hitboxes, IEntitySpawner spawner)

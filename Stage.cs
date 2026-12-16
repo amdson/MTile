@@ -48,6 +48,10 @@ public sealed class Stage
     // Single-player stage: no second player even when GameConfig.SpawnSecondPlayer is on
     // (a bot wandering the tutorial rooms would trip plates and eat the lessons).
     public bool               Solo;
+    // Kill plane for stages that float over nothing: a player whose body centre drops
+    // below this world Y (px, Y-down) is KO'd and respawns like any other death.
+    // Null = no void. See Simulation.VoidY, Stages/IslandStage.cs.
+    public float?             VoidY;
     // Render-only light floor for sealed stages (TerrainLightField.Ambient). 0 = sky light only.
     public float              AmbientLight;
 }
@@ -216,8 +220,11 @@ public static partial class Stages
         // Two-player co-op gauntlet through underground stone rooms. Stages/DepthsStage.cs.
         RegisterDepths();
         RegisterDuels();
+        RegisterIsland();
+        RegisterFracturedIsland();
         RegisterTutorial();    // Stages/TutorialStage.cs
         RegisterWallDummy();
+        RegisterToyDummy();
         RegisterTutorialSurface();   // tutorial final duel (Stages/TutorialSurfaceStage.cs)
         RegisterPlantShow();   // debug: plant visual QA (Stages/PlantShowStage.cs)
         RegisterMarkerShow();
@@ -322,6 +329,24 @@ public static partial class Stages
             TerrainConfig = "flat.json",
             PlayerSpawn   = new Vector2(-80f, 40f),
             Populate      = PopulateSandbox,
+        });
+
+        // ─── hopshot ──────────────────────────────────────────────────────────
+        // Two Hopshots on the gauntlet terrain (galleries, terraces, cover), so the
+        // hop planner has ledges and sightlines to work with. See
+        // Entities/Enemies/Types/HopshotEnemy.cs.
+        Register(new Stage {
+            Name          = "hopshot",
+            TerrainConfig = "gauntlet.json",
+            // Floor top is tile y 12; bodies drop a few px onto it.
+            PlayerSpawn   = new Vector2(40f, 12 * Chunk.TileSize - 30f),
+            Populate      = g =>
+            {
+                // Open floor in the gallery (between its pillars) and under the perch.
+                float y = 12 * Chunk.TileSize - 14f;
+                g.SpawnEntity(EntityFactory.CreateEnemy(EntityKind.Hopshot, new Vector2(24.5f * Chunk.TileSize, y)));
+                g.SpawnEntity(EntityFactory.CreateEnemy(EntityKind.Hopshot, new Vector2(38.5f * Chunk.TileSize, y)));
+            },
         });
 
         // ─── aspid ────────────────────────────────────────────────────────────
@@ -436,6 +461,30 @@ public static partial class Stages
             PlayerSpawn   = new Vector2(-300f, 0f),
             SecondSpawn   = new Vector2(300f, 0f),
             Versus        = true,
+            Populate      = _ => { },
+        });
+
+        // ─── biome showcases ──────────────────────────────────────────────────
+        // Endless worlds like adventure, one per painted terrain biome
+        // (Drawing/TerrainBiome.cs picks the skin from the stage NAME). Forest adds
+        // lush hilly terrain, climbable trees (wood + leaves), plank canopy bridges,
+        // cobblestone ruins, muddy hollows, and deep gravel/ore veins; desert, tundra
+        // and wasteland shape Sand / Dirt / Stone layers to suit their skins.
+        foreach (var biome in new[] { "forest", "desert", "tundra", "wasteland" })
+            Register(new Stage {
+                Name          = biome,
+                TerrainConfig = biome + ".json",
+                PlayerSpawn   = new Vector2(0f, 0f),
+                Populate      = _ => { },
+            });
+
+        // forest_lake: the forest world plus the water test feature — a source lake to
+        // the right of spawn, a waterfall cliff on its far side, a loose spring to the
+        // left (World/WorldGenerator.Lake.cs).
+        Register(new Stage {
+            Name          = "forest_lake",
+            TerrainConfig = "forest_lake.json",
+            PlayerSpawn   = new Vector2(0f, 0f),
             Populate      = _ => { },
         });
     }

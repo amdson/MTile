@@ -132,7 +132,7 @@ public sealed class TileMassField
         {
             bool took;
             if (crystal) took = chunks.TryRequestCrystal(gtx, gty, wave);
-            else if (type == TileType.Spike) took = chunks.TryRequestSpike(gtx, gty, team);
+            else if (type == TileType.Spike) took = chunks.TryRequestSpike(gtx, gty, team, rooting: true);
             else
             {
                 // A spike tile is open air to a block: the request replaces it.

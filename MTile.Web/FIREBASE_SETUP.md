@@ -1,26 +1,70 @@
-# Firebase setup for room-code signaling
+# Firebase setup for the online lobby
 
-One-time, ~5 minutes, free Spark tier (no credit card). The game works without this
-(solo + manual blob exchange); this enables the Host/Join room-code buttons.
+The game works without any of this (solo + manual blob exchange). Firebase adds room codes
+(Host/Join), quick match, Google accounts, W/L records and Elo — all on the free **Spark**
+plan: no Cloud Functions, no billing, no composite indexes. The security rules in
+[firestore.rules](firestore.rules) are the whole server; design in
+[Plans/QUICK_MATCH_PLAN.md](../Plans/QUICK_MATCH_PLAN.md).
+
+## One-time project setup (~5 minutes)
 
 1. **Create the project** — [console.firebase.google.com](https://console.firebase.google.com)
    → Add project (any name, Analytics off is fine).
 2. **Register a web app** — Project overview → the `</>` (Web) icon → register (no
-   hosting checkbox needed yet). Copy the `firebaseConfig = { ... }` object it shows.
-3. **Paste the config** into [wwwroot/firebase-config.js](wwwroot/firebase-config.js),
-   replacing the `PASTE_*` placeholders. Commit it — it's a public identifier, not a
-   secret; the security rules are the access control.
+   hosting checkbox needed). Copy the `firebaseConfig = { ... }` object it shows.
+3. **Paste the config** into [wwwroot/firebase-config.js](wwwroot/firebase-config.js).
+   Commit it — it is a public identifier, not a secret; the security rules are the access control.
 4. **Create the Firestore database** — Build → Firestore Database → Create database →
    **production mode** (any location).
-5. **Set the rules** — Firestore → Rules tab → replace the contents with
-   [firestore.rules](firestore.rules) → Publish.
-6. **TTL cleanup** *(recommended)* — Firestore → TTL → Create policy: collection
-   `rooms`, field `expireAt`. Stale rooms then self-delete after ~1 h. (Without this
-   everything still works; dead room docs just accumulate — they're ~4 KB each.)
 
-Verify: reload the game page — the menu now shows **Host** and **Join** next to Solo.
-Host shows a 5-char code + "Copy invite link" (`?room=CODE` deep link that pre-fills
-the join screen on the other machine).
+## Every time firestore.rules changes
 
-Later (plan Phase 3): the same project can serve the published game via Firebase
-Hosting (`firebase init hosting` + `firebase deploy`).
+5. **Test first** — run the emulator tests in [firebase-tests/](firebase-tests/README.md).
+   Rules bugs are silent: a wrong rule either lets cheaters write anything or quietly breaks
+   ranked play for everyone.
+6. **Publish the rules** — Firestore → Rules tab → replace the contents with
+   [firestore.rules](firestore.rules) → **Publish**
+   (or `firebase deploy --only firestore:rules --project <your-project-id>`).
+
+The rules stay compatible with already-deployed pages: an older client's unauthenticated
+invite rooms (`offer` / `createdAt` / `expireAt`, answered by code) keep working.
+
+## Accounts and quick match (needed once, before shipping the quick-match lobby)
+
+7. **Enable the sign-in providers** — Build → Authentication → Get started →
+   Sign-in method:
+   - **Anonymous** → Enable. (Guests get a silent id so they can quick match; their games never count.)
+   - **Google** → Enable, pick a support email → Save.
+8. **Authorize the site's domain** — Authentication → Settings → **Authorized domains** →
+   Add domain → your GitHub Pages host (e.g. `<user>.github.io`, no path, no `https://`).
+   `localhost` is there by default. Without this the Google popup fails with
+   "This site is not authorized for sign-in yet".
+
+Until 7 and 8 are done, the page still loads: solo, Manual mode and room codes work, and the
+quick-match / sign-in buttons show a friendly "not switched on yet" message instead.
+
+## Cleanup (no TTL)
+
+Firestore **TTL policies need a billing account** (Blaze plan) even though deletions within the
+free quota cost nothing — they are not available on Spark. Nothing here depends on TTL:
+
+- rooms carry `expireAt` (≤ 1 day ahead); the client refuses expired rooms, and the rules let
+  anyone delete a room once it is answered or expired, and the host delete its own;
+- quick-match tickets are deleted by their owner on stop / page hide, and any signed-in client
+  may delete a ticket whose heartbeat is over 2 minutes old (searchers sweep a few each time).
+
+If the project is ever moved to Blaze, a TTL policy on `expireAt` for `rooms` and `queue`
+(Firestore → TTL) is a harmless extra.
+
+## Verify
+
+Reload the game page — the menu shows **Host** and **Join** next to Solo. Host shows a
+5-char code + "Copy invite link" (`?room=CODE` deep link that pre-fills the join screen).
+With step 7-8 done, "Sign in with Google" opens the Google popup.
+
+## Local testing against the emulators
+
+On `localhost` only, add `?emu=1` to the page URL: Auth and Firestore then point at the local
+emulators (project `demo-mtile`, never the live project), and `mtileAccount.signInTest(key)`
+signs in as a fake Google user from the browser console. How to start the emulators:
+[firebase-tests/README.md](firebase-tests/README.md).

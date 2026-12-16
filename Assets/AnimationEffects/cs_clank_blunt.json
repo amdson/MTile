@@ -1,0 +1,131 @@
+{
+ "frames": [
+  {
+   "filename": "cs_clank_blunt 0",
+   "frame": {
+    "x": 1,
+    "y": 1,
+    "w": 85,
+    "h": 141
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 42,
+    "y": 62,
+    "w": 85,
+    "h": 141
+   },
+   "sourceSize": {
+    "w": 168,
+    "h": 264
+   },
+   "duration": 25
+  },
+  {
+   "filename": "cs_clank_blunt 1",
+   "frame": {
+    "x": 87,
+    "y": 1,
+    "w": 147,
+    "h": 231
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 11,
+    "y": 17,
+    "w": 147,
+    "h": 231
+   },
+   "sourceSize": {
+    "w": 168,
+    "h": 264
+   },
+   "duration": 65
+  },
+  {
+   "filename": "cs_clank_blunt 2",
+   "frame": {
+    "x": 235,
+    "y": 1,
+    "w": 155,
+    "h": 263
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 7,
+    "y": 1,
+    "w": 155,
+    "h": 263
+   },
+   "sourceSize": {
+    "w": 168,
+    "h": 264
+   },
+   "duration": 60
+  },
+  {
+   "filename": "cs_clank_blunt 3",
+   "frame": {
+    "x": 391,
+    "y": 1,
+    "w": 43,
+    "h": 243
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 63,
+    "y": 11,
+    "w": 43,
+    "h": 243
+   },
+   "sourceSize": {
+    "w": 168,
+    "h": 264
+   },
+   "duration": 50
+  }
+ ],
+ "meta": {
+  "app": "scripts/build-clipsheet-vfx.py",
+  "image": "cs_clank_blunt.png",
+  "format": "RGBA8888",
+  "size": {
+   "w": 435,
+   "h": 265
+  },
+  "scale": "1",
+  "frameTags": [
+   {
+    "name": "cs_clank_blunt",
+    "from": 0,
+    "to": 3,
+    "direction": "forward"
+   }
+  ],
+  "slices": [
+   {
+    "name": "pivot",
+    "color": "#0000ffff",
+    "keys": [
+     {
+      "frame": 0,
+      "bounds": {
+       "x": 84,
+       "y": 132,
+       "w": 1,
+       "h": 1
+      },
+      "pivot": {
+       "x": 0,
+       "y": 0
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

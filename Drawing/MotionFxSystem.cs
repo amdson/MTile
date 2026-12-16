@@ -35,10 +35,10 @@ public sealed class MotionFxSystem
     {
         public Type    State;
         public string  Action;
-        public bool    Grounded, DoubleJumped, InSweetSpot, Seen;
+        public bool    Grounded, DoubleJumped, InSweetSpot, Bracing, PulseReleased, BurstReleased, Seen;
         public Vector2 Vel;
         public Vector2 TipPrev; public bool TipActive;
-        public float   SpeedAcc, SkidAcc, WallAcc, SmokeAcc, DashAcc, MoteAcc;
+        public float   SpeedAcc, SkidAcc, BraceAcc, WallAcc, SmokeAcc, DashAcc, MoteAcc, PulseAcc, BurstAcc;
     }
 
     private readonly ParticleSystem          _particles;
@@ -62,13 +62,13 @@ public sealed class MotionFxSystem
     public void Update(Simulation sim, float dt)
     {
         if (dt <= 0f) return;
-        Player(sim.Player, 0, _animator, dt);
+        Player(sim, sim.Player, 0, _animator, dt);
         var sec = sim.SecondaryPlayers;
         for (int i = 0; i < sec.Count; i++)
-            Player(sec[i].Player, i + 1, i < _secondaryAnimators.Count ? _secondaryAnimators[i] : null, dt);
+            Player(sim, sec[i].Player, i + 1, i < _secondaryAnimators.Count ? _secondaryAnimators[i] : null, dt);
     }
 
-    private void Player(PlayerCharacter p, int index, CharacterAnimator anim, float dt)
+    private void Player(Simulation sim, PlayerCharacter p, int index, CharacterAnimator anim, float dt)
     {
         if (p == null) return;
         while (_tracks.Count <= index) _tracks.Add(new Track());
@@ -115,10 +115,25 @@ public sealed class MotionFxSystem
         if (grounded && !t.Grounded)
             Effects.LandingDust(_particles, feet, MathF.Max(t.Vel.Y, 0f));
 
-        // ── Ground skid: hard braking against the current travel ──────────────
-        if (grounded && MathF.Abs(t.Vel.X) > SkidMinSpeed
-            && (vel.X - t.Vel.X) * MathF.Sign(t.Vel.X) < -SkidDecel * dt)
+        // ── Ground brace: movement shoving back hard against an external force ─
+        bool bracing = GroundBrace.TrySample(p, out float braceIntensity, out float slideDir);
+        if (bracing)
         {
+            var groundCol = GroundTileColor(sim?.Chunks, feet);
+            if (!t.Bracing)
+            {
+                // Immediate entry burst so even a brief 2-3 frame shove-back sprays gravel.
+                Effects.BraceGravel(_particles, feet, slideDir, braceIntensity, groundCol, chunks: 5);
+                t.BraceAcc = 0f;
+            }
+            int n = Tick(ref t.BraceAcc, 22f + 38f * braceIntensity, dt);
+            for (int i = 0; i < n; i++)
+                Effects.BraceGravel(_particles, feet, slideDir, braceIntensity, groundCol, chunks: 2);
+        }
+        else if (grounded && MathF.Abs(t.Vel.X) > SkidMinSpeed
+                 && (vel.X - t.Vel.X) * MathF.Sign(t.Vel.X) < -SkidDecel * dt)
+        {
+            // Voluntary hard reversal/stop without external shove: lighter dust skid.
             if (Tick(ref t.SkidAcc, 40f, dt) > 0) Effects.SkidDust(_particles, feet, t.Vel.X);
         }
 
@@ -178,6 +193,56 @@ public sealed class MotionFxSystem
             if (sweet && !t.InSweetSpot) Effects.Flash(_particles, hand, 34f, Color.White, 0.1f);
         }
 
+        // ── Pulse wave: inward vacuum gather during startup, outward air/dust burst on release ──
+        if (action is PulseAction)
+        {
+            var v = p.CurrentActionVars;
+            var hue = PulseAction.PulseColorFor(v.IsGrounded);
+            if (t.Action != nameof(PulseAction))
+            {
+                t.PulseReleased = false;
+                t.PulseAcc = 0f;
+            }
+            if (v.TimeInState < PulseAction.HitboxStartTime)
+            {
+                float u = MathHelper.Clamp(v.TimeInState / PulseAction.HitboxStartTime, 0f, 1f);
+                int n = Tick(ref t.PulseAcc, 38f + 54f * u, dt);
+                for (int i = 0; i < n; i++) Effects.PulseGather(_particles, pos, hue, u);
+            }
+            else if (!t.PulseReleased)
+            {
+                t.PulseReleased = true;
+                Effects.PulseRelease(_particles, pos, feet, grounded, hue);
+            }
+        }
+        else t.PulseReleased = false;
+
+        // ── Force burst: tight forward gather during startup, directional fan blast on detonation ──
+        if (action is BurstAction)
+        {
+            var v = p.CurrentActionVars;
+            var aim = v.AttackDir.LengthSquared() > 1e-6f ? v.AttackDir : new Vector2(p.Abilities.Facing == 0 ? 1 : p.Abilities.Facing, 0f);
+            var origin = BurstAction.NearCenter(pos, aim);
+            var hue = BurstAction.BurstColorFor(v.IsGrounded);
+            if (t.Action != nameof(BurstAction))
+            {
+                t.BurstReleased = false;
+                t.BurstAcc = 0f;
+            }
+            if (v.TimeInState < BurstAction.HitboxStartTime)
+            {
+                float u = MathHelper.Clamp(v.TimeInState / BurstAction.HitboxStartTime, 0f, 1f);
+                int n = Tick(ref t.BurstAcc, 44f + 56f * u, dt);
+                for (int i = 0; i < n; i++) Effects.BurstGather(_particles, origin, aim, hue, u, v.ChargeBoost);
+            }
+            else if (!t.BurstReleased)
+            {
+                t.BurstReleased = true;
+                Effects.BurstRelease(_particles, origin, aim, feet, grounded, hue, v.ChargeBoost);
+            }
+        }
+        else t.BurstReleased = false;
+
         // ── Blade sparks along the knife's swept segment ──────────────────────
         if (anim != null && AttackGlowSystem.TryAttackTipPos(p, anim, _skeletonScale, out var tip))
         {
@@ -189,7 +254,19 @@ public sealed class MotionFxSystem
         else t.TipActive = false;
 
         t.State = stateT; t.Action = actName; t.Grounded = grounded; t.DoubleJumped = dj;
-        t.Vel = vel; t.InSweetSpot = sweet;
+        t.Vel = vel; t.InSweetSpot = sweet; t.Bracing = bracing;
+    }
+
+    private static readonly Color DefaultGravelColor = new(145, 118, 86);
+
+    private static Color GroundTileColor(ChunkMap chunks, Vector2 feet)
+    {
+        if (chunks == null) return DefaultGravelColor;
+        int gtx = (int)MathF.Floor(feet.X / Chunk.TileSize);
+        int gty = (int)MathF.Floor((feet.Y + 3f) / Chunk.TileSize);
+        if (chunks.GetCellState(gtx, gty) == TileState.Solid)
+            return TilePalette.BaseColor(chunks.GetCellType(gtx, gty));
+        return DefaultGravelColor;
     }
 
     // The drawn hand braced on the wall: whichever lower arm's end reaches further toward

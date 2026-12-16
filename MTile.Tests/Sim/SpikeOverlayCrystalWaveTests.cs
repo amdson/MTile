@@ -113,26 +113,27 @@ public class SpikeOverlayCrystalWaveTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void Wave_VanishesLeavingNoTerrain()
+    public void Wave_LeavesRootingThorns_OnTheSurfacesItTouched_AndNoBlocks()
     {
         var sim = QuietSim();
-        int before = OccupiedAboveFloor(sim.Chunks);
-        ulong hashBefore = sim.Chunks.TerrainHash;
         LaunchWave(sim, 8);
-        int peak = 0;
+        int peak = 0, rooting = 0;
+        var thorns = new HashSet<(int, int)>();
         for (int f = 0; f < 420; f++)
         {
             Step(sim, 1);
             peak = Math.Max(peak, Visible(sim.Chunks));
-            Assert.Equal(before, OccupiedAboveFloor(sim.Chunks));   // never terrain, at any frame
-            Assert.Empty(sim.Chunks.ActiveSprouts);
+            rooting = Math.Max(rooting, sim.Chunks.Rot.Roots.Count);
+            Assert.Empty(sim.Chunks.ActiveSprouts);      // never blocks, at any frame
             Assert.Empty(sim.Chunks.PendingSprouts);
+            foreach (var (x, y) in SpikeTiles.All(sim.Chunks)) thorns.Add((x, y));
         }
-        output.WriteLine($"peak visible crystals {peak}; left {sim.Chunks.Crystals.Count}");
+        output.WriteLine($"peak visible crystals {peak}; thorns {thorns.Count}, rooting at once {rooting}");
         Assert.True(peak > 20, $"a big wave ({peak})");
         Assert.Equal(0, Visible(sim.Chunks));
         Assert.Equal(0, sim.Chunks.Crystals.Count);       // residue pruned too
-        Assert.Equal(hashBefore, sim.Chunks.TerrainHash);
+        Assert.True(thorns.Count > 3);
+        Assert.True(rooting > 3);
     }
 
     [Fact]
@@ -145,13 +146,20 @@ public class SpikeOverlayCrystalWaveTests(ITestOutputHelper output)
         float hp0 = p2.Health;
         int now0 = sim.Chunks.TerrainFrame;
         int firstHurt = -1, hits = 0;
-        float prev = hp0;
+        float prev = hp0, thornLoss = 0f;
         for (int f = 0; f < 300; f++)
         {
             int brokenBefore = sim.Chunks.Crystals.Entries.Count(e => e.Value.Broken);
             Step(sim, 1);
             if (p2.Health < prev - 1e-4f)
             {
+                // The thorns a faded wave leaves bite too, once armed: not a crystal hit.
+                if (SpikeTiles.ArmedCount(sim.Chunks) > 0)
+                {
+                    thornLoss += prev - p2.Health;
+                    prev = p2.Health;
+                    continue;
+                }
                 hits++;
                 if (firstHurt < 0) firstHurt = sim.Chunks.TerrainFrame - now0;
                 // Whoever hurt P2 was a GROWN crystal, and it broke.
@@ -160,12 +168,12 @@ public class SpikeOverlayCrystalWaveTests(ITestOutputHelper output)
             }
             prev = p2.Health;
         }
-        output.WriteLine($"P2 hp {hp0} -> {p2.Health}, hits {hits}, first hurt +{firstHurt}");
+        output.WriteLine($"P2 hp {hp0} -> {p2.Health}, hits {hits}, first hurt +{firstHurt}, from thorns {thornLoss:F2}");
         Assert.True(hits >= 1, "the wave should hit a body standing in its path");
         // Nothing during the root warning.
         Assert.True(firstHurt >= CrystalWave.Root.FramesToGrown, $"hurt at +{firstHurt}, before anything grew");
-        // Cap per wave per victim.
-        Assert.True(hp0 - p2.Health <= CrystalWave.WaveDamageCap + 1e-3f, $"took {hp0 - p2.Health}");
+        // Cap per wave per victim (crystals; the thorns left behind are ordinary spikes).
+        Assert.True(hp0 - p2.Health - thornLoss <= CrystalWave.WaveDamageCap + 1e-3f, $"took {hp0 - p2.Health - thornLoss}");
         // The launcher is immune.
         Assert.Equal(sim.Player.MaxHealth, sim.Player.Health);
     }

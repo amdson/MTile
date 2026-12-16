@@ -89,6 +89,23 @@ public sealed class TerrainInk
     // (a SpriteBatch tint can only darken).
     private static void WriteWash(Color[] px)
     {
+        var wash = ComputeWash();
+        // With the wrapped border: atlas (WashX-1 .. WashX+WashSize) both ways.
+        for (int y = -1; y <= WashSize; y++)
+            for (int x = -1; x <= WashSize; x++)
+            {
+                int sx = (x + WashSize) % WashSize, sy = (y + WashSize) % WashSize;
+                byte b = (byte)(wash[sy * WashSize + sx] * 255f);
+                px[(WashY + y) * AtlasSize + WashX + x] = new Color(b, b, b, (byte)255);
+            }
+    }
+
+    // The wash as brightness factors, WashPixels x WashPixels, tileable. Shared with
+    // BiomeSkin, which packs it beside the painted materials as the neutral slot.
+    public const int WashPixels = WashSize;
+
+    public static float[] ComputeWash()
+    {
         var wash = new float[WashSize * WashSize];
         for (int y = 0; y < WashSize; y++)
             for (int x = 0; x < WashSize; x++)
@@ -104,14 +121,7 @@ public sealed class TerrainInk
                 float f = 0.90f + 0.085f * blot - 0.075f * tide + 0.045f * grain + 0.02f * streak;
                 wash[y * WashSize + x] = MathHelper.Clamp(f, 0.62f, 1f);
             }
-        // With the wrapped border: atlas (WashX-1 .. WashX+WashSize) both ways.
-        for (int y = -1; y <= WashSize; y++)
-            for (int x = -1; x <= WashSize; x++)
-            {
-                int sx = (x + WashSize) % WashSize, sy = (y + WashSize) % WashSize;
-                byte b = (byte)(wash[sy * WashSize + sx] * 255f);
-                px[(WashY + y) * AtlasSize + WashX + x] = new Color(b, b, b, (byte)255);
-            }
+        return wash;
     }
 
     // ---- strokes --------------------------------------------------------------------

@@ -18,11 +18,19 @@ public interface IHittable
     // return hit.KnockbackImpulse so impulse-mode recoil behaves as before.
     Vector2 OnHit(in Hitbox hit, in Hurtbox myHurtbox);
 
+    // A sticky hitbox (Hitbox.Stick) that already hit this target still covers it.
+    // CombatSystem calls this instead of OnHit on those frames. A target that is stuck to
+    // this HitId is carried (Hold) or let go (Release); anything else ignores it. Returns
+    // true when the call released the target - a second registered hit, which earns the
+    // attacker its hitstop too.
+    bool OnStuck(in Hitbox hit, in Hurtbox myHurtbox) => false;
+
     // This entity's attack was STOPPED by a player's guard (block or parry): the attacker's
-    // half of the exchange - a shove back off the shield, the same frame-neutral freeze the
-    // blocker takes, and a short slide so the shove carries. Creatures ignore it (their
-    // recoil still arrives through the inbox); PlayerCharacter applies all three.
-    void OnGuardStopped(Vector2 push, float hitstopSeconds, float slideSeconds) { }
+    // half of the exchange — halt momentum into the shield, apply a fast-decay bounce along
+    // the hit/shield deflection angle, lock jump/dash briefly without stunning or setting
+    // Helpless, and freeze for the same hitstop the blocker took. Creatures ignore it.
+    void OnGuardStopped(Vector2 incomingHitDir, Vector2 shieldNormal, float hitKnockbackDv,
+                        float hitstopSeconds, bool isParry) { }
 
     // Stable value identity. The combat dedupe table (HitId → set of already-hit
     // targets) keys on this, and it's what snapshots record so the table survives a

@@ -59,6 +59,11 @@ public struct ChannelDef
     // counts toward EVERY row's slack — physics moves the body regardless of
     // which demand motivated the move; only the response is restricted.
     public bool      SkipSoftHorizontal;
+    // When true, the channel ignores synthetic reference rows (band/hover/progress)
+    // and responds ONLY to real terrain clearance rows (!row.Reference). Used for
+    // airborne Redirect so a corner near a falling body can deflect actual tile
+    // collisions without cancelling gravity against FoldProfile.Fall's level band.
+    public bool      SkipReference;
 }
 
 // One frozen convex subproblem of the sequential-convexification scheme: coast
@@ -162,7 +167,8 @@ public static class CorrectionSolver
         => ch.CapPerTick != null ? ch.CapPerTick[k] : ch.Cap;
 
     private static bool Skips(in ChannelDef ch, in ClearanceRow row)
-        => ch.SkipSoftHorizontal && row.HingeScale < 1f && MathF.Abs(row.Normal.X) > 0.7f;
+        => (ch.SkipReference && row.Reference)
+        || (ch.SkipSoftHorizontal && row.HingeScale < 1f && MathF.Abs(row.Normal.X) > 0.7f);
 
     // Solves the frozen subproblem into z (layout: z[c*H + k]); zScratch is a
     // same-size buffer for the synchronous gradient step. Returns the linear-model
@@ -408,75 +414,158 @@ public static class CorrectionSolver
         Span<float> b = stackalloc float[ClearanceConstraintBuilder.MaxEvents];
         Span<float> w = stackalloc float[ClearanceConstraintBuilder.MaxEvents];
         Span<int>   rj = stackalloc int[ClearanceConstraintBuilder.MaxEvents];
-        // Initial row slacks in O(C·H + R), then maintained incrementally.
+        // Initial row slacks in O(C·H + R) and cumulative vertical velocity per tick
+        // (CoastVel + all channels up to tick k), both maintained incrementally so
+        // RiseCap couples across lifting channels and across ticks 0..k.
         Span<float> slack = stackalloc float[ClearanceConstraintBuilder.MaxEvents];
         ComputeRowSlacks(p, z, slack);
+        Span<float> cumVy = stackalloc float[BallisticPredictor.MaxHorizon];
+        {
+            float addVy = 0f;
+            for (int t = 0; t < H; t++)
+            {
+                for (int c = 0; c < C; c++)
+                {
+                    var ch0 = p.Channels[c];
+                    if (!Active(ch0, t)) continue;
+                    float sc = ch0.Lever == LeverKind.Force ? p.Dt : 1f;
+                    addVy += z[c * H + t].Y * sc;
+                }
+                cumVy[t] = p.CoastVel[t].Y + addVy;
+            }
+        }
         for (int sw = 0; sw < sweeps; sw++)
         for (int k = 0; k < ticks; k++)
-        for (int c = 0; c < C; c++)
         {
-            var ch = p.Channels[c];
-            if (!ch.AxisOnly || !Active(ch, k)) continue;
-            int i = c * H + k;
-            float cap = CapAt(ch, k);
-            // The rise ceiling is part of the admissible set, not a
-            // post-projection touch-up.
-            cap = MathF.Min(cap, RiseHeadroom(ch, p.CoastVel[k], p.Dt));
-            if (cap <= 0f)
+            // Axis channels first (exact 1D safeguarded Newton), then 2D channels
+            // (Redirect / CornerPlant) via block-Lipschitz projected gradient so
+            // primary actuators always get first crack and Redirect cleanly drops
+            // to zero whenever the axis channels already satisfy every row.
+            for (int c = 0; c < C; c++)
             {
-                if (z[i] != Vector2.Zero)
+                var ch = p.Channels[c];
+                if (!ch.AxisOnly || !Active(ch, k)) continue;
+                int i = c * H + k;
+                float scale = ch.Lever == LeverKind.Force ? p.Dt : 1f;
+                float oldDvY = z[i].Y * scale;
+                float otherVy = cumVy[k] - oldDvY;
+                float cap = CapAt(ch, k);
+                // The rise ceiling is part of the admissible set, coupled against
+                // the vertical velocity already committed by other channels and prior ticks.
+                cap = MathF.Min(cap, RiseHeadroom(ch, otherVy, p.Dt));
+                if (cap <= 0f)
                 {
-                    float oldLam = Vector2.Dot(z[i], ch.Axis);
-                    z[i] = Vector2.Zero;
-                    for (int j = 0; j < R; j++)
+                    if (z[i] != Vector2.Zero)
                     {
-                        var row = p.Rows[j];
-                        if (row.Tick < k) continue;
-                        float coef = Lever(ch.Lever, row.Tick, k, p.Dt) * Vector2.Dot(ch.Axis, row.Normal);
-                        if (coef != 0f) slack[j] += coef * oldLam;
+                        float oldLam = Vector2.Dot(z[i], ch.Axis);
+                        z[i] = Vector2.Zero;
+                        if (oldDvY != 0f) for (int t = k; t < H; t++) cumVy[t] -= oldDvY;
+                        for (int j = 0; j < R; j++)
+                        {
+                            var row = p.Rows[j];
+                            if (row.Tick < k) continue;
+                            float coef = Lever(ch.Lever, row.Tick, k, p.Dt) * Vector2.Dot(ch.Axis, row.Normal);
+                            if (coef != 0f) slack[j] += coef * oldLam;
+                        }
+                    }
+                    continue;
+                }
+                float lo = ch.Unilateral ? 0f : -cap, hi = cap;
+                float lamOld = Vector2.Dot(z[i], ch.Axis);
+                // slack_j(λ) = b_j − a_j·λ for the rows this channel serves at tick k
+                int n = 0;
+                for (int j = 0; j < R; j++)
+                {
+                    var row = p.Rows[j];
+                    if (row.Tick < k) continue;
+                    float coef = Lever(ch.Lever, row.Tick, k, p.Dt) * Vector2.Dot(ch.Axis, row.Normal);
+                    if (coef == 0f) continue;
+                    a[n] = coef; b[n] = slack[j] + coef * lamOld; rj[n] = j;
+                    w[n] = Skips(ch, row) ? 0f : p.HingeWeight * row.HingeScale;   // touched, but no gradient
+                    n++;
+                }
+                float lam;
+                if (Deriv(lo, ch.Weight, a, b, w, n) >= 0f) lam = lo;
+                else if (Deriv(hi, ch.Weight, a, b, w, n) <= 0f) lam = hi;
+                else
+                {
+                    float l = lo, h = hi;
+                    lam = (lamOld > l && lamOld < h) ? lamOld : 0.5f * (l + h);
+                    for (int it = 0; it < 16; it++)
+                    {
+                        DerivAndSlope(lam, ch.Weight, a, b, w, n, out float d, out float dd);
+                        if (d == 0f) break;
+                        if (d > 0f) h = lam; else l = lam;
+                        if (h - l <= 1e-5f * MathF.Max(1f, MathF.Abs(h) + MathF.Abs(l)))
+                        {
+                            lam = 0.5f * (l + h);
+                            break;
+                        }
+                        float next = dd > 0f ? lam - d / dd : 0.5f * (l + h);
+                        if (!(next > l && next < h)) next = 0.5f * (l + h);
+                        if (next == lam) break;
+                        lam = next;
                     }
                 }
-                continue;
+                z[i] = lam * ch.Axis;
+                float deltaDvY = z[i].Y * scale - oldDvY;
+                if (deltaDvY != 0f) for (int t = k; t < H; t++) cumVy[t] += deltaDvY;
+                for (int q = 0; q < n; q++) slack[rj[q]] = b[q] - a[q] * lam;
             }
-            float lo = ch.Unilateral ? 0f : -cap, hi = cap;
-            float lamOld = Vector2.Dot(z[i], ch.Axis);
-            // slack_j(λ) = b_j − a_j·λ for the rows this channel serves at tick k
-            int n = 0;
-            for (int j = 0; j < R; j++)
+
+            // 2D channels (Redirect / CornerPlant): exact single-block projected
+            // gradient with active-row Lipschitz step (no cross-channel/cross-tick bloat).
+            for (int c = 0; c < C; c++)
             {
-                var row = p.Rows[j];
-                if (row.Tick < k) continue;
-                float coef = Lever(ch.Lever, row.Tick, k, p.Dt) * Vector2.Dot(ch.Axis, row.Normal);
-                if (coef == 0f) continue;
-                a[n] = coef; b[n] = slack[j] + coef * lamOld; rj[n] = j;
-                w[n] = Skips(ch, row) ? 0f : p.HingeWeight * row.HingeScale;   // touched, but no gradient
-                n++;
-            }
-            float lam;
-            if (Deriv(lo, ch.Weight, a, b, w, n) >= 0f) lam = lo;
-            else if (Deriv(hi, ch.Weight, a, b, w, n) <= 0f) lam = hi;
-            else
-            {
-                float l = lo, h = hi;
-                lam = (lamOld > l && lamOld < h) ? lamOld : 0.5f * (l + h);
-                for (int it = 0; it < 16; it++)
+                var ch = p.Channels[c];
+                if (ch.AxisOnly || !Active(ch, k)) continue;
+                int i = c * H + k;
+                var zOld = z[i];
+                float scale = ch.Lever == LeverKind.Force ? p.Dt : 1f;
+                float oldDvY = zOld.Y * scale;
+                float otherVy = cumVy[k] - oldDvY;
+                int n = 0;
+                for (int j = 0; j < R; j++)
                 {
-                    DerivAndSlope(lam, ch.Weight, a, b, w, n, out float d, out float dd);
-                    if (d == 0f) break;
-                    if (d > 0f) h = lam; else l = lam;
-                    if (h - l <= 1e-5f * MathF.Max(1f, MathF.Abs(h) + MathF.Abs(l)))
-                    {
-                        lam = 0.5f * (l + h);
-                        break;
-                    }
-                    float next = dd > 0f ? lam - d / dd : 0.5f * (l + h);
-                    if (!(next > l && next < h)) next = 0.5f * (l + h);
-                    if (next == lam) break;
-                    lam = next;
+                    var row = p.Rows[j];
+                    if (row.Tick < k) continue;
+                    float lev = Lever(ch.Lever, row.Tick, k, p.Dt);
+                    a[n] = lev;
+                    b[n] = slack[j] + lev * Vector2.Dot(zOld, row.Normal);
+                    rj[n] = j;
+                    w[n] = Skips(ch, row) ? 0f : p.HingeWeight * row.HingeScale;
+                    n++;
                 }
+                var zCur = zOld;
+                for (int it = 0; it < 4; it++)
+                {
+                    var grad = 2f * ch.Weight * zCur;
+                    float L = 2f * ch.Weight;
+                    for (int q = 0; q < n; q++)
+                    {
+                        float wq = w[q];
+                        if (wq == 0f) continue;
+                        var nrm = p.Rows[rj[q]].Normal;
+                        float aq = a[q];
+                        float s = b[q] - aq * Vector2.Dot(zCur, nrm);
+                        if (s > 0f)
+                        {
+                            float w2a = 2f * wq * aq;
+                            grad -= (w2a * s) * nrm;
+                            L += w2a * aq;
+                        }
+                    }
+                    if (L <= 0f) break;
+                    var zNext = Project(ch, k, p.CoastVel[k], otherVy, zCur - grad / L, p.Dt);
+                    if ((zNext - zCur).LengthSquared() < 1e-8f) { zCur = zNext; break; }
+                    zCur = zNext;
+                }
+                z[i] = zCur;
+                float deltaDvY = zCur.Y * scale - oldDvY;
+                if (deltaDvY != 0f) for (int t = k; t < H; t++) cumVy[t] += deltaDvY;
+                for (int q = 0; q < n; q++)
+                    slack[rj[q]] = b[q] - a[q] * Vector2.Dot(zCur, p.Rows[rj[q]].Normal);
             }
-            z[i] = lam * ch.Axis;
-            for (int q = 0; q < n; q++) slack[rj[q]] = b[q] - a[q] * lam;
         }
     }
 
@@ -603,6 +692,9 @@ public static class CorrectionSolver
 
     // Closed-form projection onto the channel's admissible set.
     private static Vector2 Project(in ChannelDef ch, int k, Vector2 coastVel, Vector2 v, float dt)
+        => Project(ch, k, coastVel, coastVel.Y, v, dt);
+
+    private static Vector2 Project(in ChannelDef ch, int k, Vector2 coastVel, float riseRefVy, Vector2 v, float dt)
     {
         if (ch.Redirect)
         {
@@ -632,7 +724,7 @@ public static class CorrectionSolver
                 float bound = MathF.Max(Vector2.Dot(coastVel, ch.ForwardAxis), ch.ForwardCap);
                 if (fwd > bound) z -= (fwd - bound) * ch.ForwardAxis;
             }
-            z = ClampRise(ch, z, coastVel, dt: 1f);   // already in Δv space here
+            z = ClampRise(ch, z, riseRefVy, dt: 1f);   // already in Δv space here
             // Bounded plant: ‖z‖ ≤ Cap·dt. The disc is convex and contains 0,
             // so shrinking z toward 0 keeps it admissible — the clipped point
             // is in both sets (not the nearest point of the intersection,
@@ -650,43 +742,43 @@ public static class CorrectionSolver
         {
             float lam = Vector2.Dot(v, ch.Axis);
             lam = ch.Unilateral ? Math.Clamp(lam, 0f, cap) : Math.Clamp(lam, -cap, cap);
-            return ClampRise(ch, lam * ch.Axis, coastVel, dt);
+            return ClampRise(ch, lam * ch.Axis, riseRefVy, dt);
         }
 
         float vlen = v.Length();
         if (vlen > cap) v = vlen > 0f ? v * (cap / vlen) : v;
-        return ClampRise(ch, v, coastVel, dt);
+        return ClampRise(ch, v, riseRefVy, dt);
     }
 
     // ChannelDef.RiseCap: trim whatever part of z would leave the body rising
-    // past max(coast rise, cap). Applied in Δv space so a force lever and a
+    // past max(ref rise, cap). Applied in Δv space so a force lever and a
     // velocity lever obey one rule — a lift that would push past the ceiling
     // is shortened, a deflection that would rotate speed up past it is rotated
     // back down. Like the forward bound it is an approximate projection (it
     // can leave the disc's boundary); the projected iteration tolerates that.
     // The largest λ an UPWARD-pointing axis channel may spend at this tick
-    // before the body would rise past max(coast rise, RiseCap) — the cap form
+    // before the body would rise past max(ref rise, RiseCap) — the cap form
     // of ClampRise, for the exact coordinate sweep (which sets λ directly and
     // so must see the ceiling as part of its box, not as a later projection).
     // A channel with no upward component is unbounded by it.
-    private static float RiseHeadroom(in ChannelDef ch, Vector2 coastVel, float dt)
+    private static float RiseHeadroom(in ChannelDef ch, float riseRefVy, float dt)
     {
         if (ch.RiseCap <= 0f) return float.MaxValue;
         float up = -ch.Axis.Y;                      // y-down: up is −y
         if (up <= 0f) return float.MaxValue;
         float scale = ch.Lever == LeverKind.Force ? dt : 1f;
         if (scale <= 0f) return float.MaxValue;
-        float coastRise = -coastVel.Y;
-        float bound = MathF.Max(coastRise, ch.RiseCap);
-        return MathF.Max(0f, (bound - coastRise) / (scale * up));
+        float refRise = -riseRefVy;
+        float bound = MathF.Max(refRise, ch.RiseCap);
+        return MathF.Max(0f, (bound - refRise) / (scale * up));
     }
 
-    private static Vector2 ClampRise(in ChannelDef ch, Vector2 z, Vector2 coastVel, float dt)
+    private static Vector2 ClampRise(in ChannelDef ch, Vector2 z, float riseRefVy, float dt)
     {
         if (ch.RiseCap <= 0f) return z;
         float scale = ch.Lever == LeverKind.Force ? dt : 1f;   // z → Δv
-        float rise  = -(coastVel.Y + z.Y * scale);             // y-down: up is −y
-        float bound = MathF.Max(-coastVel.Y, ch.RiseCap);
+        float rise  = -(riseRefVy + z.Y * scale);              // y-down: up is −y
+        float bound = MathF.Max(-riseRefVy, ch.RiseCap);
         if (rise > bound && scale > 0f) z.Y += (rise - bound) / scale;
         return z;
     }

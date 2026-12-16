@@ -133,27 +133,29 @@ public class WallSlidingState : MovementState
         // Off: owned state servoing against fixed contacts (wall FSD + optional ground
         // FSD) — the ambient layer must never fight it (CONSOLIDATION_PLAN §3.4).
         // Still called so Apply's early-out clears cross-frame anchor state.
-        // Lattice engine: the slide is Falling against a wall — the same Fall
-        // profile (no hover, no upward air force, obstacle avoidance on the
-        // descent); the drag above stays the state's baseline, the FSDs stay.
-        ApplyAmbient(ctx, ref vars, FoldProfile.Fall);
+        ApplyAmbient(ctx, ref vars, FoldProfile.None);
     }
 }
 
 public class WallJumpingState : MovementState
 {
     private readonly int _wallDir;
+    // Render-only flag: true when the player entered WallJump while holding into the wall
+    // (classic wall-slide climb jump), selecting the dedicated inward wall-jump clip.
+    private bool _inward;
 
     public WallJumpingState(int wallDir)
     {
         _wallDir = wallDir;
     }
 
+    public override void ResetTransient(PhysicsBody body) => _inward = false;
+
     public override int ActivePriority => MovementPriorities.WallJumpActive;
     public override int PassivePriority => MovementPriorities.WallJumpPassive;
-    public override MovementResource Uses => MovementResource.Legs | MovementResource.Hands;
+    public override MovementResource Uses => MovementResource.Air | MovementResource.Hands;
     public override MovementCapability RequiredCapabilities => MovementCapability.Jump;
-    public override AnimTag AnimationTag => AnimTag.WallJump;
+    public override AnimTag AnimationTag => _inward ? AnimTag.WallJumpInward : AnimTag.WallJump;
 
     // Read by LedgeGrabState.IsInwardWallJump (the hang's and the pull's Suppresses)
     // to tell an away-press bail-out (allowed) from an inward press (suppressed —
@@ -187,6 +189,7 @@ public class WallJumpingState : MovementState
     {
         vars.TimeInState = 0f;
         vars.JumpReleased = !ctx.Input.Space;
+        _inward = _wallDir == 1 ? ctx.Input.Right : ctx.Input.Left;
         ctx.Intents.Consume(IntentType.Jump, ctx.CurrentFrame, ctx.JumpBufferFrames);
 
         int dirAwayFromWall = _wallDir == 1 ? -1 : 1;
@@ -203,25 +206,18 @@ public class WallJumpingState : MovementState
         bool jumpHeld = ctx.Input.Space;
         if (!jumpHeld) vars.JumpReleased = true;
 
+        var cfg = MovementConfig.Current;
+        var m   = ctx.Modifiers;
         var force = Vector2.Zero;
-        force.Y += MovementConfig.Current.WallJumpHoldForce;
-
-        float inputX = (ctx.Input.Right ? 1f : 0f) - (ctx.Input.Left ? 1f : 0f);
-        if (inputX != 0f)
-        {
-            force.X += inputX * MovementConfig.Current.WallJumpAirAccel;
-            float excess = MathF.Abs(ctx.Body.Velocity.X) - MovementConfig.Current.WallJumpMaxAirSpeed;
-            if (excess > 0f && MathF.Sign(ctx.Body.Velocity.X) == MathF.Sign(inputX) && ctx.Dt > 0f)
-                force.X -= MathF.Sign(ctx.Body.Velocity.X) * excess / ctx.Dt;
-        }
-        else if (ctx.Dt > 0f)
-        {
-            force.X = Math.Clamp(-ctx.Body.Velocity.X / ctx.Dt, -MovementConfig.Current.WallJumpAirDrag, MovementConfig.Current.WallJumpAirDrag);
-        }
+        force.Y += cfg.WallJumpHoldForce;
+        force.X = AirControl.Apply(ctx,
+            cfg.WallJumpAirAccel    * m.AirAccel,
+            cfg.WallJumpMaxAirSpeed * m.MaxAirSpeed,
+            cfg.WallJumpAirDrag     * m.AirDrag);
 
         if (ctx.Input.Down)
         {
-            force.Y += MovementConfig.Current.FastFallForce;
+            force.Y += cfg.FastFallForce;
         }
 
         ctx.Body.AppliedForce = force;

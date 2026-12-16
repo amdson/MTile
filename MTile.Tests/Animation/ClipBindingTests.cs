@@ -82,6 +82,7 @@ public class ClipBindingTests
             "ClimbHands",   // consumed by ParkourDriver as a movement overlay, not an action
             "LandRun",      // GroundLocomotionDriver's run-landing overlay, likewise
             "RunStart", "RunPivot",   // ...and its sprint-start / turn-around overlays
+            "LowRun", "WalkPivot",    // movement overlays consumed by GroundLocomotionDriver / CrouchDriver / StairsDownDriver
         };
         var orphans = Clips()
             .Where(c => !Enum.TryParse<AnimClip>(c.Type, ignoreCase: true, out _))

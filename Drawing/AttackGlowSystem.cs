@@ -106,8 +106,110 @@ public sealed class AttackGlowSystem
         // the body, not a motion streak, so the reaction–diffusion field (built for
         // swept segments that linger) is the wrong tool for it.
         RenderChargeGlow(cam, player, _animator);
+        RenderPulseGlow(cam, player);
+        RenderBurstGlow(cam, player);
         foreach (var (p, _) in sim.SecondaryPlayers)
+        {
             RenderChargeGlow(cam, p, AnimatorFor?.Invoke(p));
+            RenderPulseGlow(cam, p);
+            RenderBurstGlow(cam, p);
+        }
+    }
+
+    // PulseAction startup compression orb + expanding wave-of-force additive halo.
+    // Startup (0..HitboxStartTime): a contracting energy core pulls inward on the caster
+    // and flashes white right before release. Active (HitboxStartTime..+ActiveDuration):
+    // a luminous additive shockwave band rides the exact hitbox perimeter to complement
+    // the crisp graphic pulse_wave sheet/sparks.
+    private void RenderPulseGlow(Matrix cam, PlayerCharacter player)
+    {
+        if (player.CurrentAction is not PulseAction) return;
+        var vars = player.CurrentActionVars;
+        float t = vars.TimeInState;
+        var pos = player.Body.Position;
+        var hue = PulseAction.PulseColorFor(vars.IsGrounded);
+
+        if (t < PulseAction.HitboxStartTime)
+        {
+            float u = MathHelper.Clamp(t / PulseAction.HitboxStartTime, 0f, 1f);
+            // Contracts inward while building pressure, snapping white-hot just before detonation.
+            float aura  = PlayerCharacter.Radius * MathHelper.Lerp(2.3f, 0.95f, u * u);
+            float core  = PlayerCharacter.Radius * MathHelper.Lerp(0.30f, 0.85f, u);
+            float inten = MathHelper.Lerp(0.28f, 0.92f, u);
+            bool snap   = u > 0.82f;
+            _glow.DrawChargeOrb(cam, pos, aura, core, snap ? Color.White : hue, snap ? 1.0f : inten);
+            return;
+        }
+
+        float activeEnd = PulseAction.HitboxStartTime + PulseAction.HitboxActiveDuration;
+        if (t <= activeEnd + 3f / 60f)
+        {
+            float u = MathHelper.Clamp((t - PulseAction.HitboxStartTime) / PulseAction.HitboxActiveDuration, 0f, 1f);
+            float r = MathHelper.Lerp(PulseAction.StartRadius, PulseAction.EndRadius + 4f, u);
+            float fade = t <= activeEnd
+                ? MathHelper.Lerp(0.75f, 0.34f, u * u)
+                : MathHelper.Lerp(0.34f, 0f, (t - activeEnd) / (3f / 60f));
+            float thick = MathHelper.Lerp(15f, 7f, u);
+            _glow.DrawPulseWaveRing(cam, pos, r, thick, hue, fade);
+            // Brief bright core afterglow on the first 4 frames of detonation.
+            if (u < 0.25f)
+            {
+                float cFade = 1f - u / 0.25f;
+                _glow.DrawChargeOrb(cam, pos, PlayerCharacter.Radius * (1.2f + 1.0f * u),
+                                    PlayerCharacter.Radius * 0.55f * cFade, Color.White, 0.65f * cFade);
+            }
+        }
+    }
+
+    // BurstAction startup compression flash + expanding directional force-fan additive halo.
+    // Startup (0..HitboxStartTime): compact orb compresses at NearCenter ahead of the player
+    // and snaps white-hot right before detonation. Active (HitboxStartTime..+Near+Fan):
+    // point-blank core flash followed by a tapered directional shockwave arc riding BurstDist.
+    private void RenderBurstGlow(Matrix cam, PlayerCharacter player)
+    {
+        if (player.CurrentAction is not BurstAction) return;
+        var vars = player.CurrentActionVars;
+        float t = vars.TimeInState;
+        var aim = vars.AttackDir.LengthSquared() > 1e-6f ? vars.AttackDir : Vector2.UnitX;
+        var origin = BurstAction.NearCenter(player.Body.Position, aim);
+        var hue = BurstAction.BurstColorFor(vars.IsGrounded);
+        float chargeScale = BurstAction.VisualReachScale(vars.ChargeBoost);
+
+        if (t < BurstAction.HitboxStartTime)
+        {
+            float u = MathHelper.Clamp(t / BurstAction.HitboxStartTime, 0f, 1f);
+            float aura  = PlayerCharacter.Radius * MathHelper.Lerp(1.6f, 0.85f, u * u) * MathHelper.Lerp(1f, 1.25f, vars.ChargeBoost);
+            float core  = PlayerCharacter.Radius * MathHelper.Lerp(0.28f, 0.72f, u);
+            float inten = MathHelper.Lerp(0.35f, 0.95f, u);
+            bool snap   = u > 0.75f;
+            _glow.DrawChargeOrb(cam, origin, aura, core, snap ? Color.White : hue, snap ? 1.0f : inten);
+            return;
+        }
+
+        float activeEnd = BurstAction.FanStartTime + BurstAction.HitboxActiveDuration;
+        if (t <= activeEnd + 2f / 60f)
+        {
+            float totalActive = BurstAction.NearDuration + BurstAction.HitboxActiveDuration;
+            float u = MathHelper.Clamp((t - BurstAction.HitboxStartTime) / totalActive, 0f, 1f);
+            float r = t < BurstAction.FanStartTime
+                ? MathHelper.Lerp(BurstAction.SegmentHalfSize * 0.75f, BurstAction.StartDist + 4f,
+                                  (t - BurstAction.HitboxStartTime) / BurstAction.NearDuration) * chargeScale
+                : BurstAction.BurstDist(t, vars.ChargeBoost) + BurstAction.SegmentHalfSize * 0.65f;
+            float fade = t <= activeEnd
+                ? MathHelper.Lerp(0.82f, 0.36f, u * u)
+                : MathHelper.Lerp(0.36f, 0f, (t - activeEnd) / (2f / 60f));
+            float thick = MathHelper.Lerp(14f, 6.5f, u) * MathHelper.Lerp(1f, 1.2f, vars.ChargeBoost);
+            float centerAngle = MathF.Atan2(aim.Y, aim.X);
+            _glow.DrawBurstWaveArc(cam, origin, r, centerAngle, BurstAction.FanHalfAngle + 0.28f, thick, hue, fade);
+
+            // Crisp detonation core flash across the point-blank near window.
+            if (u < 0.32f)
+            {
+                float cFade = 1f - u / 0.32f;
+                _glow.DrawChargeOrb(cam, origin, PlayerCharacter.Radius * (1.1f + 0.8f * u) * chargeScale,
+                                    PlayerCharacter.Radius * 0.58f * cFade, Color.White, 0.75f * cFade);
+            }
+        }
     }
 
     // The stab-charge wind-up (RecoveryAction's ready posture): a circle of glow

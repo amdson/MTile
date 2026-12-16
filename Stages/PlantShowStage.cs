@@ -58,6 +58,59 @@ public static partial class Stages
                 Populate      = g => PopulatePlantShow(g, p2Home, ghost),
             });
         }
+
+        // Open-air sunlit showcase for ThornRot spreading vine-cracks + revamped surface
+        // thorns (floor, walls, ceiling, Seed Crowns, regrown thorns, withered, and seeding).
+        Register(new Stage
+        {
+            Name          = "plant_show_rot",
+            IdleSecondary = true,
+            Terrain       = () => DenseChunks(64, 48, (x, y) =>
+            {
+                if (y >= PsFloor + 4) return PsHard;
+                if (y >= PsFloor) return PsDirt;
+                return PsAir;
+            }),
+            PlayerSpawn   = DuelSpawn(32, PsFloor),
+            SecondSpawn   = DuelSpawn(54, PsFloor),
+            Populate      = PopulateThornRotShow,
+        });
+    }
+
+    private static void PopulateThornRotShow(Simulation g)
+    {
+        var chunks = g.Chunks;
+        const int Fl = PsFloor - 1;
+        // Left: fresh player-built stone tower (4x8) with P1 blue rooting thorn at its foot.
+        for (int x = 18; x <= 21; x++)
+        for (int y = Fl - 7; y <= Fl; y++)
+        {
+            chunks.EditorSetCell(x, y, TileState.Solid, TileType.Stone);
+            chunks.Ownership.Stamp(x, y, BlockOwnership.Player2, chunks.TerrainFrame);
+        }
+        chunks.TryRequestSpike(17, Fl, Teams.Player, rooting: true);
+
+        // Right: fresh player-built dirt + stone wall (5x6) with P2 red rooting thorn at base.
+        for (int x = 39; x <= 43; x++)
+        for (int y = Fl - 5; y <= Fl; y++)
+        {
+            chunks.EditorSetCell(x, y, TileState.Solid, y <= Fl - 3 ? TileType.Dirt : TileType.Stone);
+            chunks.Ownership.Stamp(x, y, BlockOwnership.Player1, chunks.TerrainFrame);
+        }
+        chunks.TryRequestSpike(38, Fl, Teams.Player2, rooting: true);
+
+        // Ceiling overhang right-center to showcase hanging ceiling thorns & wall thorns.
+        for (int x = 25; x <= 29; x++)
+            chunks.EditorSetCell(x, Fl - 6, TileState.Solid, TileType.Dirt);
+        chunks.TryRequestSpike(26, Fl - 5, Teams.Player);
+        chunks.TryRequestSpike(27, Fl - 5, Teams.Player);
+        chunks.TryRequestSpike(28, Fl - 5, Teams.Player2);
+
+        // Pre-spread a planted blue thorn patch on the left floor + red patch on the right floor.
+        chunks.TryPlantThornPatch(24, Fl, Teams.Player);
+        chunks.TryPlantThornPatch(35, Fl, Teams.Player2);
+        for (int f = 0; f < 340; f++)
+            chunks.TickSprouts(Simulation.FixedDt);
     }
 
     private static char PlantShowCell(int x, int y)

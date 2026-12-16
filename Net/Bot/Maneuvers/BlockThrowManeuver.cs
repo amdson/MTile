@@ -25,9 +25,10 @@ public sealed class BlockThrowManeuver : BotManeuver
 
     private const int   PaintFrames = 14;
     private const int   PullFrames  = 50;
-    private const int   CarryFrames = 4;
-    private const int   SwipeFrames = 5;
-    private const float SwipeStep   = 14f;
+    private const int   CarryFrames = 8;
+    private const int   SwipeFrames = 8;
+    private const float WindupDist  = 34f;
+    private const float SwipeStep   = 11f;
     private const float PullDist    = 48f;    // how far past the block the cursor sweeps
 
     private enum Phase { Paint, Pull, Carry, Swipe }
@@ -72,9 +73,11 @@ public sealed class BlockThrowManeuver : BotManeuver
                 Hold(ref input);
                 // Away from the ground the block sits in: up for a floor cell.
                 input.MouseWorldPosition = _block + new Vector2(0f, -PullDist);
-                if (HasBall(v))
+                if (TryGetHeldBall(v, out var held))
                 {
-                    _dir = Vector2.Normalize(v.TargetPos - v.Me);
+                    var cfg = MovementConfig.Current;
+                    _dir = SolveBallisticDir(v.Me, v.TargetPos, held.MaxThrowSpeed,
+                                             Simulation.WorldGravityY * cfg.GrabClodGravityScale);
                     _phase = Phase.Carry; _t = 0;
                     return true;
                 }
@@ -82,8 +85,12 @@ public sealed class BlockThrowManeuver : BotManeuver
 
             case Phase.Carry:
                 Hold(ref input);
-                input.MouseWorldPosition = v.Me + _dir * 30f;
-                if (_t >= CarryFrames) { _phase = Phase.Swipe; _t = 0; _swipeFrom = input.MouseWorldPosition; }
+                // Wind up behind the throw direction (kept slightly above body center so
+                // the clod doesn't drag the floor) before swinging forward through the body.
+                var windup = v.Me - _dir * WindupDist;
+                windup.Y = MathF.Min(windup.Y, v.Me.Y - 6f);
+                input.MouseWorldPosition = windup;
+                if (_t >= CarryFrames) { _phase = Phase.Swipe; _t = 0; _swipeFrom = windup; }
                 return true;
 
             default: // Swipe
@@ -96,13 +103,49 @@ public sealed class BlockThrowManeuver : BotManeuver
 
     private static void Hold(ref PlayerInput input) { input.Shift = true; input.LeftClick = true; }
 
-    // Is there a ball in this bot's hand? Its pull point tracks our body (OwnerPos).
-    internal static bool HasBall(BotView v)
+    // Exact low-arc ballistic launch direction from `from` to `to` under downward gravity
+    // `grav` (+Y down) at launch speed `speed`. Falls back to the max-range angle (~45°)
+    // when the target is slightly beyond center-to-center range (splash still reaches).
+    internal static Vector2 SolveBallisticDir(Vector2 from, Vector2 to, float speed, float grav)
     {
+        var d = to - from;
+        float x = MathF.Abs(d.X);
+        float sign = d.X >= 0f ? 1f : -1f;
+        if (x < 4f) return d.LengthSquared() < 1f ? new Vector2(sign, -0.5f) : Vector2.Normalize(d);
+        float v2   = MathF.Max(100f, speed * speed);
+        float g    = MathF.Max(1f, grav);
+        float yUp  = -d.Y;   // positive when target is higher than `from`
+        float disc = v2 * v2 - g * (g * x * x + 2f * yUp * v2);
+        float tanTheta = disc >= 0f
+            ? (v2 - MathF.Sqrt(disc)) / (g * x)
+            : v2 / (g * x);
+        // Clamp to a sane lob range so we don't fire straight into ceilings or the floor.
+        tanTheta = Math.Clamp(tanTheta, -0.5f, 1.4f);
+        float cos = 1f / MathF.Sqrt(1f + tanTheta * tanTheta);
+        float sin = tanTheta * cos;
+        return new Vector2(sign * cos, -sin);
+    }
+
+    // Is there a ball in this bot's hand? Its pull point tracks our body (OwnerPos).
+    internal static bool HasBall(BotView v) => TryGetHeldBall(v, out _);
+
+    internal static bool TryGetHeldBall(BotView v, out LobbedAreaProjectile ball)
+    {
+        ball = null;
         foreach (var e in v.Sim.Entities)
+        {
             if (e is PullPointEntity pp && pp.Driven && pp.HasBall
                 && Vector2.DistanceSquared(pp.OwnerPos, v.Me) < 9f)
-                return true;
+            {
+                foreach (var e2 in v.Sim.Entities)
+                    if (e2 is LobbedAreaProjectile b && b.Id == pp.BallId && !b.IsDead)
+                    {
+                        ball = b;
+                        return true;
+                    }
+                return false;
+            }
+        }
         return false;
     }
 

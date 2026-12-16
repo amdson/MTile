@@ -67,7 +67,7 @@ public sealed class PlantedContactsConstraint : ISolveConstraint
     }
 }
 
-// Two rows per SWINGING planner-owned foot (step planner P3): √(TierContact·SwingShare)
+// Two rows per SWINGING planner-owned foot (step planner P3): √(TierContact·SwingTargetShare)
 // · (tip − swingTarget), both axes. A soft "follow the authored swing toward the planned
 // landing" pull, evaluated at the rendered point including the root correction. The lower
 // weight and root priors limit its influence; omitting the root here fits the wrong point.
@@ -77,16 +77,16 @@ public sealed class PlantedContactsConstraint : ISolveConstraint
 // Targets are frozen per solve (p.Swings — StepPlanner runs once, before the solve).
 public sealed class SwingTargetConstraint : ISolveConstraint
 {
-    private const float SwingShare = 0.35f;   // structural: well under a planted contact's 1.0
     public string Name => "SwingTargetConstraint";
 
     public int Residuals(SolveProblem p, PoseEval e, ReadOnlySpan<float> x, Span<float> r)
     {
+        float share = MathF.Max(0f, p.Cfg.SwingTargetShare);
+        float sw = MathF.Sqrt(p.Cfg.TierContact * share) * p.InvCharLen;
         int n = 0;
         foreach (var (bone, target) in p.Swings)
         {
             Vector2 tip = e.Pose.WorldOf(bone).Translation;
-            float sw = MathF.Sqrt(p.Cfg.TierContact * SwingShare) * p.InvCharLen;
             r[n++] = sw * (tip.X + x[IdxDx] - target.X);
             r[n++] = sw * (tip.Y + x[IdxDy] - target.Y);
         }
@@ -98,11 +98,12 @@ public sealed class SwingTargetConstraint : ISolveConstraint
         int nv = p.Vars;
         var colX = e.ColX.AsSpan(0, nv);
         var colY = e.ColY.AsSpan(0, nv);
+        float share = MathF.Max(0f, p.Cfg.SwingTargetShare);
+        float sw = MathF.Sqrt(p.Cfg.TierContact * share) * p.InvCharLen;
         int row = row0;
         foreach (var (bone, _) in p.Swings)
         {
             Vector2 tip = e.Pose.WorldOf(bone).Translation;
-            float sw = MathF.Sqrt(p.Cfg.TierContact * SwingShare) * p.InvCharLen;
             SolveObjective.PointJacobianColumns(p, e, bone, tip, colX, colY);
             for (int v = 0; v < nv; v++)
             {
@@ -162,6 +163,49 @@ public sealed class FixedPointConstraint : ISolveConstraint
             row += 2;
         }
         return row - row0;
+    }
+}
+
+// One Y-only soft contact row per support foot: √(TierContact·Weight)·(tipY + δ − FloorY).
+// Contributed by AirborneDriver during a jump's takeoff push-off servo (BACKLOG 2.3) so
+// the feet stay softly grounded as the body rises and knees visibly extend from bent to
+// straight before lifting clean off the floor. Allocation-free (driver reuses one instance).
+public sealed class SoftGroundContactConstraint : ISolveConstraint
+{
+    public string Name => "SoftGroundContact";
+    public int    Count;
+    public readonly int[] Bones = new int[2];
+    public float  FloorY;
+    public float  Weight;   // 0..1 smooth fade-out as takeoff completes
+
+    public int Residuals(SolveProblem p, PoseEval e, ReadOnlySpan<float> x, Span<float> r)
+    {
+        if (Count <= 0 || Weight <= 0f) return 0;
+        float dy = x[IdxDy];
+        float sw = MathF.Sqrt(p.Cfg.TierContact * Weight) * p.InvCharLen;
+        for (int i = 0; i < Count; i++)
+            r[i] = sw * (e.Pose.WorldOf(Bones[i]).Translation.Y + dy - FloorY);
+        return Count;
+    }
+
+    public int Jacobian(SolveProblem p, PoseEval e, ReadOnlySpan<float> x, Span<float> jac, int stride, int row0)
+    {
+        if (Count <= 0 || Weight <= 0f) return 0;
+        int nv = p.Vars;
+        var colX = e.ColX.AsSpan(0, nv);
+        var colY = e.ColY.AsSpan(0, nv);
+        float sw = MathF.Sqrt(p.Cfg.TierContact * Weight) * p.InvCharLen;
+        for (int i = 0; i < Count; i++)
+        {
+            int bone = Bones[i];
+            Vector2 tip = e.Pose.WorldOf(bone).Translation;
+            SolveObjective.PointJacobianColumns(p, e, bone, tip, colX, colY);
+            int row = row0 + i;
+            for (int v = 0; v < nv; v++)
+                jac[row * stride + v] = sw * colY[v];
+            jac[row * stride + IdxDy] += sw;
+        }
+        return Count;
     }
 }
 
@@ -468,9 +512,12 @@ public sealed class ComOffsetConstraint : ISolveConstraint
     }
 }
 
-// N rows: √λ_θ(i) · Δθ_i — the per-bone Tikhonov prior (stiff torso, loose limbs) keeping
-// corrections minimal and JᵀJ non-singular where constraints under-determine the pose. The
-// per-bone weight is what stops a redundant proximal joint drifting to the box.
+// N rows: √(m_i·λ_θ(i)) · Δθ_i — the per-bone Tikhonov prior (stiff torso & anatomical
+// pelvis/clavicle struts, medium foot stubs, loose limbs) keeping corrections minimal and
+// JᵀJ non-singular where constraints under-determine the pose. Both PosePriorConstraint and
+// ThetaSmoothnessConstraint multiply non-core bone i by the same p.SqrtPriorScale[i] = √m_i,
+// so m_i cancels out of the unconstrained ease ratio λs/(λp+λs) = 1−b_i while stiffening
+// struts/stubs m_i× against geometric IK distortion.
 public sealed class PosePriorConstraint : ISolveConstraint
 {
     public string Name => "PosePriorConstraint";
@@ -481,7 +528,11 @@ public sealed class PosePriorConstraint : ISolveConstraint
         float swLimb = MathF.Sqrt(cfg.LimbPosePrior);
         int bones = p.Skeleton.Count;
         for (int i = 0; i < bones; i++)
-            r[i] = (p.IsCore[i] ? swCore : swLimb) * x[IdxTheta0 + i];
+        {
+            bool isCore = p.IsCore != null && p.IsCore[i];
+            float sw = isCore ? swCore : swLimb * p.SqrtPriorScale[i];
+            r[i] = sw * x[IdxTheta0 + i];
+        }
         return bones;
     }
     public int Jacobian(SolveProblem p, PoseEval e, ReadOnlySpan<float> x, Span<float> jac, int stride, int row0)
@@ -491,19 +542,23 @@ public sealed class PosePriorConstraint : ISolveConstraint
         float swLimb = MathF.Sqrt(cfg.LimbPosePrior);
         int bones = p.Skeleton.Count;
         for (int i = 0; i < bones; i++)
-            jac[(row0 + i) * stride + (IdxTheta0 + i)] = p.IsCore[i] ? swCore : swLimb;
+        {
+            bool isCore = p.IsCore != null && p.IsCore[i];
+            jac[(row0 + i) * stride + (IdxTheta0 + i)] = isCore ? swCore : swLimb * p.SqrtPriorScale[i];
+        }
         return bones;
     }
 }
 
-// N rows: √λs_i · (Δθ_i − t_i), t_i = wrapAngle(θ_emitted,i − composedEntry_i) — TEMPORAL
+// N rows: √(m_i·λs_i) · (Δθ_i − t_i), t_i = wrapAngle(θ_emitted,i − composedEntry_i) — TEMPORAL
 // smoothness of the pose's DEVIATION FROM THE BASE CLIP against the deviation actually
 // emitted last frame (both measured from this frame's composed base at the ENTRY phase, a
 // per-solve constant — p.SmoothTarget, filled when the problem is frozen). This row IS the
 // retired BlendToward ease, moved inside the objective (polish item 1): λs_i is derived from
-// the Stiffness constants + dt (p.LambdaSmooth) so an UNCONSTRAINED bone's optimum is exactly
-// the old exponential ease of its deviation, while a constrained bone trades smoothing
-// against pins/contacts in ONE objective (no ease-induced pin lag on the rendered tip).
+// the Stiffness constants + dt (p.LambdaSmooth) and scaled by the same √m_i as PosePriorConstraint
+// so an UNCONSTRAINED bone's optimum is still exactly the exponential ease (1−b_i)·t_i, while
+// a constrained bone trades smoothing against pins/contacts in ONE objective (no ease-induced
+// pin lag on the rendered tip).
 // Measuring the DEVIATION — not the absolute angle — is load-bearing: an absolute-pose
 // smoothness charges clip playback itself (Δφ advancing the walk IS pose change), which
 // measurably dragged the run cadence to a crawl when tried. Deviation smoothness makes
@@ -516,14 +571,20 @@ public sealed class ThetaSmoothnessConstraint : ISolveConstraint
     {
         int bones = p.Skeleton.Count;
         for (int i = 0; i < bones; i++)
-            r[i] = MathF.Sqrt(p.LambdaSmooth[i]) * (x[IdxTheta0 + i] - p.SmoothTarget[i]);
+        {
+            float scale = p.IsCore != null && p.IsCore[i] ? 1f : p.SqrtPriorScale[i];
+            r[i] = scale * MathF.Sqrt(p.LambdaSmooth[i]) * (x[IdxTheta0 + i] - p.SmoothTarget[i]);
+        }
         return bones;
     }
     public int Jacobian(SolveProblem p, PoseEval e, ReadOnlySpan<float> x, Span<float> jac, int stride, int row0)
     {
         int bones = p.Skeleton.Count;
         for (int i = 0; i < bones; i++)
-            jac[(row0 + i) * stride + (IdxTheta0 + i)] = MathF.Sqrt(p.LambdaSmooth[i]);
+        {
+            float scale = p.IsCore != null && p.IsCore[i] ? 1f : p.SqrtPriorScale[i];
+            jac[(row0 + i) * stride + (IdxTheta0 + i)] = scale * MathF.Sqrt(p.LambdaSmooth[i]);
+        }
         return bones;
     }
 }

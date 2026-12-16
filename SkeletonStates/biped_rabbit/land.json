@@ -47,7 +47,7 @@
         },
         {
           "Bone": "leg_l_lower",
-          "Rotation": 0.02153
+          "Rotation": 0.055
         },
         {
           "Bone": "leg_r_upper",
@@ -82,7 +82,7 @@
           "Name": "com",
           "Kind": "Point",
           "Px": 0,
-          "Py": -21.6,
+          "Py": -15.35569,
           "Dx": 0,
           "Dy": 0
         }
@@ -166,7 +166,7 @@
           "Name": "com",
           "Kind": "Point",
           "Px": 0,
-          "Py": -24.2,
+          "Py": -17.95569,
           "Dx": 0,
           "Dy": 0
         }
@@ -249,7 +249,7 @@
           "Name": "com",
           "Kind": "Point",
           "Px": 0,
-          "Py": -27.4,
+          "Py": -21.15569,
           "Dx": 0,
           "Dy": 0
         }
@@ -332,7 +332,7 @@
           "Name": "com",
           "Kind": "Point",
           "Px": 0,
-          "Py": -26.7,
+          "Py": -20.45569,
           "Dx": 0,
           "Dy": 0
         }
@@ -414,7 +414,7 @@
           "Name": "com",
           "Kind": "Point",
           "Px": 0,
-          "Py": -23.2,
+          "Py": -16.95569,
           "Dx": 0,
           "Dy": 0
         }
@@ -462,7 +462,7 @@
         },
         {
           "Bone": "leg_l_lower",
-          "Rotation": 0.02108
+          "Rotation": 0.055
         },
         {
           "Bone": "leg_r_upper",
@@ -496,7 +496,7 @@
           "Name": "com",
           "Kind": "Point",
           "Px": 0,
-          "Py": -21.8,
+          "Py": -15.55569,
           "Dx": 0,
           "Dy": 0
         }
@@ -543,7 +543,7 @@
         },
         {
           "Bone": "leg_l_lower",
-          "Rotation": 0.02141
+          "Rotation": 0.055
         },
         {
           "Bone": "leg_r_upper",
@@ -579,7 +579,7 @@
           "Name": "com",
           "Kind": "Point",
           "Px": 0,
-          "Py": -21.4,
+          "Py": -15.15569,
           "Dx": 0,
           "Dy": 0
         }
@@ -625,7 +625,7 @@
         },
         {
           "Bone": "leg_l_lower",
-          "Rotation": 0.02159
+          "Rotation": 0.055
         },
         {
           "Bone": "leg_r_upper",
@@ -661,7 +661,7 @@
           "Name": "com",
           "Kind": "Point",
           "Px": 0,
-          "Py": -21.4,
+          "Py": -15.15569,
           "Dx": 0,
           "Dy": 0
         }

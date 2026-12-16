@@ -106,11 +106,26 @@ public struct AnimHistory
     // Seconds of the current grounded RUN stretch (run speed along the facing; 0 when not in
     // one), and how that stretch began: from a standstill, or out of a reversal of facing.
     public float                RunTime;
+    public float                LastRunDuration;
     public RunEntry             RunEntry;
     // Seconds the body has been continuously grounded in the idle band, and the ground speed
     // it had just before it stopped (a short decaying peak — the body brakes within a frame).
     public float                StillTime;
     public float                StopSpeed;
+    // Combat hit-recoil measurements: seconds elapsed since hitstop thawed on the current
+    // hit-recoil run (0 while frozen in hitstop or on a fresh hit), and whether this frame
+    // observed a new LastHitFrame (combo re-hit) so CharacterAnimator can restart Hitstun.
+    public float                RecoilPostFreezeTime;
+    public bool                 FreshHit;
+    // Latched while braking/accelerating through a grounded run direction reversal so the
+    // zero-crossing plays one clean RunTurn -> Run pivot instead of flashing RunStop + Walk.
+    public bool                 ReversingFromRun;
+    // Seconds continuously in AnimTag.Stunned (0 on the initial stunned frame, frozen through
+    // hitstop) so StunnedDriver can play the initial Hitstun flinch before looping Stunned.
+    public float                StunnedTime;
+    // Seconds since the last grounded non-run facing flip (99f when inactive / airborne / run-reversing).
+    public float                WalkTurnTime;
+    public float                AirTime => _airTime;
 
     // A character first observed already standing has been there forever as far as the
     // animator knows: seeding large is what keeps a grounded spawn from playing a landing.
@@ -118,12 +133,13 @@ public struct AnimHistory
     // A heavy touchdown overshoots the float spring and the FSM reads "airborne" for a frame
     // or two on the rebound. That is one landing, not two: an airborne stretch shorter than
     // this is bridged — GroundedTime carries on across it and LandSpeed keeps the real impact.
-    private const float BlipSeconds = 0.06f;
+    public const float BlipSeconds = 0.06f;
     private float _airTime;          // seconds of the current / last airborne stretch
     private float _groundedAtLeave;  // GroundedTime when that stretch began
     private float _sinceRun;             // seconds since the last frame of a grounded run stretch (seeded Settled)
     private int   _lastRunFacing;
     private float _speedPeak;            // |vx| peak, decaying at PeakDecay px/s²
+    private int   _lastRecoilHitFrame;
     private const float PeakDecay    = 300f;
     private const float TurnGap      = 0.15f;   // a new run stretch this soon after the last, facing flipped = a turn
 
@@ -131,7 +147,17 @@ public struct AnimHistory
     // measurements against last frame's retained sample.
     public void BeginFrame(in CharacterAnimSample s, float dt)
     {
-        if (!HasPrev) { GroundedTime = s.Grounded ? Settled : 0f; StillTime = Settled; _sinceRun = Settled; return; }
+        MeasureHitRecoil(in s, dt);
+        if (s.Tag != AnimTag.Stunned || FreshHit) StunnedTime = 0f;
+        else if (HasPrev && Prev.Tag == AnimTag.Stunned && !s.HitstopFrozen) StunnedTime += dt;
+        if (!HasPrev)
+        {
+            GroundedTime = s.Grounded ? Settled : 0f;
+            StillTime = Settled;
+            _sinceRun = Settled;
+            WalkTurnTime = 99f;
+            return;
+        }
         MeasureGroundSpeed(in s, dt);
         if (!s.Grounded)
         {
@@ -142,6 +168,27 @@ public struct AnimHistory
         else if (Prev.Grounded) GroundedTime += dt;
         else if (_airTime < BlipSeconds) GroundedTime = _groundedAtLeave + _airTime + dt;   // a rebound blip: same landing
         else { GroundedTime = 0f; LandSpeed = Prev.Velocity.Y; }                            // a real touchdown
+    }
+
+    private void MeasureHitRecoil(in CharacterAnimSample s, float dt)
+    {
+        FreshHit = false;
+        if (!s.HitRecoil)
+        {
+            RecoilPostFreezeTime = 0f;
+            return;
+        }
+        bool newStamp = s.LastHitFrame > 0 && s.LastHitFrame != _lastRecoilHitFrame;
+        if (newStamp || !HasPrev || !Prev.HitRecoil)
+        {
+            FreshHit = newStamp;
+            if (s.LastHitFrame > 0) _lastRecoilHitFrame = s.LastHitFrame;
+            RecoilPostFreezeTime = 0f;
+        }
+        else if (!s.HitstopFrozen)
+        {
+            RecoilPostFreezeTime += dt;
+        }
     }
 
     private void MeasureGroundSpeed(in CharacterAnimSample s, float dt)
@@ -155,6 +202,7 @@ public struct AnimHistory
                          : _sinceRun >= TurnGap && Prev.Grounded ? RunEntry.Start
                          : RunEntry.None;
             RunTime += dt; _sinceRun = 0f; _lastRunFacing = s.Facing;
+            LastRunDuration = RunTime;
         }
         else { RunTime = 0f; _sinceRun += dt; }
 
@@ -162,6 +210,26 @@ public struct AnimHistory
         if (!still) StillTime = 0f;
         else { if (StillTime <= 0f) StopSpeed = _speedPeak; StillTime += dt; }
         _speedPeak = MathF.Max(s.Grounded ? speed : 0f, _speedPeak - PeakDecay * dt);
+
+        if (!s.Grounded || StillTime > RunStopDriver.StopWindow)
+            LastRunDuration = 0f;
+
+        if (!s.Grounded || s.Tag != AnimTag.None || s.Knockback
+            || RunTime > 0.10f || StillTime > 0.06f || _sinceRun > 0.35f)
+            ReversingFromRun = false;
+        else if ((speed > GroundLocomotionDriver.RunSpeedThreshold && s.Velocity.X != 0f && Math.Sign(s.Velocity.X) != s.Facing)
+                 || (_sinceRun < TurnGap && _lastRunFacing != 0 && _lastRunFacing != s.Facing))
+            ReversingFromRun = true;
+
+        if (ReversingFromRun && StillTime > 0f) StopSpeed = 0f;
+
+        if (!s.Grounded || ReversingFromRun)
+            WalkTurnTime = 99f;
+        else if (Prev.Grounded && s.Facing != 0 && Prev.Facing != 0 && s.Facing != Prev.Facing
+                 && MathF.Abs(Prev.Velocity.X) <= GroundLocomotionDriver.RunSpeedThreshold)
+            WalkTurnTime = 0f;
+        else
+            WalkTurnTime = MathF.Min(99f, WalkTurnTime + dt);
     }
 
     // Called at the very bottom of Update — Prev stays last frame's for the whole body.
@@ -193,28 +261,140 @@ public static class MoveDrivers
                                               IReadOnlyDictionary<string, AnimationDocument> actionClips)
         => new IMoveDriver[]
         {
+            // Combat hit reactions outrank posture/locomotion so grounded & airborne victims
+            // visibly recoil during hitstop and hitstun instead of freezing upright in Idle,
+            // Crouch, or Fall. HitRecoilDriver yields to Tumble once hitstop thaws, and hands
+            // off fast grounded slides to SkidDriver after the initial impact recoil window.
+            new StunnedDriver(),
+            new HitRecoilDriver(),
             // Stairs (two or more risers ahead) outranks the single StepUp — the sample builder
             // tags at most one of them, so the order here only documents the intent.
-            new TagClipDriver(AnimTag.Stairs, AnimClip.Stairs, ClipTimeMode.CadencePhase),
+            new StairsDriver(),
+            new StairsDownDriver(actionClips),
             new TagClipDriver(AnimTag.StepUp, AnimClip.StepUp, ClipTimeMode.CadencePhase),
             new ParkourDriver(rig, actionClips),
-            new CrouchDriver(),
+            new CrouchDriver(actionClips),
             new TagClipDriver(AnimTag.WallSlide,  AnimClip.WallSlide),
             new TagClipDriver(AnimTag.LedgePull,  AnimClip.LedgePull),
             new HangDriver(rig),
             new LaunchClipDriver(AnimTag.LedgeJump, AnimClip.LedgeJump, LaunchClipDriver.LedgeJumpWindow),
-            new TagClipDriver(AnimTag.Dropdown,   AnimClip.Dropdown),
-            new TagClipDriver(AnimTag.Stunned,    AnimClip.Hitstun),
+            new TagClipDriver(AnimTag.Dropdown,   AnimClip.Dropdown, ClipTimeMode.Progress),
+            new TagClipDriver(AnimTag.Grabbed,    AnimClip.Grabbed),
             new TagClipDriver(AnimTag.Tumble,     AnimClip.Tumble),
+            new SwimDriver(),
+            new TagClipDriver(AnimTag.TerrainSurf, AnimClip.TerrainSurf, ClipTimeMode.Clock),
+            new LaunchClipDriver(AnimTag.WallJumpInward, AnimClip.WallJumpInward, LaunchClipDriver.WallJumpWindow),
             new LaunchClipDriver(AnimTag.WallJump,  AnimClip.WallJumpKick, LaunchClipDriver.WallJumpWindow),
             new LaunchClipDriver(AnimTag.DoubleJump, AnimClip.DoubleJump, LaunchClipDriver.DoubleJumpWindow),
             new LaunchClipDriver(AnimTag.Dash,      AnimClip.Dash,       LaunchClipDriver.DashWindow),
             new SkidDriver(),
             new LandingDriver(),
             new RunStopDriver(),
-            new AirborneDriver(),
+            new AirborneDriver(rig),
             new GroundLocomotionDriver(actionClips),
         };
+}
+
+// Combat hit-recoil driver (todo O [Animation & Hit-Reaction Silhouettes]): plays Hitstun
+// on ALL combat hits (ground & air), holding through hitstop freeze so grounded victims
+// never freeze upright in Idle and airborne victims never stay placidly in Fall.
+// On launchers (AnimTag.Tumble) it holds recoil during hitstop and yields to Tumble on thaw;
+// on fast grounded knockback shoves it holds recoil for GroundSlideRecoilWindow post-thaw,
+// then yields to SkidDriver so long slides finish in a braced skid.
+public sealed class HitRecoilDriver : IMoveDriver
+{
+    public const float GroundSlideRecoilWindow = 0.20f;
+
+    public bool Matches(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
+    {
+        if (!s.HitRecoil) return false;
+        if (s.HitstopFrozen) return true;
+        if (s.Tag == AnimTag.Tumble) return false;
+        if (s.Grounded && MathF.Abs(s.Velocity.X) > GroundLocomotionDriver.WalkSpeedThreshold)
+            return h.RecoilPostFreezeTime < GroundSlideRecoilWindow;
+        return true;
+    }
+
+    public ClipChoice Select(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
+        => new(AnimClip.Hitstun, ClipTimeMode.Clock);
+
+    public void Contribute(in CharacterAnimSample s, float t, in AnimHistory h, FrameInputs dst) { }
+}
+
+// Stunned driver: plays the sharp Hitstun impact flinch for ImpactFlinchWindow (and throughout
+// hitstop freeze), then hands off to the looping dazed/stagger Stunned clip for long stuns.
+public sealed class StunnedDriver : IMoveDriver
+{
+    public const float ImpactFlinchWindow = 0.24f;
+
+    public bool Matches(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
+        => s.Tag == AnimTag.Stunned;
+
+    public ClipChoice Select(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
+        => new(s.HitstopFrozen || h.StunnedTime < ImpactFlinchWindow ? AnimClip.Hitstun : AnimClip.Stunned,
+               ClipTimeMode.Clock);
+
+    public void Contribute(in CharacterAnimSample s, float t, in AnimHistory h, FrameInputs dst) { }
+}
+
+// Stairs cadence driver (BACKLOG 2.8): plays Stairs in CadencePhase and overrides
+// PhaseRateSlew to the gentler StairsPhaseRateSlew so per-riser hops on 45° stairs
+// smooth out instead of sawing the phase rate.
+public sealed class StairsDriver : IMoveDriver
+{
+    public bool Matches(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
+        => s.Tag == AnimTag.Stairs;
+    public ClipChoice Select(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
+        => new(AnimClip.Stairs, ClipTimeMode.CadencePhase);
+    public void Contribute(in CharacterAnimSample s, float t, in AnimHistory h, FrameInputs dst)
+        => dst.Solver.PhaseRateSlew = dst.Solver.StairsPhaseRateSlew;
+}
+
+// Descending stairs cadence driver: plays StairsDown in CadencePhase, smooths phase-rate slew
+// across per-step drops, and tucks the upper body with LowRun under low stairwell ceilings.
+public sealed class StairsDownDriver : IMoveDriver
+{
+    private const string LowRunClipName = "LowRun";
+    private readonly AnimationDocument _lowRun;
+
+    public StairsDownDriver(IReadOnlyDictionary<string, AnimationDocument> actionClips = null)
+    {
+        if (actionClips != null)
+            actionClips.TryGetValue(LowRunClipName, out _lowRun);
+    }
+
+    public bool Matches(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
+        => s.Tag == AnimTag.StairsDown;
+
+    public ClipChoice Select(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
+        => new(AnimClip.StairsDown, ClipTimeMode.CadencePhase);
+
+    public void Contribute(in CharacterAnimSample s, float t, in AnimHistory h, FrameInputs dst)
+    {
+        dst.Solver.PhaseRateSlew = dst.Solver.StairsPhaseRateSlew;
+        if (s.LowCeiling && _lowRun != null)
+            dst.Overlays.Add(new OverlayRequest(LowRunClipName, _lowRun, t));
+    }
+}
+
+// Swimming driver: selects SwimTread while bobbing/idling in water and SwimStroke when actively
+// swimming in 2D (horizontal, upward waterfall climb, or dive), with speed hysteresis.
+public sealed class SwimDriver : IMoveDriver
+{
+    public const float StrokeEnterSpeed = 18f;
+    public const float StrokeExitSpeed  = 12f;
+
+    public bool Matches(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
+        => s.Tag == AnimTag.Swimming;
+
+    public ClipChoice Select(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
+    {
+        float spd = s.Velocity.Length();
+        float thresh = st.Clip == AnimClip.SwimStroke ? StrokeExitSpeed : StrokeEnterSpeed;
+        return new(spd > thresh ? AnimClip.SwimStroke : AnimClip.SwimTread, ClipTimeMode.Clock);
+    }
+
+    public void Contribute(in CharacterAnimSample s, float t, in AnimHistory h, FrameInputs dst) { }
 }
 
 // One tag → one clock-driven clip, no contributions — the shape of most maneuver one-shots.
@@ -293,16 +473,25 @@ public sealed class GroundLocomotionDriver : IMoveDriver
     public const float RunBurstWindow = 0.25f;   // keep == run_start.json / run_pivot.json Duration
     private readonly AnimationDocument _runStart, _runPivot;
 
+    private const string LowRunClipName = "LowRun", WalkPivotClipName = "WalkPivot";
+    public const float WalkPivotWindow = 0.16f;
+    private readonly AnimationDocument _lowRun, _walkPivot;
+
     public GroundLocomotionDriver(IReadOnlyDictionary<string, AnimationDocument> actionClips = null)
     {
         if (actionClips == null) return;
         actionClips.TryGetValue(LandRunClipName, out _landRun);
         actionClips.TryGetValue(RunStartClipName, out _runStart);
         actionClips.TryGetValue(RunPivotClipName, out _runPivot);
+        actionClips.TryGetValue(LowRunClipName, out _lowRun);
+        actionClips.TryGetValue(WalkPivotClipName, out _walkPivot);
     }
 
     public const float WalkSpeedThreshold = 12f;   // px/s before Idle -> Walk
+    public const float WalkExitSpeed      = 9f;    // px/s hysteresis exit before Walk/WalkBack -> Idle
     public const float RunSpeedThreshold  = 40f;   // px/s before Walk -> Run (MaxWalkSpeed is 100)
+    public const float RunExitSpeed       = 32f;   // px/s hysteresis exit before Run -> Walk
+    public const float TurnExitRunSpeed   = 28f;   // px/s aligned with new facing to surge RunTurn -> Run
     // Physical float above rest height (sample.GroundGap, px) beyond which a "grounded"
     // locomotion frame is treated as PRE-CONTACT: the FSM's StandingState precondition is
     // deliberately permissive (engages with the floor up to GroundChecker.ProbeSlack = 20px
@@ -311,12 +500,30 @@ public sealed class GroundLocomotionDriver : IMoveDriver
     // around rest) never triggers it.
     public const float PreContactGap = 2f;
 
+    public static float EffectiveWalkThreshold(AnimClip current)
+        => current is AnimClip.Walk or AnimClip.WalkBack ? WalkExitSpeed : WalkSpeedThreshold;
+
     public bool Matches(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h) => true;
 
     public ClipChoice Select(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
     {
+        if (h.ReversingFromRun)
+        {
+            // Active run direction reversal: hold RunTurn cleanly across the zero-crossing and
+            // surge directly into Run once velocity aligns with the new facing, avoiding 1-frame
+            // RunStop / Idle / Walk flashes during braking + re-acceleration.
+            float forwardVel = s.Velocity.X * s.Facing;
+            if (forwardVel < TurnExitRunSpeed)
+                return new ClipChoice(AnimClip.RunTurn, ClipTimeMode.Clock);
+            return s.GroundGap > PreContactGap
+                ? new ClipChoice(AnimClip.Run, ClipTimeMode.Hold, matchPose: true)
+                : new ClipChoice(AnimClip.Run, ClipTimeMode.CadencePhase);
+        }
+
         float speed = MathF.Abs(s.Velocity.X);
-        if (speed > WalkSpeedThreshold)
+        float walkThresh = EffectiveWalkThreshold(st.Clip);
+        float runThresh  = st.Clip == AnimClip.Run ? RunExitSpeed : RunSpeedThreshold;
+        if (speed > walkThresh)
         {
             // Moving against facing = backpedal at walk speeds, but ABOVE run speed it's a
             // direction-reversal skid (facing mirrors instantly on input; momentum still
@@ -327,7 +534,7 @@ public sealed class GroundLocomotionDriver : IMoveDriver
                 return speed > RunSpeedThreshold
                     ? new ClipChoice(AnimClip.RunTurn, ClipTimeMode.Clock)
                     : new ClipChoice(AnimClip.WalkBack, ClipTimeMode.CadencePhase);
-            AnimClip clip = speed > RunSpeedThreshold ? AnimClip.Run : AnimClip.Walk;
+            AnimClip clip = speed > runThresh ? AnimClip.Run : AnimClip.Walk;
             // PRE-CONTACT run/walk: the FSM is already in its ground state but the feet are
             // still descending toward the floor. Hold the SAME cycle clip at a frozen phase
             // (no cadence, no in-air leg cycling) until the gap closes. Entering from an air
@@ -358,16 +565,21 @@ public sealed class GroundLocomotionDriver : IMoveDriver
     // no cadence to fix). See AnimSolverConfig.LowCeilingRunComWeightY.
     public void Contribute(in CharacterAnimSample s, float t, in AnimHistory h, FrameInputs dst)
     {
-        if (_landRun != null && s.Grounded && h.GroundedTime < RunLandWindow && h.LandSpeed >= RunLandSpeed
-            && MathF.Abs(s.Velocity.X) > WalkSpeedThreshold)
+        if (s.LowCeiling && s.GroundGap <= PreContactGap
+            && MathF.Abs(s.Velocity.X) > EffectiveWalkThreshold(AnimClip.Walk) && _lowRun != null)
+            dst.Overlays.Add(new OverlayRequest(LowRunClipName, _lowRun, t));
+        else if (_landRun != null && s.Grounded && h.GroundedTime < RunLandWindow && h.LandSpeed >= RunLandSpeed
+                 && MathF.Abs(s.Velocity.X) > WalkSpeedThreshold)
             dst.Overlays.Add(new OverlayRequest(LandRunClipName, _landRun, h.GroundedTime / RunLandWindow));
-        else if (h.RunTime > 0f && h.RunTime < RunBurstWindow && s.Grounded)
-        {
-            if (h.RunEntry == RunEntry.Start && _runStart != null)
-                dst.Overlays.Add(new OverlayRequest(RunStartClipName, _runStart, h.RunTime / RunBurstWindow));
-            else if (h.RunEntry == RunEntry.Turn && _runPivot != null)
-                dst.Overlays.Add(new OverlayRequest(RunPivotClipName, _runPivot, h.RunTime / RunBurstWindow));
-        }
+        else if (h.RunTime > 0f && h.RunTime < RunBurstWindow && s.Grounded
+                 && h.RunEntry == RunEntry.Start && _runStart != null)
+            dst.Overlays.Add(new OverlayRequest(RunStartClipName, _runStart, h.RunTime / RunBurstWindow));
+        else if (h.RunTime > 0f && h.RunTime < RunBurstWindow && s.Grounded
+                 && h.RunEntry == RunEntry.Turn && _runPivot != null)
+            dst.Overlays.Add(new OverlayRequest(RunPivotClipName, _runPivot, h.RunTime / RunBurstWindow));
+        else if (s.Grounded && h.WalkTurnTime < WalkPivotWindow && _walkPivot != null)
+            dst.Overlays.Add(new OverlayRequest(WalkPivotClipName, _walkPivot, h.WalkTurnTime / WalkPivotWindow));
+
         if (s.LowCeiling && s.GroundGap <= PreContactGap && IsRunning(in s))
             dst.Solver.ComWeightY = dst.Solver.LowCeilingRunComWeightY;
     }
@@ -443,7 +655,7 @@ public sealed class LandingDriver : IMoveDriver
 
     public bool Matches(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
     {
-        if (MathF.Abs(s.Velocity.X) > GroundLocomotionDriver.WalkSpeedThreshold) return false;
+        if (MathF.Abs(s.Velocity.X) > GroundLocomotionDriver.EffectiveWalkThreshold(st.Clip)) return false;
         if (Holding(in s, in st)) return true;
         return s.Grounded && h.GroundedTime < (h.LandSpeed >= HardLandSpeed ? HardLandWindow : LandWindow);
     }
@@ -462,12 +674,15 @@ public sealed class LandingDriver : IMoveDriver
 // landing, not a stop.
 public sealed class RunStopDriver : IMoveDriver
 {
-    public const float StopWindow = 0.30f;   // keep == run_stop.json Duration
+    public const float StopWindow     = 0.30f;   // keep == run_stop.json Duration
+    public const float MinRunDuration = 0.16f;   // sustained run seconds required before stopping plays RunStop
 
     public bool Matches(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
-        => s.Grounded && s.Tag == AnimTag.None
-           && MathF.Abs(s.Velocity.X) <= GroundLocomotionDriver.WalkSpeedThreshold
-           && h.StillTime < StopWindow && h.StopSpeed > GroundLocomotionDriver.RunSpeedThreshold;
+        => s.Grounded && s.Tag == AnimTag.None && !h.ReversingFromRun
+           && MathF.Abs(s.Velocity.X) <= GroundLocomotionDriver.EffectiveWalkThreshold(st.Clip)
+           && (st.Clip == AnimClip.RunStop || h.LastRunDuration >= MinRunDuration)
+           && (st.Clip == AnimClip.RunStop ? st.ClipTime < StopWindow : h.StillTime < StopWindow)
+           && h.StopSpeed > GroundLocomotionDriver.RunSpeedThreshold;
 
     public ClipChoice Select(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
         => new(AnimClip.RunStop, ClipTimeMode.Clock);
@@ -529,9 +744,39 @@ public sealed class AirborneDriver : IMoveDriver
     public const float TuckEnter   = 3f;
     public const float TuckExit    = 0.5f;
     public const float TuckMinHold = 0.14f;   // keep == legtuck.json Duration
+    // Brief descending air hops right after leaving ground (e.g. 1–2 frame FallingState steps
+    // down 1-wide stairs with ~3–5 px of LegSquash) must not strobe LegTuck on every tread.
+    public const float TuckImmediateSquash = 6f;
     // Where the Jump clip resumes when the legs unfold while still rising: past its crouch
     // and push-off, which already happened (fraction of jump.json's Duration).
     public const float JumpAfterTuck = 0.6f;
+    // Soft ground-contact takeoff window (BACKLOG 2.3): while a ground jump is rising within
+    // JumpContactMaxGap px of the floor and in the first JumpContactEndT of jump.json, keep
+    // feet softly on the floor so the knees visibly extend from bent to straight off the ground.
+    public const float JumpContactMaxGap = 8f;
+    public const float JumpContactEndT   = 0.28f;
+
+    private readonly SoftGroundContactConstraint _takeoffGround = new();
+
+    public AirborneDriver(Skeleton rig = null)
+    {
+        if (rig == null) return;
+        int n = 0;
+        if (rig.Points != null)
+            foreach (var pt in rig.Points)
+                if (string.Equals(pt.Role, "support", StringComparison.OrdinalIgnoreCase) && n < 2)
+                {
+                    int b = rig.IndexOf(pt.Bone);
+                    if (b >= 0) _takeoffGround.Bones[n++] = b;
+                }
+        if (n == 0)
+            foreach (var name in new[] { "leg_l_lower", "leg_r_lower" })
+            {
+                int b = rig.IndexOf(name);
+                if (b >= 0 && n < 2) _takeoffGround.Bones[n++] = b;
+            }
+        _takeoffGround.Count = n;
+    }
 
     public bool Matches(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
         => !s.Grounded;
@@ -539,7 +784,10 @@ public sealed class AirborneDriver : IMoveDriver
     {
         float vy = s.Velocity.Y;
         bool tucked = st.Clip == AnimClip.LegTuck;
-        if (tucked ? s.LegSquash > TuckExit || st.ClipTime < TuckMinHold : s.LegSquash > TuckEnter)
+        bool stepDownBlip = vy > 0f && h.HasPrev && h.AirTime < AnimHistory.BlipSeconds
+                            && s.LegSquash < TuckImmediateSquash;
+        if (tucked ? s.LegSquash > TuckExit || st.ClipTime < TuckMinHold
+                   : s.LegSquash > TuckEnter && !stepDownBlip)
             return new(AnimClip.LegTuck, ClipTimeMode.Clock);
         // A RUNNING jump has no float: where a standing jump tucks into Apex, it opens straight
         // out of the take-off into the Leap — a stride split sailing forward — and holds it for
@@ -560,7 +808,19 @@ public sealed class AirborneDriver : IMoveDriver
             return new(AnimClip.Jump, ClipTimeMode.Clock, startT: tucked ? JumpAfterTuck : -1f);
         return new(apex ? AnimClip.Apex : AnimClip.Fall, ClipTimeMode.Clock);
     }
-    public void Contribute(in CharacterAnimSample s, float t, in AnimHistory h, FrameInputs dst) { }
+    public void Contribute(in CharacterAnimSample s, float t, in AnimHistory h, FrameInputs dst)
+    {
+        if (_takeoffGround.Count == 0 || s.Chunks == null) return;
+        if (s.MovementState is not ("JumpingState" or "RunningJumpState")) return;
+        if (s.Velocity.Y >= 0f || s.GroundGap >= JumpContactMaxGap || t >= JumpContactEndT) return;
+        float gapFade  = 1f - Math.Clamp(s.GroundGap / JumpContactMaxGap, 0f, 1f);
+        float timeFade = 1f - Math.Clamp(t / JumpContactEndT, 0f, 1f);
+        float w = gapFade * timeFade;
+        if (w <= 1e-3f) return;
+        _takeoffGround.FloorY = s.Position.Y + 2f * PlayerCharacter.Radius + s.GroundGap;
+        _takeoffGround.Weight = w;
+        dst.Constraints.Add(_takeoffGround);
+    }
 }
 
 // Crouching: a knockback shove plays CrouchSkid (SkidMotion). Otherwise CrouchWalk is the one
@@ -572,6 +832,16 @@ public sealed class AirborneDriver : IMoveDriver
 // clip is no longer selected.
 public sealed class CrouchDriver : IMoveDriver
 {
+    private const string LowRunClipName = "LowRun", WalkPivotClipName = "WalkPivot";
+    private readonly AnimationDocument _lowRun, _walkPivot;
+
+    public CrouchDriver(IReadOnlyDictionary<string, AnimationDocument> actionClips = null)
+    {
+        if (actionClips == null) return;
+        actionClips.TryGetValue(LowRunClipName, out _lowRun);
+        actionClips.TryGetValue(WalkPivotClipName, out _walkPivot);
+    }
+
     public bool Matches(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
         => s.Tag == AnimTag.Crouch;
     public ClipChoice Select(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
@@ -582,7 +852,13 @@ public sealed class CrouchDriver : IMoveDriver
             return new ClipChoice(AnimClip.DuckUnder, ClipTimeMode.Clock);
         return new ClipChoice(AnimClip.CrouchWalk, ClipTimeMode.CadencePhase);
     }
-    public void Contribute(in CharacterAnimSample s, float t, in AnimHistory h, FrameInputs dst) { }
+    public void Contribute(in CharacterAnimSample s, float t, in AnimHistory h, FrameInputs dst)
+    {
+        if (s.LowCeiling && MathF.Abs(s.Velocity.X) > GroundLocomotionDriver.WalkSpeedThreshold && _lowRun != null)
+            dst.Overlays.Add(new OverlayRequest(LowRunClipName, _lowRun, t));
+        else if (h.WalkTurnTime < GroundLocomotionDriver.WalkPivotWindow && _walkPivot != null)
+            dst.Overlays.Add(new OverlayRequest(WalkPivotClipName, _walkPivot, h.WalkTurnTime / GroundLocomotionDriver.WalkPivotWindow));
+    }
 }
 
 // The parkour vault: base clip is Parkour (clock-driven), plus two contributions synchronized
@@ -622,7 +898,7 @@ public sealed class ParkourDriver : IMoveDriver
             AnimTag.Mantle  => AnimClip.Mantle,
             AnimTag.ArcJump => AnimClip.ArcJump,
             _               => AnimClip.Parkour,
-        }, ClipTimeMode.Clock);
+        }, ClipTimeMode.Progress);
 
     public void Contribute(in CharacterAnimSample s, float t, in AnimHistory h, FrameInputs dst)
     {

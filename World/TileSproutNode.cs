@@ -65,6 +65,16 @@ public sealed class TileSproutNode
     // grows at its requester's rate.
     public SproutSource Source;
 
+    // Monotonic placement sequence assigned by ChunkMap at request time (1, 2, 3, ...).
+    // Enforces player placement order so outlines never back-ignite or grow backwards
+    // when they contact a surface.
+    public int PlaceOrder;
+
+    // Pre-existing (or later-solidifying) Solid faces ignored by this Pending outline
+    // during pruning and promotion, so a far surface neither ignites the path early
+    // nor anchors a stranded tail if the path's root breaks.
+    public SproutFaces DeferredSolidFaces;
+
     public float Lifetime;
     public float Age;
 

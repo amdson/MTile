@@ -25,29 +25,30 @@ public class CommitmentSpectrumTests(ITestOutputHelper output)
         OOOOOOOOOOOOOOOOOOOOOOOOOOOO
         XXXXXXXXXXXXXXXXXXXXXXXXXXXX", originTileX: 0, originTileY: 0);
 
-    // Attacker throws S1 then, after recovery, a second click to chain S2. Mouse held
-    // far right so both slashes orient +X. Two 1-frame clicks: frame 15 (S1), 24 (S2).
+    // Attacker throws S1 (12f at 60 Hz) then, once S1 ends, a second click to chain S2.
     private static InputScript ComboScript(Vector2 mouseAhead) => new InputScript()
         .For   (15, new PlayerInput { MouseWorldPosition = mouseAhead })
         .For   ( 1, new PlayerInput { LeftClick = true, MouseWorldPosition = mouseAhead })
-        .For   ( 8, new PlayerInput { MouseWorldPosition = mouseAhead })
+        .For   (16, new PlayerInput { MouseWorldPosition = mouseAhead })
         .For   ( 1, new PlayerInput { LeftClick = true, MouseWorldPosition = mouseAhead })
         .Forever   (new PlayerInput { MouseWorldPosition = mouseAhead });
 
+    private static readonly float RestY = 2f * Chunk.TileSize - PlayerCharacter.Radius;
+
     private static SimConfigMulti BuildCombo(Vector2 victimStart)
     {
-        var attackerStart = new Vector2(70f, 20f);
-        var mouseAhead    = new Vector2(260f, 20f);
+        var attackerStart = new Vector2(70f, RestY);
+        var mouseAhead    = new Vector2(260f, RestY);
         return new SimConfigMulti
         {
             Terrain = FlatGround(),
-            Frames  = 50,
+            Frames  = 60,
             Dt      = Dt,
             Gravity = new Vector2(0f, Gravity),
             Players = new[]
             {
                 new SimPlayer { StartPosition = attackerStart, Script = ComboScript(mouseAhead) },
-                new SimPlayer { StartPosition = victimStart, Script = InputScript.Always(default),
+                new SimPlayer { StartPosition = new Vector2(victimStart.X, RestY), Script = InputScript.Always(default),
                                 Faction = Faction.Neutral },
             },
         };

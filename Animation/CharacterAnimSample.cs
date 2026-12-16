@@ -56,7 +56,7 @@ public readonly struct SolverSurface
 // Parkour/Mantle/ArcJump are the three CLIMB states (ClimbStates.cs), split by entry speed and
 // rise band; they share the hands overlay and grip machinery but each gets its own clip so the
 // speed vault, the flush climb and the two-block arc can be authored apart.
-public enum AnimTag { None, Parkour, WallSlide, Crouch, LedgeGrab, LedgePull, Stunned, Tumble, WallJump, DoubleJump, LedgeJump, Dropdown, Mantle, ArcJump, StepUp, Stairs, Dash }
+public enum AnimTag { None, Parkour, WallSlide, Crouch, LedgeGrab, LedgePull, Stunned, Tumble, WallJump, WallJumpInward, DoubleJump, LedgeJump, Dropdown, Mantle, ArcJump, StepUp, Stairs, Dash, Grabbed, Swimming, TerrainSurf, StairsDown }
 
 // A read-only snapshot of everything the animation layer is allowed to look at,
 // gathered once per render frame. This is the *one-way* boundary between the sim
@@ -128,6 +128,10 @@ public readonly struct CharacterAnimSample
     // HasAim false ⇒ AimDir unused. Render-only.
     public readonly bool    HasAim;
     public readonly Vector2 AimDir;
+    // General action aim direction for declarative clip bindings (Driver: "aim" bones and
+    // AimSpan): populated from CurrentActionVars.AttackDir when an action is active, else AimDir
+    // when HasAim is set, else default. Does NOT trigger legacy hand-IK by itself. Render-only.
+    public readonly Vector2 ActionAimDir;
     // A solid ceiling sits right above the body this frame — the SAME signal CrouchedState
     // uses to stay crouched with Down released (CeilingChecker.TryFind: a solid tile within
     // 20px of the body's top for a crouch, within RunHeadroomSlack for any other grounded
@@ -161,6 +165,16 @@ public readonly struct CharacterAnimSample
     // it, SkidMotion picks the Skid / CrouchSkid clips. Render-only.
     public readonly bool    Knockback;
 
+    // Combat hit-recoil signals (todo O [Animation & Hit-Reaction Silhouettes]): true while a
+    // real combat hit (excluding throws, armor tanks, blocks, and self-inflicted landing
+    // crushes) holds the victim in hitstun/stun. LastHitFrame lets the animator re-snap the
+    // recoil clip on consecutive hits in a combo; HitstopFrozen keeps recoil active through
+    // impact freeze even when velocity is held at zero or TumbleState will take over on thaw.
+    // Render-only.
+    public readonly bool    HitRecoil;
+    public readonly int     LastHitFrame;
+    public readonly bool    HitstopFrozen;
+
     // Terrain, for the step planner's finite-tread queries (SupportQuery) — render-only
     // read, same one-way direction as every other sim read here. Null in hand-built
     // samples/tests and on hosts that don't wire it: the planner then simply never runs.
@@ -180,16 +194,20 @@ public readonly struct CharacterAnimSample
         int surfaceCount = -1, bool? surfacesNear = null, bool lowCeiling = false,
         float groundGap = 0f, int recoveryFramesLeft = 0, ChunkMap chunks = null,
         Func<float, Vector2> predictAt = null, string actionVariant = null, bool knockback = false,
-        float legSquash = 0f)
+        float legSquash = 0f, Vector2 actionAimDir = default,
+        bool hitRecoil = false, int lastHitFrame = 0, bool hitstopFrozen = false)
     {
         Position = position; Velocity = velocity; Facing = facing; Grounded = grounded;
         MovementState = movementState; Action = action; Dt = dt; ActionTime = actionTime;
         ActionProgress = actionProgress; MovementProgress = movementProgress; Pins = pins;
         RecoveryFramesLeft = recoveryFramesLeft;
         Surfaces = surfaces; SurfaceCount = surfaceCount; HasGrip = hasGrip; GripTarget = gripTarget;
-        HasAim = hasAim; AimDir = aimDir; Tag = tag; LowCeiling = lowCeiling; GroundGap = groundGap;
+        HasAim = hasAim; AimDir = aimDir;
+        ActionAimDir = actionAimDir.LengthSquared() > 1e-6f ? actionAimDir : (hasAim ? aimDir : default);
+        Tag = tag; LowCeiling = lowCeiling; GroundGap = groundGap;
         Chunks = chunks; PredictAt = predictAt; ActionVariant = actionVariant;
         Knockback = knockback; LegSquash = legSquash;
+        HitRecoil = hitRecoil; LastHitFrame = lastHitFrame; HitstopFrozen = hitstopFrozen;
         // Default (hand-built samples, tests): surfaces present ⇒ near — the pre-terrain behavior.
         SurfacesNear = surfacesNear ?? (surfaces != null && (surfaceCount < 0 ? surfaces.Length : surfaceCount) > 0);
     }
@@ -201,7 +219,8 @@ public readonly struct CharacterAnimSample
         => new(Position, Velocity, facing, Grounded, MovementState, Action, Dt, ActionTime,
                ActionProgress, MovementProgress, Pins, Surfaces, HasGrip, GripTarget, HasAim, AimDir,
                Tag, SurfaceCount, SurfacesNear, LowCeiling, GroundGap, RecoveryFramesLeft, Chunks,
-               PredictAt, ActionVariant, Knockback, LegSquash);
+               PredictAt, ActionVariant, Knockback, LegSquash, ActionAimDir,
+               HitRecoil, LastHitFrame, HitstopFrozen);
 
     // How far above the body's top (px) a solid tile counts as "right over the head" for a
     // grounded, non-crouched sample's LowCeiling. Deliberately TIGHTER than the FSM's
@@ -240,16 +259,39 @@ public readonly struct CharacterAnimSample
         var pos = p.Body.Position;
         int facing = p.Facing;
         AnimTag tag = p.CurrentState?.AnimationTag ?? AnimTag.None;
+        // StairClimbState engages up to ~4 tiles ahead on a flat approach runway, which would
+        // otherwise play the uphill Stairs gait (or airborne LegTuck, since StairClimbState is
+        // not a GroundedState) on flat ground. Keep grounded Run/Walk until riser 1 is within
+        // natural stride reach (~0.65 tiles ahead of the leading edge).
+        bool flatStairRunway = false;
+        if (chunks != null && tag == AnimTag.Stairs
+            && IsOnFlatStairRunway(pos, p.Body.Velocity, facing, chunks))
+        {
+            tag = AnimTag.None;
+            flatStairRunway = true;
+        }
         // The Stairs clip is keyed on the sim: StairClimbState declares AnimTag.Stairs and
-        // owns a regular flight from a tile before its first riser to the landing. The
+        // owns a regular flight from just before its first riser to the landing. The
         // terrain probe below only supplies StepUp — the last riser of a flight (a vault
-        // taking it after a release, the exit stride onto the landing); with two or more
-        // risers still ahead the state's own tag stands, and the probe never says Stairs.
+        // taking it after a release, or an unclimbed final step); with two or more risers
+        // still ahead the state's own tag stands, and once StandingState/FallingState has
+        // already reached the top plateau (ahead == 0, or no riser above the current foot
+        // line), it stays out so flat plateau travel doesn't double-switch Stairs -> StepUp -> Run.
         if (chunks != null
             && p.CurrentState is StandingState or FallingState or ParkourState or MantleState)
         {
             int ahead = AscendingStairRisersAhead(pos, p.Body.Velocity, facing, chunks);
-            if (ahead >= 0 && ahead <= StepUpMaxRisersAhead) tag = AnimTag.StepUp;
+            int minAhead = p.CurrentState is ParkourState or MantleState ? 0 : 1;
+            if (ahead >= minAhead && ahead <= StepUpMaxRisersAhead
+                && (p.CurrentState is not StandingState
+                    || HasRiserAboveFootLine(pos, facing, chunks)))
+                tag = AnimTag.StepUp;
+        }
+        if (chunks != null && tag == AnimTag.None
+            && p.CurrentState is StandingState or FallingState
+            && DescendingStairStepsAhead(pos, p.Body.Velocity, facing, chunks) >= 1)
+        {
+            tag = AnimTag.StairsDown;
         }
 
         // Is there a solid ceiling right overhead? Reuse CeilingChecker.TryFind — the exact
@@ -296,6 +338,11 @@ public readonly struct CharacterAnimSample
         // animator re-aims the authored horizontal overlay onto it. Render-only.
         bool hasAim = false; Vector2 aimDir = default;
         if (p.CurrentAction != null) hasAim = p.CurrentAction.TryAnimationAim(p.CurrentActionVars, out aimDir);
+        Vector2 actionAimDir = default;
+        if (p.CurrentAction != null && p.CurrentActionVars.AttackDir.LengthSquared() > 1e-6f)
+            actionAimDir = p.CurrentActionVars.AttackDir;
+        else if (hasAim && aimDir.LengthSquared() > 1e-6f)
+            actionAimDir = aimDir;
 
         // Physical ground gap: the same probe the FSM's permissive precondition uses
         // (EnvironmentContext.TryGetGround — halfHeight = floatHeight = Radius), reduced to
@@ -309,6 +356,11 @@ public readonly struct CharacterAnimSample
                                       GroundChecker.StandingProbeSlack, dt, out var g))
                 groundGap = MathF.Max(0f, (g.Position.Y - pos.Y) - g.MinDistance);
         }
+        bool grounded = p.IsGrounded
+                        || (flatStairRunway && groundGap <= GroundLocomotionDriver.PreContactGap + 2f)
+                        || (tag == AnimTag.StairsDown && groundGap <= Chunk.TileSize + 5f);
+        if (!p.IsGrounded && grounded && chunks != null && tag != AnimTag.Crouch)
+            lowCeiling = CeilingChecker.TryFind(p.Body, chunks, out _, RunHeadroomSlack);
 
         // Airborne leg room: the highest solid top inside the column the legs hang in, from
         // the body centre down to the foot line. The column is the feet's own width, stretched
@@ -317,7 +369,7 @@ public readonly struct CharacterAnimSample
         // whose top is above the centre are walls beside the body, not something under it.
         // Render-only read, same as the probes above.
         float legSquash = 0f;
-        if (chunks != null && !p.IsGrounded)
+        if (chunks != null && !grounded)
         {
             float lead = p.Body.Velocity.X * LegLookahead;
             var legs = new BoundingBox(pos.X - LegHalfWidth + MathF.Min(0f, lead), pos.Y,
@@ -343,7 +395,17 @@ public readonly struct CharacterAnimSample
         bool knockback = combat != null
                          && ((combat.HitstunActive && combat.HitstunMutesControl) || combat.SlideActive(p.Frame));
 
-        return new(pos, p.Body.Velocity, facing, p.IsGrounded,
+        // Combat hit recoil: every real combat hit (excluding throws, blocks, armor tanks,
+        // and self-inflicted landing crushes) drives the Hitstun recoil pose on ground & air,
+        // holding through hitstop so victims never freeze upright in Idle or calmly Fall.
+        bool hitRecoil = combat != null
+                         && combat.LastHitFrame > 0
+                         && combat.LastThrowFrame != combat.LastHitFrame
+                         && ((combat.HitstunActive && combat.HitstunMutesControl) || combat.StunActive);
+        int lastHitFrame = combat?.LastHitFrame ?? 0;
+        bool hitstopFrozen = combat?.HitstopActive == true;
+
+        return new(pos, p.Body.Velocity, facing, grounded,
                p.CurrentStateName, p.CurrentActionName, dt,
                p.CurrentActionVars.TimeInState,
                p.CurrentAction?.AnimationProgress(p.CurrentActionVars) ?? -1f,
@@ -354,15 +416,71 @@ public readonly struct CharacterAnimSample
                groundGap: groundGap, recoveryFramesLeft: recoveryLeft,
                chunks: chunks, predictAt: predictAt,
                actionVariant: p.CurrentAction?.AnimationVariant(p.CurrentActionVars),
-               knockback: knockback, legSquash: legSquash);
+               knockback: knockback, legSquash: legSquash, actionAimDir: actionAimDir,
+               hitRecoil: hitRecoil, lastHitFrame: lastHitFrame, hitstopFrozen: hitstopFrozen);
     }
 
     // The most risers still ahead of the body for which the probe tags StepUp (the last
-    // riser, or the landing stride just past it). More is a flight: StairClimbState's tag.
+    // riser, or a vault onto the landing). More is a flight: StairClimbState's tag.
     public const int StepUpMaxRisersAhead = 1;
     // The longest diagonal the probe follows: a base tile plus enough risers to see two
     // ahead from a base two columns behind.
     private const int StairProbeMaxRun = 5;
+
+    private static bool HasRiserAboveFootLine(Vector2 pos, int facing, ChunkMap chunks)
+    {
+        if (facing is not (1 or -1)) return false;
+        const int ts = Chunk.TileSize;
+        int nextCol = (int)MathF.Floor(pos.X / ts) + facing;
+        float footY = pos.Y + 2f * PlayerCharacter.Radius;
+        return TileQuery.IsSolidAt(chunks, (nextCol + 0.5f) * ts, footY - 0.3f * ts);
+    }
+
+    // True when StairClimbState has engaged early on a flat approach runway with no upward
+    // riser within 0.65 tiles ahead of the body's leading edge and no climbed stair step
+    // within 2.2 tiles behind the body.
+    private static bool IsOnFlatStairRunway(Vector2 pos, Vector2 vel, int facing, ChunkMap chunks)
+    {
+        if (facing is not (1 or -1)) return false;
+        if (vel.Y < -GroundLocomotionDriver.WalkSpeedThreshold) return false;
+        const int ts = Chunk.TileSize;
+        int col = (int)MathF.Floor(pos.X / ts);
+        int rowTop = (int)MathF.Floor(pos.Y / ts);
+        int rowMax = (int)MathF.Floor((pos.Y + 2f * PlayerCharacter.Radius) / ts) + 1;
+        int baseRow = -1;
+        for (int r = rowTop; r <= rowMax; r++)
+        {
+            float cx = (col + 0.5f) * ts;
+            if (TileQuery.IsSolidAt(chunks, cx, (r + 0.5f) * ts)
+                && !TileQuery.IsSolidAt(chunks, cx, (r - 0.5f) * ts))
+            {
+                baseRow = r;
+                break;
+            }
+        }
+        if (baseRow < 0) return false;
+
+        float baseY  = (baseRow + 0.5f) * ts;
+        float aboveY = (baseRow - 0.5f) * ts;
+        int colAhead = (int)MathF.Floor((pos.X + facing * (PlayerCharacter.Radius + 0.65f * ts)) / ts);
+        for (int c = col; (facing == 1 ? c <= colAhead : c >= colAhead); c += facing)
+        {
+            if (TileQuery.IsSolidAt(chunks, (c + 0.5f) * ts, aboveY))
+                return false;
+        }
+
+        float below1Y = (baseRow + 1.5f) * ts;
+        float below2Y = (baseRow + 2.5f) * ts;
+        int colBehind = (int)MathF.Floor((pos.X - facing * 2.2f * ts) / ts);
+        for (int c = col - facing; (facing == 1 ? c >= colBehind : c <= colBehind); c -= facing)
+        {
+            float cx = (c + 0.5f) * ts;
+            if (!TileQuery.IsSolidAt(chunks, cx, baseY)
+                && (TileQuery.IsSolidAt(chunks, cx, below1Y) || TileQuery.IsSolidAt(chunks, cx, below2Y)))
+                return false;
+        }
+        return true;
+    }
 
     // Stair probe (StepUp only — see From). Returns -1 when the body is not ascending
     // stairs; otherwise how many one-high/one-wide risers lie strictly AHEAD of the body's
@@ -399,6 +517,85 @@ public readonly struct CharacterAnimSample
             if (run < 3) continue;
             // Tiles of the run past the body's column are the risers still ahead.
             best = Math.Max(best, Math.Max(0, run - 1 - back));
+        }
+        return best;
+    }
+
+    // Descending stair probe: detects a genuine descending 1-by-1 (or 2-wide) staircase of at
+    // least 3 consecutive steps near the foot line while moving forward and not rising, with at
+    // least 1 descending step still ahead (or directly under the active final drop-off).
+    private static int DescendingStairStepsAhead(Vector2 position, Vector2 velocity, int facing, ChunkMap chunks)
+    {
+        if (facing is not (1 or -1)
+            || velocity.X * facing <= GroundLocomotionDriver.WalkSpeedThreshold
+            || velocity.Y < -8f) return -1;
+
+        const int ts = Chunk.TileSize;
+        float footY = position.Y + 2f * PlayerCharacter.Radius;
+        int col = (int)MathF.Floor(position.X / ts);
+        int footRow = (int)MathF.Floor(footY / ts);
+        int best = -1;
+
+        for (int stride = 1; stride <= 2; stride++)
+        {
+            int maxBackCols = stride == 1 ? 2 : 4;
+            for (int backCols = 0; backCols <= maxBackCols; backCols++)
+            {
+                int stepAtCol = stride == 1 ? backCols : (backCols + 1) / 2;
+                int x0 = col - facing * backCols;
+                for (int yAtCol = footRow - 1; yAtCol <= footRow + 2; yAtCol++)
+                {
+                    float surfaceY = yAtCol * ts;
+                    if (surfaceY < footY - 0.6f * ts || surfaceY > footY + 1.7f * ts) continue;
+
+                    int y0 = yAtCol - stepAtCol;
+                    float x0World = (x0 + 0.5f) * ts;
+                    float y0World = (y0 + 0.5f) * ts;
+                    if (!TileQuery.IsSolidAt(chunks, x0World, y0World)
+                        || TileQuery.IsSolidAt(chunks, x0World, y0World - ts))
+                        continue;
+
+                    int run = 1;
+                    int lastDropCol = x0;
+                    int lastRow = y0;
+                    for (int step = 1; step < StairProbeMaxRun; step++)
+                    {
+                        int cInner = x0 + facing * (stride == 1 ? step : 2 * step - 1);
+                        int rStep  = y0 + step;
+                        float cx = (cInner + 0.5f) * ts;
+                        float cy = (rStep + 0.5f) * ts;
+                        if (!TileQuery.IsSolidAt(chunks, cx, cy)
+                            || TileQuery.IsSolidAt(chunks, cx, cy - ts))
+                            break;
+
+                        run++;
+                        lastDropCol = cInner;
+                        lastRow = rStep;
+
+                        if (stride == 2)
+                        {
+                            int cOuter = x0 + facing * (2 * step);
+                            float ox = (cOuter + 0.5f) * ts;
+                            if (!TileQuery.IsSolidAt(chunks, ox, cy)
+                                || TileQuery.IsSolidAt(chunks, ox, cy - ts))
+                                break;
+                        }
+                    }
+
+                    if (run < 3) continue;
+
+                    int colsAhead = facing * (lastDropCol - col);
+                    if (colsAhead >= 1)
+                    {
+                        int stepsAhead = stride == 1 ? colsAhead : (colsAhead + 1) / 2;
+                        best = Math.Max(best, stepsAhead);
+                    }
+                    else if (colsAhead == 0 && lastRow * ts > footY + GroundLocomotionDriver.PreContactGap)
+                    {
+                        best = Math.Max(best, 1);
+                    }
+                }
+            }
         }
         return best;
     }

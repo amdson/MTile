@@ -86,14 +86,24 @@ public static class TileVariation
 
     private static float Scale(TileType type) => type switch
     {
-        TileType.Stone    => StoneScale,
-        TileType.Dirt     => DirtScale,
-        TileType.Sand     => SandScale,
-        TileType.Foam     => FoamScale,
-        TileType.Hardened => HardenedScale,
-        TileType.Root     => HardenedScale,
+        TileType.Stone       => StoneScale,
+        TileType.Dirt        => DirtScale,
+        TileType.Sand        => SandScale,
+        TileType.Foam        => FoamScale,
+        TileType.Hardened    => HardenedScale,
+        TileType.Root        => HardenedScale,
+        TileType.Wood        => 0.80f,
+        TileType.Leaves      => 0.90f,
+        TileType.Planks      => 0.65f,
+        TileType.Cobblestone => 0.75f,
+        TileType.Mud         => 0.90f,
+        TileType.Gravel      => 0.85f,
+        TileType.Brick       => 0.65f,
+        TileType.Ore         => 0.80f,
+        TileType.Obsidian    => 0.60f,
+        TileType.Magma       => 0.50f,
         // Spikes are tinted by owning team; that read has to stay exact.
-        _                 => 0f,
+        _                    => 0f,
     };
 
     // Bilinear value noise in [-1, 1] on a lattice of the given wavelength, smoothstep

@@ -221,6 +221,146 @@ public class SnapshotRoundTripTests(ITestOutputHelper output)
         output.WriteLine($"Terrain round-trip identical across {liveTrace.Count} frames; solid {solidAtK}→{solidAtEnd}.");
     }
 
+    [Fact]
+    public void Snapshot_DuringPassiveStepOff_PreservesArmorCoyoteWindow()
+    {
+        // Walk passively off a 4-tile drop ledge while holding a Stab swipe, snapshot on
+        // FallingState frame 2, then run live past the 5f coyote window so the live counter
+        // advances (and lands). Restoring the snapshot must restore PassiveAirFrames == 2 so
+        // releasing 2 frames later (total 4 <= 5) still latches grounded superarmor, while
+        // replaying past 5 frames matches the ungrounded live run bit-for-bit.
+        var ledge = SimTerrain.FromAscii(@"
+            OOOOOOOOOOOOOOOOOOOOOOOOOOOO
+            OOOOOOOOOOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXXXOOOOOOOOOOOOOOOO
+            XXXXXXXXXXXXOOOOOOOOOOOOOOOO
+            XXXXXXXXXXXXOOOOOOOOOOOOOOOO
+            XXXXXXXXXXXXOOOOOOOOOOOOOOOO
+            XXXXXXXXXXXXXXXXXXXXXXXXXXXX", originTileX: 0, originTileY: 0);
+        float lipX  = 12f * Chunk.TileSize;
+        float restY = 2f * Chunk.TileSize - PlayerCharacter.Radius;
+        var sim = new Simulation(ledge, new Vector2(lipX - 20f, restY));
+        var p   = sim.Player;
+
+        for (int f = 0; f < 15; f++) sim.Step(new PlayerInput { Right = f == 0 });
+
+        int fallFrames = 0;
+        int holdFrames = 0;
+        Vector2 swipeStart = p.Body.Position + new Vector2(20f, 0f);
+        PlayerInput StepInput(bool release)
+        {
+            holdFrames++;
+            return new PlayerInput
+            {
+                Right              = !release && holdFrames >= 12,
+                LeftClick          = !release,
+                MouseWorldPosition = holdFrames <= 1 ? swipeStart : p.Body.Position + new Vector2(85f, 0f),
+            };
+        }
+
+        // Advance until FallingState frame 2 (after >= 18f hold so any release fires Stab).
+        while (fallFrames < 2 && holdFrames < 90)
+        {
+            sim.Step(StepInput(release: false));
+            if (p.CurrentState is FallingState) fallFrames++;
+            else                                fallFrames = 0;
+        }
+        Assert.Equal(2, fallFrames);
+        Assert.True(holdFrames >= 18, $"Expected >=18f swipe hold before lip (got {holdFrames}).");
+
+        var snap = sim.Snapshot();
+        int snapHold = holdFrames;
+
+        // Live run: wait 5 more frames (total 7 > 5) then release -> ungrounded air stab.
+        var liveTrace = new List<string>();
+        bool liveGrounded = true;
+        bool liveSawStab  = false;
+        for (int i = 0; i < 20; i++)
+        {
+            sim.Step(StepInput(release: i >= 5));
+            liveTrace.Add(Probe(sim));
+            if (!liveSawStab && p.CurrentActionName == nameof(StabAction))
+            {
+                liveSawStab  = true;
+                liveGrounded = p.CurrentActionVars.IsGrounded;
+            }
+        }
+        Assert.True(liveSawStab, "Live run should enter StabAction.");
+        Assert.False(liveGrounded, "Live release at 7 fall frames must be past coyote.");
+
+        // Restore snapshot at fallFrames == 2 and release 2 frames later (total 4 <= 5) -> grounded!
+        sim.Restore(snap);
+        holdFrames = snapHold;
+        bool restoredGrounded = false;
+        bool restoredSawStab  = false;
+        for (int i = 0; i < 10; i++)
+        {
+            sim.Step(StepInput(release: i >= 2));
+            if (!restoredSawStab && p.CurrentActionName == nameof(StabAction))
+            {
+                restoredSawStab  = true;
+                restoredGrounded = p.CurrentActionVars.IsGrounded;
+            }
+        }
+        Assert.True(restoredSawStab, "Restored run should enter StabAction.");
+        Assert.True(restoredGrounded, "Restoring at fall frame 2 and releasing at frame 4 must preserve coyote.");
+
+        // Restore again and replay the exact live inputs -> bit-for-bit identical trace.
+        sim.Restore(snap);
+        holdFrames = snapHold;
+        for (int i = 0; i < liveTrace.Count; i++)
+        {
+            sim.Step(StepInput(release: i >= 5));
+            Assert.Equal(liveTrace[i], Probe(sim));
+        }
+    }
+
+    [Fact]
+    public void Restore_RehydratingDeadBullet_PreservesHitIdCounterAndChecksum()
+    {
+        // Regression for a real PvP desync on Arena: Turrets fire BulletProjectiles, a bullet
+        // hits a wall/player and despawns, and a rollback restores a snapshot where that bullet
+        // was still alive. EntityFactory.Rehydrate constructs BulletProjectile (whose ctor calls
+        // hitIds.Next()); Simulation.Restore must restore _hitIds.Value AFTER rehydration so
+        // the allocator and checksum stay bit-identical to a peer that never rolled back.
+        var sim = new Simulation(Floor(), new Vector2(40f, 38f), g =>
+        {
+            // Bullet aimed straight down into the floor so it dies quickly after ArmDelay.
+            g.SpawnEntity(new BulletProjectile(new Vector2(100f, 20f), new Vector2(0f, 380f), g.HitIds));
+        });
+
+        // Step once so the bullet is live in the world, then capture the snapshot.
+        sim.Step(default);
+        Assert.Contains(sim.Entities, e => e.Kind == EntityKind.Bullet);
+        var snap = sim.Snapshot();
+        ulong snapChecksum = sim.Checksum();
+
+        // Advance until the bullet hits the floor, dies, and is swept from the world.
+        var liveChecksums = new List<ulong>();
+        var liveTrace     = new List<string>();
+        bool bulletDied   = false;
+        for (int f = 0; f < 40; f++)
+        {
+            sim.Step(default);
+            liveChecksums.Add(sim.Checksum());
+            liveTrace.Add(Probe(sim));
+            if (!bulletDied && !System.Linq.Enumerable.Any(sim.Entities, e => e.Kind == EntityKind.Bullet))
+                bulletDied = true;
+        }
+        Assert.True(bulletDied, "Test setup: bullet must die and despawn before restore.");
+
+        // Restore the pre-death snapshot — forces EntityFactory.Rehydrate on the dead bullet.
+        sim.Restore(snap);
+        Assert.Equal(snapChecksum, sim.Checksum());
+
+        for (int f = 0; f < liveChecksums.Count; f++)
+        {
+            sim.Step(default);
+            Assert.Equal(liveChecksums[f], sim.Checksum());
+            Assert.Equal(liveTrace[f], Probe(sim));
+        }
+    }
+
     private static int CountSolid(ChunkMap chunks)
     {
         int n = 0;

@@ -15,6 +15,12 @@ public class PlayerAbilityState
     public bool IsLedgeGrabbing;
     public int  GrabWallDir;
     public Vector2 GrabbedCorner;
+    // Resolved destination for the active ledge pull: the authored RefGate when
+    // the preset clip is C-space clear, or the LatticePathPlanner fallback goal
+    // when terrain obstructs the clip. Snapshot-covered so LedgePullState and
+    // LedgeGrabState agree on completion across rollbacks.
+    public Vector2 PullGoal;
+    public bool    PullConstrained;
     // Dropdown → LedgeGrab chain offer (one frame): set by DropdownState.Exit when
     // Down is released with the slide committed (±1 = wall side of the lip to
     // grab, corner already in GrabbedCorner), 0 otherwise — Exit always rewrites
@@ -31,6 +37,11 @@ public class PlayerAbilityState
     // so a standstill slash still has a side to swing toward. Refreshed by
     // PlayerCharacter.Update each frame before the action FSM runs.
     public int  Facing = 1;
+    // Consecutive non-hitstop frames spent in FallingState after passively stepping off
+    // a GroundedForActions surface (0 while grounded, int.MaxValue before first landing
+    // or after any intentional/forced airborne state: jump, dash, dropdown, wall/ledge,
+    // tumble, swim, launch, hitstun/stun). Feeds grounded superarmor coyote grace.
+    public int  PassiveAirFrames = int.MaxValue;
     // Combat condition flags — combo readiness, recovery, guard window. Lives here
     // so action states read/write through the same well-known struct, the same way
     // movement states use PlayerAbilityState for HasDoubleJumped etc.
@@ -68,10 +79,13 @@ public class PlayerAbilityState
         IsLedgeGrabbing = o.IsLedgeGrabbing;
         GrabWallDir     = o.GrabWallDir;
         GrabbedCorner   = o.GrabbedCorner;
+        PullGoal        = o.PullGoal;
+        PullConstrained = o.PullConstrained;
         DropChainDir    = o.DropChainDir;
         FailedLip       = o.FailedLip;
-        FailedLipDir    = o.FailedLipDir;
-        Facing          = o.Facing;
+        FailedLipDir     = o.FailedLipDir;
+        Facing           = o.Facing;
+        PassiveAirFrames = o.PassiveAirFrames;
         Condition.CopyFrom(o.Condition);
         Combat.CopyFrom(o.Combat);
         Meters.CopyFrom(o.Meters);

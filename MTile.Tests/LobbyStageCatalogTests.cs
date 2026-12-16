@@ -6,12 +6,12 @@ namespace MTile.Tests;
 
 // The web lobby's curated stage list (LobbyStages.cs) is hand-written data so the lobby
 // never runs the Stages static constructor. Guard it against drifting from the registry:
-// a typo would silently boot "start" (Stages.Get's fallback), and a wrong Coop tag would
-// tell players to fight on a stage with no friendly fire.
+// a typo would silently boot "start" (Stages.Get's fallback), and a wrong Coop/Duel tag
+// would mislabel a stage in the PvP lobby.
 public class LobbyStageCatalogTests
 {
     [Fact]
-    public void EveryLobbyStageIsRegisteredWithMatchingCoopFlag()
+    public void EveryLobbyStageIsRegisteredWithMatchingFlags()
     {
         Assert.NotEmpty(LobbyStages.All);
         foreach (var entry in LobbyStages.All)
@@ -21,6 +21,10 @@ public class LobbyStageCatalogTests
                 $"lobby stage '{entry.Name}' is not registered (Stages.Get fell back to '{stage.Name}')");
             Assert.True(stage.Coop == entry.Coop,
                 $"lobby stage '{entry.Name}' tagged Coop={entry.Coop} but the Stage says {stage.Coop}");
+            Assert.True(stage.Versus == entry.Duel,
+                $"lobby stage '{entry.Name}' tagged Duel={entry.Duel} but the Stage says Versus={stage.Versus}");
+            Assert.False(string.IsNullOrWhiteSpace(entry.Summary),
+                $"lobby stage '{entry.Name}' is missing a UI summary description");
         }
     }
 

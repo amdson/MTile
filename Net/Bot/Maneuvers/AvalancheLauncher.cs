@@ -47,11 +47,12 @@ internal sealed class AvalancheLauncher
     public int   PullBudget   = 40;
     public int   ChargeGrace  = 30;
 
-    public Vector2 Origin;      // where the ball should be at release
-    public Vector2 Dir;         // unit, y-down
-    public Vector2 ChargePoint;
-    public int     ChargeFrames;
-    public bool    SelectDirt;  // press Num2 on the first frame (foam decays, spikes can't erupt)
+    public Vector2   Origin;      // where the ball should be at release
+    public Vector2   Dir;         // unit, y-down
+    public Vector2   ChargePoint;
+    public int       ChargeFrames;
+    public bool      SelectDirt;  // press Num2 on the first frame (foam decays, spikes can't erupt)
+    public TileType? PreferredMaterial; // optional explicit material (e.g. Foam/Dirt/Sand); overrides SelectDirt
 
     private enum Phase { Pick, Charge, Pull }
     private Phase   _phase;
@@ -66,7 +67,7 @@ internal sealed class AvalancheLauncher
         Origin = origin; Dir = Vector2.Normalize(dir); ChargeFrames = chargeFrames;
         _phase = Phase.Pick; _t = 0; FiredFrame = -1;
         var t = v.Self.ActiveBlockType;
-        SelectDirt = v.Self.SpikesSelected || t == TileType.Foam;
+        SelectDirt = PreferredMaterial == null && (v.Self.SpikesSelected || t == TileType.Foam);
         return FindChargePoint(v, Origin, Dir, RunUp, out ChargePoint);
     }
 
@@ -102,6 +103,15 @@ internal sealed class AvalancheLauncher
         {
             case Phase.Pick:
                 _phase = Phase.Charge; _t = 0;
+                if (PreferredMaterial.HasValue)
+                {
+                    if (v.Self.SpikesSelected || v.Self.ActiveBlockType != PreferredMaterial.Value)
+                    {
+                        BarrierPlanner.PressPicker(ref input, PreferredMaterial.Value);
+                        return Status.Running;
+                    }
+                    goto case Phase.Charge;
+                }
                 if (SelectDirt) { input.Num2 = true; return Status.Running; }
                 goto case Phase.Charge;
 

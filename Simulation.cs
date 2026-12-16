@@ -85,6 +85,10 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
     // stage's second start on every non-co-op stage, Versus or not.
     public bool Versus { get; private set; }
     private Vector2 _secondSpawn;
+    // Kill plane (Stage.VoidY): a player whose body centre is below this world Y dies and
+    // goes through the ordinary KO -> respawn path. +infinity = the stage has no void.
+    // Set at construction from the stage; never changes mid-match, so not snapshotted.
+    public float VoidY { get; private set; } = float.PositiveInfinity;
     // Where dead players come back. Starts at the stage's PlayerSpawn; a stage may move
     // it (a checkpoint). Snapshotted, so a stage ticker that moves it rolls back cleanly.
     private const float CoopRespawnOffsetX = 24f;
@@ -204,6 +208,44 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
     // this count change on the next frame instead.
     public int PlayerDeaths => _playerDeaths;
     private int _playerDeaths;
+
+    // Match scoring (MatchRules.cs, Plans/QUICK_MATCH_PLAN.md §4). Rules are fixed for the
+    // sim's life: set before the first Step. They score only a two-player, non-co-op sim
+    // (MatchActive). A KO is credited to the OTHER player whenever P1 or P2 dies (combat
+    // or void). Win = KosToWin reached AND strictly ahead; FrameLimit reached while still
+    // Running = Draw regardless of score (a win on that same frame stays a win). Once over,
+    // result and counts freeze while the sim keeps stepping. Counts/result/end frame are
+    // snapshotted; Checksum mixes them only when Rules.Active, so MatchRules.None is
+    // bit-identical to a sim without scoring.
+    private MatchRules  _rules;
+    private int         _kosP1, _kosP2;
+    private MatchResult _result;
+    private int         _matchEndFrame;
+    public MatchRules Rules
+    {
+        get => _rules;
+        set
+        {
+            if (_frame != 0) throw new InvalidOperationException("Simulation.Rules must be set before the first Step.");
+            _rules = value;
+        }
+    }
+    public bool        MatchActive   => _rules.Active && !Coop && _secondaryPlayers.Count > 0;
+    public int         KosScored(int player) => player == 0 ? _kosP1 : player == 1 ? _kosP2 : 0;
+    public MatchResult Result        => _result;
+    // Simulation.Frame right after the deciding Step; -1 while Running.
+    public int         MatchEndFrame => _result == MatchResult.Running ? -1 : _matchEndFrame;
+
+    // After this frame's KOs: a strict lead at the target wins; otherwise the time limit
+    // (reached while still Running) is a draw whatever the score.
+    private void DecideMatch()
+    {
+        int k = _rules.KosToWin;
+        if (k > 0 && _kosP1 >= k && _kosP1 > _kosP2)      _result = MatchResult.P1Win;
+        else if (k > 0 && _kosP2 >= k && _kosP2 > _kosP1) _result = MatchResult.P2Win;
+        else if (_rules.FrameLimit > 0 && _frame >= _rules.FrameLimit) _result = MatchResult.Draw;
+        if (_result != MatchResult.Running) _matchEndFrame = _frame;
+    }
     // IEntitySpawner — id → live entity. Generation-checked, so an id recycled after a
     // rollback never resolves to a stranger.
     public Entity Resolve(EntityId id)
@@ -355,9 +397,14 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         remove => _combat.OnClank -= value;
     }
 
+    // Fired right before a dead player respawns, carrying the pre-respawn KO death
+    // position (playerIndex, koPos). Cosmetic-only — Game1 wires this into the
+    // presentation log for KO burst/camera/audio/offline slow-mo punctuation.
+    public event Action<int, Vector2> OnPlayerKo;
+
     // Fired when the player dies and respawns. Game1 hooks this for the cosmetic puff;
     // the respawn itself happens inside Step so it stays deterministic.
-    public event Action<Vector2> OnPlayerRespawn;
+    public event Action<int, Vector2> OnPlayerRespawn;
 
     // ── Read-only views for the render shell ────────────────────────────────────
     // Steps taken. Rewinds on Restore, so it names a frame of the *timeline*, not of
@@ -453,6 +500,7 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         Coop = stage.Coop;
         Versus = stage.Versus && !stage.Coop;
         _combat.Coop = Coop;
+        VoidY = stage.VoidY ?? float.PositiveInfinity;
         _playerSpawn = stage.PlayerSpawn;
         // Endless levels have no authored ground to aim a spawn at — the surface under
         // any given X is whatever the noise says. Drop the stage's spawn onto that
@@ -655,24 +703,41 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
             onThrown:   _onThrown,
             coop: Coop, gravity: Gravity);
 
+        // The void: falling past the stage's kill plane is a KO, taken by the respawn
+        // code right below (same events, same death count as a combat kill).
+        if (_player.Body.Position.Y > VoidY) _player.Health = 0f;
+        foreach (var (p, _) in _secondaryPlayers)
+            if (p.Body.Position.Y > VoidY) p.Health = 0f;
+
         // Player respawn on death.
+        bool scoring = MatchActive && _result == MatchResult.Running;
         if (!_player.IsAlive)
         {
+            var koPos = _player.Body.Position;
+            OnPlayerKo?.Invoke(0, koPos);
             _player.Respawn(_playerSpawn);
             _playerDeaths++;
-            OnPlayerRespawn?.Invoke(_player.Body.Position);
+            if (scoring) _kosP2++;
+            OnPlayerRespawn?.Invoke(0, _player.Body.Position);
         }
         // Co-op: a dead partner comes back too, beside the checkpoint so the two don't
         // overlap. Otherwise a dead secondary comes back at its own start. (It used to
         // "stay dead" outside Versus, but nothing removed it, so a bot opponent kept
         // fighting on negative HP.)
-        foreach (var (p, _) in _secondaryPlayers)
+        for (int i = 0; i < _secondaryPlayers.Count; i++)
+        {
+            var p = _secondaryPlayers[i].Player;
             if (!p.IsAlive)
             {
+                var koPos = p.Body.Position;
+                OnPlayerKo?.Invoke(i + 1, koPos);
                 p.Respawn(Coop ? CoopRespawnSpot() : _secondSpawn);
                 _playerDeaths++;
-                OnPlayerRespawn?.Invoke(p.Body.Position);
+                if (scoring && i == 0) _kosP1++;
+                OnPlayerRespawn?.Invoke(i + 1, p.Body.Position);
             }
+        }
+        if (scoring) DecideMatch();
 
         // Entity gravity-scale opt-out, applied right before uniform gravity integrates.
         // Fresh query so entities spawned this frame are included (as before).
@@ -685,6 +750,8 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         _bodyScratch.Clear();
         foreach (var r in _world.Query<PhysicsBodyComponent>()) _bodyScratch.Add(r.Component1.Body);
         _spikes.CapturePreStep(_bodyScratch);
+        // Water: buoyancy + drag on submerged bodies, before gravity integrates.
+        FluidForces.Apply(_bodyScratch, _chunks, dt, Gravity);
         LaunchSystem.StepSwept(_bodyScratch, _chunks, dt, Gravity);
 
         // Spike contact damage: after the sweep, so contacts are where bodies came to
@@ -787,6 +854,13 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         }
 
         Mix((uint)t); Mix((uint)(t >> 32));
+        // Match state only when rules are on, so rule-less checksums (and the golden
+        // values tests pin) are unchanged.
+        if (_rules.Active)
+        {
+            Mix((uint)_kosP1); Mix((uint)_kosP2);
+            Mix((uint)_result); Mix((uint)_matchEndFrame);
+        }
         return h;
     }
 
@@ -824,6 +898,10 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
             Elapsed              = _elapsed,
             Frame                = _frame,
             PlayerDeaths         = _playerDeaths,
+            KosP1                = _kosP1,
+            KosP2                = _kosP2,
+            MatchResult          = _result,
+            MatchEndFrame        = _matchEndFrame,
             RespawnPoint         = _playerSpawn,
             StageVars            = (int[])StageVars.Clone(),
             PrimaryController    = _controller.Capture(),
@@ -840,10 +918,13 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
 
     public void Restore(SimSnapshot snap)
     {
-        _hitIds.Value = snap.HitIdValue;
         _elapsed      = snap.Elapsed;
         _frame        = snap.Frame;
         _playerDeaths = snap.PlayerDeaths;
+        _kosP1         = snap.KosP1;
+        _kosP2         = snap.KosP2;
+        _result        = snap.MatchResult;
+        _matchEndFrame = snap.MatchEndFrame;
         _playerSpawn  = snap.RespawnPoint;
         if (snap.StageVars != null) Array.Copy(snap.StageVars, StageVars, StageVars.Length);
 
@@ -903,6 +984,13 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
             _world.Add<PhysicsBodyComponent>(id).Body = e.Body;
             e.RestoreState(_world);
         }
+
+        // Restore the HitId counter AFTER entity rehydration: constructors like
+        // BulletProjectile mint a throwaway HitId before RestoreState overwrites it,
+        // which would otherwise leave _hitIds.Value permanently +1 ahead on whichever
+        // rollback peer rehydrated a despawned bullet (causing an immediate checksum
+        // and gameplay desync).
+        _hitIds.Value = snap.HitIdValue;
 
         // Platforms — restore pose; tickers re-derive motion from _elapsed next Step.
         for (int i = 0; i < _platforms.Count && i < snap.Platforms.Length; i++)

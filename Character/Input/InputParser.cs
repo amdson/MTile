@@ -14,8 +14,8 @@ namespace MTile;
 //   long hold + swipe (≥ StabSwipeThreshold) → Stab
 //   neither → dropped (no intent)
 //
-// All cursor geometry is measured in PLAYER-RELATIVE space (mouse world position
-// minus the player's body position). The camera follows the player, so a cursor
+// All cursor geometry is measured in PLAYER-RELATIVE space (PlayerInput.MouseGesturePosition,
+// the cursor's world position at canonical zoom, minus the player's body position). The camera follows the player, so a cursor
 // that sits still on screen drifts through world space whenever the player moves —
 // measuring swipes in world space made a plain run-and-hold register as a stab in
 // the direction of travel, and made the circle accumulator spin without the cursor
@@ -28,13 +28,23 @@ public class InputParser
     public const float ClickMaxHoldSeconds    = 0.2f;
     public const float StabSwipeThreshold     = 12f;
     private const float StabSwipeThresholdSq  = StabSwipeThreshold * StabSwipeThreshold;
-    // Circle gesture tuning. Mouse must travel at least MinCircleRadius from the
-    // press-center for angle samples to contribute (filters noise at the center),
-    // and the cumulative signed angular sweep around that center must reach
-    // CircleAngleThreshold by release. 270° gives a "rough circle" tolerance —
-    // a closed loop, but not requiring perfect closure.
+    // Circle gesture tuning. Circle detection tracks the cumulative signed turning angle
+    // of the cursor's own travel tangent (in player-relative world px), so a loop counts
+    // regardless of whether the player pressed on the rim, at the centre, or off to the
+    // side of their character. MinCircleRadius is kept for tutorial diagram sizing.
     public const float MinCircleRadius        = 16f;
-    public const float CircleAngleThreshold   = MathF.PI * 1.5f;
+    // 240° (2/3 of a full turn): forgiving for rough or quick mouse circles, yet well
+    // past a curved stab swipe or 180° U-turn.
+    public const float CircleAngleThreshold   = MathF.PI * 4f / 3f;
+    // Minimum cursor travel between tangent samples (filters sub-pixel hand noise).
+    public const float MinCircleStep          = 2.5f;
+    // Ignore near-180° hairpin reversals (~140° cap) so shaking the mouse straight back
+    // and forth never accumulates bogus ±π flips into a fake circle.
+    public const float MaxCircleStepTurn      = 2.45f;
+    // Minimum total path length and 2D bounding span (world px) so tiny click tremors or
+    // 1D wiggles cannot register as a circle.
+    public const float MinCirclePathLength    = 34f;
+    public const float MinCircleSpan          = 9f;
 
     // Track the active press so we can measure hold-duration and swipe-distance on release.
     // _activePressMouse is player-relative (mouse world pos − body pos at the press).
@@ -54,6 +64,10 @@ public class InputParser
     private float   _cumAngle;
     private Vector2 _lastDir;
     private bool    _hasLastDir;
+    private Vector2 _lastCirclePos;
+    private float   _circlePathLen;
+    private Vector2 _circleBoundsMin;
+    private Vector2 _circleBoundsMax;
 
     // Idempotency guards. Each release edge happens at most once per frame
     // transition (current up, previous down), but the guard makes the invariant
@@ -91,7 +105,8 @@ public class InputParser
         int clickMaxHoldFrames = SimFrames.FromSeconds(ClickMaxHoldSeconds, dt);
         var cur  = controller.Current;
         var prev = controller.GetPrevious(1);
-        Vector2 mouseRel = cur.MouseWorldPosition - playerPosition;
+        // The gesture position, not the aim: a swipe is hand travel, and must not depend on zoom.
+        Vector2 mouseRel = cur.MouseGesturePosition - playerPosition;
 
         // Jump edge — Space just went down. Movement-side intent: jump states Peek
         // this within IntentBuffer.JumpBufferFrames (so a slightly-early press still
@@ -158,37 +173,47 @@ public class InputParser
             _activePressShift     = cur.Shift;
             _cumAngle             = 0f;
             _hasLastDir           = false;
+            _lastCirclePos        = mouseRel;
+            _circlePathLen        = 0f;
+            _circleBoundsMin      = mouseRel;
+            _circleBoundsMax      = mouseRel;
         }
 
         // Continuous accumulation while LMB held (or just released this frame).
-        // Tracks signed angular sweep of the cursor around _activePressMouse.
-        // Skips contributions when the cursor is inside MinCircleRadius — noise
-        // near the center produces large angular jumps from tiny movements.
+        // Tracks cumulative signed turning angle of the cursor's travel tangent in
+        // player-relative space, plus path length and 2D bounding extent. Works whether
+        // the player starts on the circle's rim, orbits the character, or drags out from
+        // the centre.
         if (_activePressFrame >= 0)
         {
-            var fromCenter = mouseRel - _activePressMouse;
-            float dist = fromCenter.Length();
-            if (dist >= MinCircleRadius)
+            _circleBoundsMin = Vector2.Min(_circleBoundsMin, mouseRel);
+            _circleBoundsMax = Vector2.Max(_circleBoundsMax, mouseRel);
+            var step = mouseRel - _lastCirclePos;
+            float stepLen = step.Length();
+            if (stepLen >= MinCircleStep)
             {
-                Vector2 dir = fromCenter / dist;
+                Vector2 dir = step / stepLen;
                 if (_hasLastDir)
                 {
                     float cross = _lastDir.X * dir.Y - _lastDir.Y * dir.X;
                     float dot   = _lastDir.X * dir.X + _lastDir.Y * dir.Y;
-                    _cumAngle += MathF.Atan2(cross, dot);
+                    float turn  = MathF.Atan2(cross, dot);
+                    if (MathF.Abs(turn) <= MaxCircleStepTurn)
+                        _cumAngle += turn;
                 }
-                _lastDir    = dir;
-                _hasLastDir = true;
+                _lastDir        = dir;
+                _hasLastDir     = true;
+                _lastCirclePos  = mouseRel;
+                _circlePathLen += stepLen;
             }
         }
 
         // Release edge — LMB just went up. Classify the gesture and emit one of
-        // Click / Circle / Stab / nothing.
+        // Circle / Click / Stab / nothing.
         if (!cur.LeftClick && prev.LeftClick && _activePressFrame >= 0)
         {
             int     holdFrames    = currentFrame - _activePressFrame;
             Vector2 swipe         = mouseRel - _activePressMouse;
-            bool    holdIsClick   = holdFrames <= clickMaxHoldFrames;
             // A Shift-owned press emits Click but never Stab or Circle. Click is
             // shared — EnergyBallAction is a Shift+LMB tap and needs it — but the two
             // DRAG gestures are bare-LMB only, and a Shift+LMB drag is already somebody
@@ -203,23 +228,21 @@ public class InputParser
             // still-live intent fired a stab out of nowhere. PulseAction had the same
             // latent bug with Circle and no guard at all.
             bool    bareDrag      = !_activePressShift;
+            Vector2 span          = _circleBoundsMax - _circleBoundsMin;
+            // Circle wins over Click AND Stab whenever a genuine 2D loop was traced,
+            // even on a quick sub-0.2s wrist whip — nobody traces 240°+ on a plain tap.
             bool    holdIsCircle  = bareDrag
-                                  && holdFrames >  clickMaxHoldFrames
-                                  && MathF.Abs(_cumAngle) >= CircleAngleThreshold;
-            // Circle wins over Stab when both could match — a closed loop usually
-            // ends near the press-center (small swipe) but a wide arc could end far,
-            // and a circle "feels" like the right read in that case.
+                                  && MathF.Abs(_cumAngle) >= CircleAngleThreshold
+                                  && _circlePathLen >= MinCirclePathLength
+                                  && span.X >= MinCircleSpan
+                                  && span.Y >= MinCircleSpan;
+            bool    holdIsClick   = holdFrames <= clickMaxHoldFrames && !holdIsCircle;
             bool    holdIsStab    = bareDrag
                                   && holdFrames >  clickMaxHoldFrames
                                   && swipe.LengthSquared() >= StabSwipeThresholdSq
                                   && !holdIsCircle;
 
-            if (holdIsClick && currentFrame > _lastClickEmitted)
-            {
-                buffer.Issue(new ActionIntent { Type = IntentType.Click, IssuedFrame = currentFrame });
-                _lastClickEmitted = currentFrame;
-            }
-            else if (holdIsCircle && currentFrame > _lastCircleEmitted)
+            if (holdIsCircle && currentFrame > _lastCircleEmitted)
             {
                 buffer.Issue(new ActionIntent
                 {
@@ -227,6 +250,11 @@ public class InputParser
                     IssuedFrame = currentFrame,
                 });
                 _lastCircleEmitted = currentFrame;
+            }
+            else if (holdIsClick && currentFrame > _lastClickEmitted)
+            {
+                buffer.Issue(new ActionIntent { Type = IntentType.Click, IssuedFrame = currentFrame });
+                _lastClickEmitted = currentFrame;
             }
             else if (holdIsStab && currentFrame > _lastStabEmitted)
             {
@@ -256,6 +284,10 @@ public class InputParser
         CumAngle             = _cumAngle,
         LastDir              = _lastDir,
         HasLastDir           = _hasLastDir,
+        LastCirclePos        = _lastCirclePos,
+        CirclePathLen        = _circlePathLen,
+        CircleBoundsMin      = _circleBoundsMin,
+        CircleBoundsMax      = _circleBoundsMax,
         LastPressEdgeEmitted = _lastPressEdgeEmitted,
         LastClickEmitted     = _lastClickEmitted,
         LastStabEmitted      = _lastStabEmitted,
@@ -276,6 +308,10 @@ public class InputParser
         _cumAngle             = s.CumAngle;
         _lastDir              = s.LastDir;
         _hasLastDir           = s.HasLastDir;
+        _lastCirclePos        = s.LastCirclePos;
+        _circlePathLen        = s.CirclePathLen;
+        _circleBoundsMin      = s.CircleBoundsMin;
+        _circleBoundsMax      = s.CircleBoundsMax;
         _lastPressEdgeEmitted = s.LastPressEdgeEmitted;
         _lastClickEmitted     = s.LastClickEmitted;
         _lastStabEmitted      = s.LastStabEmitted;
@@ -298,6 +334,10 @@ public struct InputParserState
     public float   CumAngle;
     public Vector2 LastDir;
     public bool    HasLastDir;
+    public Vector2 LastCirclePos;
+    public float   CirclePathLen;
+    public Vector2 CircleBoundsMin;
+    public Vector2 CircleBoundsMax;
     public int     LastPressEdgeEmitted;
     public int     LastClickEmitted;
     public int     LastStabEmitted;

@@ -10,7 +10,7 @@ namespace MTile;
 //   duel_plain — a flat stone plain 500 tiles wide under open sky, Hardened end walls.
 public static partial class Stages
 {
-    private const char DuelAir = ' ', DuelStone = 'X', DuelHard = 'H';
+    private const char DuelAir = ' ', DuelStone = 'X', DuelHard = 'H', DuelDirt = 'D';
 
     private static void RegisterDuels()
     {
@@ -62,7 +62,8 @@ public static partial class Stages
                         char c = cell(cx * 16 + lx, cy * 16 + ly);
                         if (c == DuelAir) continue;
                         ch.Tiles[lx, ly].IsSolid = true;
-                        ch.Tiles[lx, ly].Type = c == DuelHard ? TileType.Hardened : TileType.Stone;
+                        ch.Tiles[lx, ly].Type = c == DuelHard ? TileType.Hardened
+                                              : c == DuelDirt ? TileType.Dirt : TileType.Stone;
                     }
                 chunks[ch.ChunkPos] = ch;
             }

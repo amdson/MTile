@@ -18,10 +18,19 @@ public sealed class VanguardBot : FortBot
     public bool  HoldForSpitter = true;
     public float SpitterCover   = 19f * Chunk.TileSize;   // a tile inside its 20-tile range
 
+    // Plant seeds (VanguardPlant)? Default BotRoster.PlantsByDefault; off, Vanguard is
+    // Rampart's brain at the league reaction time.
+    public bool Plants
+    {
+        get => !Disabled.Contains(nameof(VanguardPlant));
+        set { if (value) Disabled.Remove(nameof(VanguardPlant)); else Disabled.Add(nameof(VanguardPlant)); }
+    }
+
     public VanguardBot(int seed = 1, int selfIndex = 0) : base(seed, selfIndex)
     {
         ReactionFrames = 6;   // the league minimum (Rampart runs 8)
         Garden = new VanguardPlant(Sense);
+        Plants = BotRoster.PlantsByDefault;
         SetManeuvers(new List<BotManeuver>
         {
             new EscapeGrabManeuver(),
@@ -48,7 +57,7 @@ public sealed class VanguardBot : FortBot
         switch (key)
         {
             case "react":    ReactionFrames = (int)val; break;
-            case "plants":   if (val == 0) Disabled.Add(nameof(VanguardPlant)); break;
+            case "plants":   Plants = val != 0; break;
             case "spitter":  Garden.UseSpitter = val != 0; break;
             case "snapper":  Garden.UseSnapper = val != 0; break;
             case "thorns":   Garden.UseThorns = val != 0; break;

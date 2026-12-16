@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 
@@ -31,7 +32,7 @@ public sealed class HitFlashTracker
     // never resets, so pruning its entry would make the old hit look new and re-flash.
     private const float PruneAfter = 5f;
 
-    private struct Entry { public int Stamp; public float Left; public float Unseen; }
+    private struct Entry { public int Stamp; public float Left; public float HoldLeft; public float Unseen; }
 
     private readonly Dictionary<EntityId, Entry> _flashes = new();
     private readonly List<EntityId> _keys = new();
@@ -39,15 +40,28 @@ public sealed class HitFlashTracker
     // Note a target's current hit stamp. A fresh flash starts only when the stamp has
     // advanced since last seen, so this is safe (and meant) to call every frame.
     public void Stamp(EntityId id, int stamp)
+        => Stamp(id, stamp, holdActive: false, holdSeconds: 0f, refreshHold: false);
+
+    // Hitstop-aware overload: while `holdActive` is true, the flash holds at peak
+    // whiteness instead of burning out before a long hitstop ends, then decays over
+    // `Seconds` after thaw. `holdSeconds` caps real-time hold when the sim is paused
+    // (or in unit tests that stop stepping sim), while `refreshHold` keeps it synced
+    // to remaining sim hitstop frames whenever the sim advances (e.g. slow-mo).
+    public void Stamp(EntityId id, int stamp, bool holdActive, float holdSeconds, bool refreshHold)
     {
         if (stamp <= 0) return;
+        float clampedHold = holdActive ? MathF.Max(0f, holdSeconds) : 0f;
         if (_flashes.TryGetValue(id, out var e) && e.Stamp == stamp)
         {
             e.Unseen = 0f;
+            if (!holdActive)
+                e.HoldLeft = 0f;
+            else if (refreshHold)
+                e.HoldLeft = MathF.Max(e.HoldLeft, clampedHold);
             _flashes[id] = e;
             return;
         }
-        _flashes[id] = new Entry { Stamp = stamp, Left = Seconds };
+        _flashes[id] = new Entry { Stamp = stamp, Left = Seconds, HoldLeft = clampedHold };
     }
 
     // Decay every live flash. Real (rendered-frame) dt, not sim dt — the flash is a
@@ -60,7 +74,19 @@ public sealed class HitFlashTracker
         foreach (var k in _keys)
         {
             var e = _flashes[k];
-            if (e.Left > 0f) e.Left -= dt;
+            if (e.HoldLeft > 0f)
+            {
+                e.HoldLeft -= dt;
+                if (e.HoldLeft < 0f)
+                {
+                    e.Left = MathF.Max(0f, e.Left + e.HoldLeft);
+                    e.HoldLeft = 0f;
+                }
+            }
+            else if (e.Left > 0f)
+            {
+                e.Left = MathF.Max(0f, e.Left - dt);
+            }
             e.Unseen += dt;
             if (e.Unseen > PruneAfter) _flashes.Remove(k);
             else _flashes[k] = e;
@@ -95,7 +121,7 @@ public sealed class HitFlashTracker
 public sealed class HitFlashSystem
 {
     private readonly HitFlashTracker _tracker = new();
-
+    private int _lastSimFrame = -1;
 
     // Once per rendered frame, before drawing.
     public void Collect(Simulation sim, float dt)
@@ -103,16 +129,35 @@ public sealed class HitFlashSystem
         _tracker.Tick(dt);
         if (sim == null) return;
 
-        Player(sim.Player);
-        var secondaries = sim.SecondaryPlayers;
-        for (int i = 0; i < secondaries.Count; i++) Player(secondaries[i].Player);
+        bool simAdvanced = sim.Frame != _lastSimFrame;
+        _lastSimFrame = sim.Frame;
 
-        foreach (var e in sim.Entities) _tracker.Stamp(e.Id, e.HitGeneration);
+        Player(sim.Player, simAdvanced);
+        var secondaries = sim.SecondaryPlayers;
+        for (int i = 0; i < secondaries.Count; i++) Player(secondaries[i].Player, simAdvanced);
+
+        foreach (var e in sim.Entities)
+        {
+            float hold = e.LastHitStopSeconds > 0f ? e.LastHitStopSeconds : 0f;
+            _tracker.Stamp(e.Id, e.HitGeneration, holdActive: hold > 0f, holdSeconds: hold, refreshHold: false);
+        }
     }
 
-    private void Player(PlayerCharacter p)
+    private void Player(PlayerCharacter p, bool simAdvanced)
     {
-        if (p?.Combat != null) _tracker.Stamp(p.Id, p.Combat.LastHitFrame);
+        var c = p?.Combat;
+        if (c == null) return;
+
+        bool frozen = c.HitstopActive;
+        float hold = 0f;
+        if (frozen)
+        {
+            int remFrames = Math.Max(1, c.HitstopExpireFrame - p.Frame);
+            hold = MathF.Max(remFrames * Simulation.FixedDt, Simulation.FixedDt);
+            if (c.LastHitStopSeconds > 0f)
+                hold = MathF.Min(hold, c.LastHitStopSeconds + Simulation.FixedDt);
+        }
+        _tracker.Stamp(p.Id, c.LastHitFrame, holdActive: frozen, holdSeconds: hold, refreshHold: simAdvanced);
     }
 
     public float Intensity(EntityId id)  => _tracker.Intensity(id);

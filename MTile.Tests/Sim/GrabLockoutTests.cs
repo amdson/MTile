@@ -158,9 +158,10 @@ public class GrabLockoutTests(ITestOutputHelper output)
     public void Grab_MissesBeyondShortRange()
     {
         output.WriteLine($"Slash 1 reach = {Slash1Reach:F1} px");
-        // At Slash 1's own reach and beyond: the old box (±28.8 px square, 19 px ahead)
-        // latched these.
-        Assert.False(Grabs(Slash1Reach), $"A grab must not reach as far as a Slash 1 ({Slash1Reach:F1} px).");
+        // GrabAction now includes a ~20 px grounded step-forward lunge (reaching just past
+        // Slash 1's tip to close block pushback), so effective reach is ~58 px — anything
+        // well past that (e.g. 68 px, 2× Slash 1) and behind the grabber must still miss.
+        Assert.False(Grabs(68f), "A grab must still miss well beyond its lunge + latch reach (68 px).");
         Assert.False(Grabs(2f * Slash1Reach), $"A grab must not reach 2× Slash 1 ({2f * Slash1Reach:F1} px).");
         // Behind the grabber.
         Assert.False(Grabs(-20f), "A grab must not catch a body behind the grabber.");

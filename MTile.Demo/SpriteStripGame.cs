@@ -18,6 +18,12 @@ public sealed class SpriteStripGame : Game
     private readonly int _stairs = 10;
     private readonly float _start = 0, _end = -1;
     private readonly bool _world, _overlay, _trails, _contacts, _path;
+    // swing scenarios: aim in degrees above the facing direction (negative = below), and the
+    // VFX style the swing sheet is drawn in (default: configs/game_config.json's VfxStyle).
+    private readonly float _aim;
+    private readonly string _vfxStyle;
+    private Dictionary<string, VfxDefinition> _vfxCatalog;
+    private SpriteSheetLibrary _vfxSheets;
     // Live walk scenarios besides "stairs": flat ground with one obstacle at column 12.
     private static readonly string[] Obstacles =
         { "bump", "bump3", "bumps", "bumps2", "step", "stepdown", "wall2", "ledge", "pillar2", "ceiling", "ceilbumps" };
@@ -88,6 +94,8 @@ public sealed class SpriteStripGame : Game
                 case "--trails": _trails = true; break;
                 case "--contacts": _contacts = true; break;
                 case "--path": _path = true; break;
+                case "--aim": _aim = Real(); break;
+                case "--vfx": _vfxStyle = Value(); break;
                 default:
                     if (args[i].StartsWith("--") || _clipName != null)
                         throw new ArgumentException("Unknown argument: " + args[i]);
@@ -98,7 +106,7 @@ public sealed class SpriteStripGame : Game
             throw new ArgumentException("--strip requires an output .png path.");
         if (new[] { _clipName, _takePath, _scenario }.Count(s => s != null) != 1)
             throw new ArgumentException("Supply a clip name, --load <take.json>, OR --scenario stairs.");
-        if (_scenario != null && !Obstacles.Contains(_scenario) && !_scenario.StartsWith("stab") && !_scenario.StartsWith("guard") && !_scenario.StartsWith("grab") && !_scenario.StartsWith("drop") && !_scenario.StartsWith("run-") && _scenario is not ("stairs" or "slash-combo" or "slash1" or "whip-kick" or "grab" or "grab-whiff" or "charge" or "charge-run" or "charge-air" or "jump" or "jump-run"))
+        if (_scenario != null && !Obstacles.Contains(_scenario) && !_scenario.StartsWith("stab") && !_scenario.StartsWith("guard") && !_scenario.StartsWith("grab") && !_scenario.StartsWith("drop") && !_scenario.StartsWith("run-") && !_scenario.StartsWith("swing") && !_scenario.StartsWith("pulse") && _scenario is not ("stairs" or "slash-combo" or "slash1" or "whip-kick" or "grab" or "grab-whiff" or "charge" or "charge-run" or "charge-air" or "jump" or "jump-run"))
             throw new ArgumentException("Unknown scenario: " + _scenario);
         if (!columnsSpecified) _columns = Math.Min(_columns, _frames);
         if (_frames < 2 || _frames > 64 || _columns < 1 || _columns > _frames || _size < 128 || _size > 1024
@@ -183,7 +191,7 @@ public sealed class SpriteStripGame : Game
         var rig = SkeletonExamples.Load(_rigName);
         var clips = AnimationStore.LoadAll(Path.Combine(RepoRoot(), "SkeletonStates", _rigName));
         if (_scenario is "slash-combo" or "slash1" or "whip-kick") CaptureSlashCombo(rig, clips);
-        else if (_scenario != null && (_scenario.StartsWith("stab") || _scenario.StartsWith("guard") || _scenario.StartsWith("grab") || _scenario.StartsWith("drop") || _scenario.StartsWith("run-") || _scenario is "grab" or "grab-whiff" or "charge" or "charge-run" or "charge-air" or "jump" or "jump-run")) CaptureGrab(rig, clips, !_scenario.StartsWith("grab") || _scenario == "grab-whiff");
+        else if (_scenario != null && (_scenario.StartsWith("stab") || _scenario.StartsWith("guard") || _scenario.StartsWith("grab") || _scenario.StartsWith("drop") || _scenario.StartsWith("run-") || _scenario.StartsWith("swing") || _scenario.StartsWith("pulse") || _scenario is "grab" or "grab-whiff" or "charge" or "charge-run" or "charge-air" or "jump" or "jump-run")) CaptureGrab(rig, clips, _scenario.StartsWith("swing") ? !_scenario.Contains("-hit") : !_scenario.StartsWith("grab") || _scenario == "grab-whiff");
         else if (_scenario != null) CaptureStairs(rig, clips);
         else if (_takePath == null) SampleClip(rig, clips);
         else ReplayTake(rig, clips);
@@ -225,10 +233,14 @@ public sealed class SpriteStripGame : Game
                         TelegraphKind.Box  => (d.A, d.A + d.B),
                         TelegraphKind.Line => (Vector2.Min(d.A, d.B), Vector2.Max(d.A, d.B)),
                         TelegraphKind.Ring => (d.A - new Vector2(d.B.X), d.A + new Vector2(d.B.X)),
+                        // A swing/pulse sheet reaches this far round its pivot; keep it in frame.
+                        TelegraphKind.Sprite => (d.A - new Vector2((d.Art == PulseAction.WaveEffect ? 68f : 48f) * d.Scale),
+                                                 d.A + new Vector2((d.Art == PulseAction.WaveEffect ? 68f : 48f) * d.Scale)),
                         _ => (d.A, d.A),
                     };
                     // Framing only: a big carry box must not shrink the rig to a speck.
-                    lo = Vector2.Max(lo - frame.Camera, new Vector2(-40)); hi = Vector2.Min(hi - frame.Camera, new Vector2(40));
+                    float cap = d.Kind == TelegraphKind.Sprite ? (d.Art == PulseAction.WaveEffect ? 74f : 56f) : 40f;
+                    lo = Vector2.Max(lo - frame.Camera, new Vector2(-cap)); hi = Vector2.Min(hi - frame.Camera, new Vector2(cap));
                     _min = Vector2.Min(_min, lo); _max = Vector2.Max(_max, hi);
                 }
             if (frame.Path != null)
@@ -387,7 +399,14 @@ public sealed class SpriteStripGame : Game
         // guard[-up|-down|-sweep]: Shift held from frame 10 with the cursor forward, 50° up / down,
         // or sweeping from straight down to straight up over frames 20-80 — the shield arc is drawn.
         bool guard = _scenario.StartsWith("guard");
-        bool charge = _scenario.StartsWith("charge") || stab;
+        // swing[-air][-crouch][-hit] --aim <deg>: a click every 20 frames from frame 10 with the
+        // cursor held at the aim angle, so a slash and its swing sheet are on film at any angle.
+        // -hit puts a victim in reach (the combo only chains on a connect).
+        bool swing = _scenario.StartsWith("swing");
+        bool pulse = _scenario.StartsWith("pulse");
+        var aimDir = new Vector2(_facing * MathF.Cos(MathHelper.ToRadians(_aim)), -MathF.Sin(MathHelper.ToRadians(_aim)));
+        TelegraphShape lingerShape = default; float lingerAge = -1f;
+        bool charge = _scenario.StartsWith("charge") || stab || pulse;
         // jump / jump-run: Space held from frame 10 (a full-height jump), standing or at a run.
         // drop / drop-run: no buttons at all — spawned 180 px up, so the touchdown is a heavy one.
         bool drop = _scenario.StartsWith("drop");
@@ -406,7 +425,7 @@ public sealed class SpriteStripGame : Game
         var indices = Enumerable.Range(0, _frames)
             .Select(i => first + (int)Math.Round(i * (last - first) / (double)(_frames - 1))).ToArray();
         // A jump presses late: the spawned body needs ~30 frames to settle at its standing height.
-        int press = jump ? 40 : 10, release = jump ? 70 : guard ? 100 : stab ? 50 : charge ? 90 : whiff ? 40 : 60;
+        int press = jump ? 40 : 10, release = jump ? 70 : guard ? 100 : pulse ? 34 : stab ? 50 : charge ? 90 : whiff ? 40 : 60;
         int panel = 0;
         for (int f = 0; f <= last; f++)
         {
@@ -421,10 +440,22 @@ public sealed class SpriteStripGame : Game
                 var d = _scenario.EndsWith("-sweep") ? new Vector2(_facing * MathF.Cos(a), MathF.Sin(a)) : swipeDir;
                 mouse = p + d * 40f;
             }
+            if (swing) mouse = p + aimDir * 40f;
+            if (pulse)
+            {
+                if (f <= press) mouse = p;
+                else if (f < release)
+                {
+                    float ang = MathHelper.TwoPi * (f - press) / Math.Max(1, release - press - 1);
+                    mouse = p + new Vector2(MathF.Cos(ang), MathF.Sin(ang)) * 28f;
+                }
+            }
             if (stab && f >= release - 4) mouse += swipeDir * 12f * Math.Min(f - (release - 5), 5);   // held past the release: the parser reads the swipe on the release frame
-            if (!charge && f >= release - 4 && f < release) mouse += new Vector2(_facing * 14f, -10f) * (f - (release - 5));
+            if (!charge && !swing && f >= release - 4 && f < release) mouse += new Vector2(_facing * 14f, -10f) * (f - (release - 5));
             var input = new PlayerInput { MouseWorldPosition = mouse,
-                Shift = !charge && !jump && f >= press && f < release, LeftClick = !jump && !guard && f >= press && f < release,
+                Shift = !charge && !jump && !swing && f >= press && f < release,
+                LeftClick = swing ? f >= 10 && (f - 10) % 20 < 2 : !jump && !guard && f >= press && f < release,
+                Down = swing && _scenario.Contains("-crouch"),
                 Space = jump && !drop && !runScript && f >= press && f < release,
                 Right = (run && _facing == 1) || (runScript && (f >= 40 && f < 90 ? _facing == 1 : _scenario == "run-turn" && f >= 90 && f < 140 && _facing == -1)),
                 Left = (run && _facing == -1) || (runScript && (f >= 40 && f < 90 ? _facing == -1 : _scenario == "run-turn" && f >= 90 && f < 140 && _facing == 1)) };
@@ -433,12 +464,29 @@ public sealed class SpriteStripGame : Game
                 animator.DisplayFacing, Game1.SkeletonScale, surfaces, out bool near);
             var sample = CharacterAnimSample.From(sim.Player, Simulation.FixedDt, surfaces, count, near, terrain);
             animator.Update(sample);
+            if (swing)
+            {
+                // The game keeps a swing sheet playing where it was once the action ends
+                // (VfxPlayer's tracked swings); carry the last sprite on the same clock.
+                shapes.Clear();
+                sim.Player.CurrentAction.Telegraph(shapes, sim.Player.Body, sim.Player.CurrentActionVars);
+                bool live = false;
+                for (int k = 0; k < shapes.Count; k++)
+                    if (shapes[k].Kind == TelegraphKind.Sprite)
+                    { lingerShape = shapes[k]; lingerAge = lingerShape.Progress * VfxPlayer.DefaultSwingWindowSeconds; live = true; }
+                if (!live && lingerAge >= 0f) lingerAge += Simulation.FixedDt;
+            }
             while (panel < indices.Length && indices[panel] == f)
             {
                 _take.AddFrame(sample, terrain.CaptureDense());
                 shapes.Clear();
                 sim.Player.CurrentAction.DebugQueryShapes(shapes, sim.Player.Body, sim.Player.CurrentActionVars);
-                if (guard) sim.Player.CurrentAction.Telegraph(shapes, sim.Player.Body, sim.Player.CurrentActionVars);
+                if (guard || pulse) sim.Player.CurrentAction.Telegraph(shapes, sim.Player.Body, sim.Player.CurrentActionVars);
+                if (swing && lingerAge >= 0f)
+                {
+                    shapes.Sprite(lingerShape.Art, lingerShape.Tag, lingerAge / VfxPlayer.DefaultSwingWindowSeconds,   // past 1 = lingering
+                        lingerShape.A, lingerShape.Rotation, lingerShape.Color, lingerShape.Mirror, lingerShape.Scale);
+                }
                 var dbg = new TelegraphShape[shapes.Count];
                 for (int k = 0; k < shapes.Count; k++) dbg[k] = shapes[k];
                 string act = sample.Action.Replace("Action", "");
@@ -452,6 +500,32 @@ public sealed class SpriteStripGame : Game
                 panel++;
             }
         }
+    }
+
+    // A swing sheet as the game draws it (VfxPlayer.DrawInBatch), at panel zoom. Progress
+    // past 1 is the lingering tail the game hands to its one-shot list.
+    private bool DrawSwingSprite(in TelegraphShape d, Vector2 at, float zoom)
+    {
+        if (_vfxCatalog == null)
+        {
+            _vfxCatalog = new Dictionary<string, VfxDefinition>(VfxPlayer.ParseCatalog(
+                File.ReadAllText(Path.Combine(RepoRoot(), VfxPlayer.CatalogPath))), StringComparer.OrdinalIgnoreCase);
+            _vfxSheets = new SpriteSheetLibrary(GraphicsDevice, Path.Combine(RepoRoot(), "Assets", "AnimationEffects"));
+            string style = _vfxStyle ?? GameConfig.Load(Path.Combine(RepoRoot(), "configs", "game_config.json")).VfxStyle;
+            if (VfxVariants.TryParseStyle(style, out var parsed)) VfxVariants.Style = parsed;
+        }
+        string name = VfxVariants.ResolveForStyle(d.Art, _vfxCatalog);
+        if (!_vfxCatalog.TryGetValue(name, out var def)) return false;
+        var sheet = _vfxSheets.Get(def.Sheet);
+        if (sheet == null) return false;
+        var seq = sheet.Data.Sequence(d.Tag ?? def.Tag);
+        float progress = d.Progress <= 1f ? VfxPlayer.SwingSheetProgress(def, d.Progress)
+            : d.Progress * VfxPlayer.DefaultSwingWindowSeconds / (def.Seconds ?? VfxPlayer.DefaultSwingWindowSeconds);
+        if (progress >= 1f) return true;
+        float rot = d.Rotation - MathHelper.ToRadians(def.ArtForward);
+        at += VfxPlayer.SwingOffset(def, rot, d.Mirror, d.Scale) * zoom;
+        SheetBatch.Draw(_batch, sheet, sheet.Data.FrameAtProgress(seq, progress), at, rot, def.PixelSize * d.Scale * zoom / sheet.Data.Scale, d.Mirror, d.Color);
+        return true;
     }
 
     private void CaptureStairs(Skeleton rig, List<AnimationDocument> clips)
@@ -589,13 +663,19 @@ public sealed class SpriteStripGame : Game
                 _draw.Ring(Screen(frame.Path[0]), 4f, Color.White, segments: 12);
             }
             if (frame.Debug != null)
-                foreach (var d in frame.Debug)
+                for (int di = 0; di < frame.Debug.Length; di++)
+                {
+                    ref readonly var d = ref frame.Debug[di];
                     switch (d.Kind)
                     {
                         case TelegraphKind.Box:  _draw.Box(Screen(d.A), d.B * zoom, d.Color); break;
                         case TelegraphKind.Line: _draw.Line(Screen(d.A), Screen(d.B), d.Color); break;
                         case TelegraphKind.Ring: _draw.Ring(Screen(d.A), d.B.X * zoom, d.Color, segments: d.Segments); break;
+                        case TelegraphKind.Sprite:
+                            if (DrawSwingSprite(d, Screen(d.A), zoom)) di += d.Fallback;
+                            break;
                     }
+                }
             _batch.End();
             _pose.LoadLocal(frame.Pose);
             var root = Affine2.FromTRS(Screen(frame.Root), 0, new Vector2(frame.Facing * frame.Scale * zoom, frame.Scale * zoom));

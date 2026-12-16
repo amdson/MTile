@@ -61,8 +61,14 @@ public sealed class GameRecorder
     }
 
     private readonly List<Frame> _frames = new();
-    // Cap so a forgotten recording can't exhaust memory. ~30 s at 60 fps.
+    // Cap so a forgotten recording can't exhaust memory. ~30 s at 60 fps. Past it the take
+    // keeps rolling and drops its oldest frame, so stopping always leaves the LAST 30 s.
     private const int MaxFrames = 1800;
+
+    // Set by Game1 each frame: saves the whole match so far as an input replay
+    // (Recording/InputTake.cs) and returns the HUD line, or null when there is nothing to
+    // save. Null when the session cannot be replayed from inputs (netplay, a viewer).
+    public System.Func<string> SaveMatch;
 
     public Mode State { get; private set; } = Mode.Idle;
     public bool IsRecording => State == Mode.Recording;
@@ -105,9 +111,14 @@ public sealed class GameRecorder
             if (State == Mode.Playback) ExitPlayback(sim, cam);
             else if (_frames.Count > 0) EnterPlayback(sim, cam, primary, secondaries, scale);
         }
-        else if (ctrl && Pressed(kb, Keys.S) && State != Mode.Recording && _frames.Count > 0)
+        else if (ctrl && Pressed(kb, Keys.S))
         {
-            SaveTake();   // Idle-with-take or mid-playback: persist for the offline viewer
+            // The match replay saves in any state, take or no take. The animation take
+            // (for the offline viewer) saves when one is held and not still recording.
+            string take  = State != Mode.Recording && _frames.Count > 0 ? SaveTake() : null;
+            string match = SaveMatch?.Invoke();
+            string text  = take != null && match != null ? take + "\n" + match : take ?? match;
+            if (text != null) Notice(text);
         }
         if (_noticeFrames > 0) _noticeFrames--;
 
@@ -128,8 +139,8 @@ public sealed class GameRecorder
                              float scale, float dt)
     {
         if (State != Mode.Recording) return;
+        if (_frames.Count >= MaxFrames) _frames.RemoveAt(0);   // rolling: keep the last MaxFrames
         _frames.Add(BuildFrame(sim, cam, primary, secondaries, scale, dt));
-        if (_frames.Count >= MaxFrames) State = Mode.Idle;   // auto-stop at the cap
     }
 
     private static Frame BuildFrame(Simulation sim, Camera cam,
@@ -179,7 +190,7 @@ public sealed class GameRecorder
     // ── save to disk (Ctrl+S) ───────────────────────────────────────────────────
     // Persist the take for the offline viewer: the sample stream + deduped terrain
     // states (AnimTake). Poses/sim are NOT saved — the viewer re-runs the animator.
-    private void SaveTake()
+    private string SaveTake()
     {
         var take = new AnimTake
         {
@@ -194,11 +205,11 @@ public sealed class GameRecorder
         try
         {
             take.Save(path);
-            Notice($"saved {_frames.Count} frames -> {path}");
+            return $"saved {_frames.Count} frames -> {path}";
         }
         catch (System.Exception ex)
         {
-            Notice($"save FAILED: {ex.Message}");
+            return $"save FAILED: {ex.Message}";
         }
     }
 
@@ -210,6 +221,18 @@ public sealed class GameRecorder
         State    = Mode.Playback;
         _cursor  = 0;
         _applied = -1;
+        _playDir = 0;
+    }
+
+    // The sim was replaced (Game1.BeginMatch): every captured frame, and the playback
+    // resume point, describe a world that is gone. Back to Idle with nothing held.
+    public void Discard()
+    {
+        _frames.Clear();
+        _resume  = default;
+        State    = Mode.Idle;
+        _applied = -1;
+        _cursor  = 0;
         _playDir = 0;
     }
 
@@ -306,7 +329,7 @@ public sealed class GameRecorder
     {
         string text = State switch
         {
-            Mode.Recording => $"[REC]  {_frames.Count} frames   (Ctrl+R stop)",
+            Mode.Recording => $"[REC]  {_frames.Count} frames{(_frames.Count >= MaxFrames ? " (rolling, last 30 s)" : "")}   (Ctrl+R stop, Ctrl+S save match)",
             Mode.Playback  => $"[PLAY {(_playDir > 0 ? ">>" : _playDir < 0 ? "<<" : "||")}]  {_cursor + 1}/{_frames.Count}"
                               + "   <-/-> step, Shift x10, J/K/L, Home/End, Ctrl+S save, Ctrl+P exit",
             _ when _frames.Count > 0 => $"[TAKE]  {_frames.Count} frames held   (Ctrl+P scrub, Ctrl+S save, Ctrl+R re-record)",

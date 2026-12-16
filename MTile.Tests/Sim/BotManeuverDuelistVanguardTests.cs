@@ -31,7 +31,7 @@ public class BotManeuverDuelistVanguardTests(ITestOutputHelper output)
             for (int x = 0; x < 64; x++) chunks.EditorSetCell(x, FloorRow, TileState.Solid, TileType.Stone);
         var sim = new Simulation(chunks, Spawn(4));
         var (p2, _) = sim.AddSecondaryPlayer(Spawn(4 + gap));
-        return new Duel { Sim = sim, P1 = sim.Player, P2 = p2, Bot = new VanguardBot(seed: 7, selfIndex: 0) };
+        return new Duel { Sim = sim, P1 = sim.Player, P2 = p2, Bot = new VanguardBot(seed: 7, selfIndex: 0) { Plants = true } };   // planting is off by default
     }
 
     [Fact]

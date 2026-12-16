@@ -1,0 +1,50 @@
+{
+  "//": "Water test stage (Stage 'forest_lake'): the forest world plus WorldGen.LakeFeature — a lake of source water right of spawn, a waterfall cliff on its far side, steps down the back, and a loose spring left of spawn (World/WorldGenerator.Lake.cs, World/Fluids.cs). Not hot-reloaded.",
+  "WorldGen": {
+    "Seed": 5419,
+    "GroundLevel": 0,
+
+    "BaseScale": 0.012,
+    "BaseOctaves": 3,
+    "BaseAmplitude": 11,
+
+    "HillScale": 0.013,
+    "HillOctaves": 3,
+    "HillFloor": 0.28,
+    "HillSharpness": 1.15,
+    "HillAmplitude": 20,
+    "SpireAmplitude": 0,
+    "MaxHeight": 64,
+
+    "SoilFadeStart": 28,
+    "SoilFadeSpan": 22,
+    "SlopeFadeStart": 1.35,
+    "SlopeFadeSpan": 1.5,
+    "AridScale": 0.025,
+    "SandMin": -2.2,
+    "SandRange": 3.0,
+    "DirtMin": 6,
+    "DirtRange": 5,
+
+    "DirtPocketLevel": 0.34,
+    "SandPocketLevel": 0.48,
+
+    "ForestFeatures": true,
+    "LakeFeature": true,
+    "LakeX": 14,
+    "LakeWidth": 34,
+    "LakeDepth": 8,
+    "LakeFallHeight": 14,
+    "SpringX": -12,
+    "TreeSpacing": 12,
+    "TreeDensity": 0.92,
+    "BridgeChance": 0.48,
+    "RuinChance": 0.30,
+    "MudLevel": 3,
+    "GravelLevel": 0.42,
+    "OrePocketLevel": 0.60,
+
+    "StreamRadiusX": 8,
+    "StreamRadiusY": 6
+  }
+}

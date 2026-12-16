@@ -60,10 +60,16 @@ public sealed class GroundLine
         // No chunks here (yet): not cached, so a column streamed in later still gets a line.
         if (!_extent.TryGetValue(cx, out var e)) return None;
         int bottom = (e.Max + 1) * Chunk.Size - 1, top = e.Min * Chunk.Size;
-        if (_map.GetCellState(gtx, bottom) != TileState.Solid) return None;
+        if (!IsGroundCell(_map, gtx, bottom)) return None;
         int gy = bottom;
-        while (gy > top && _map.GetCellState(gtx, gy - 1) == TileState.Solid) gy--;
+        while (gy > top && IsGroundCell(_map, gtx, gy - 1)) gy--;
         _raw[gtx] = gy;
         return gy;
     }
+
+    // Tree trunks, canopies, wooden platforms, and surface stone ruins stand ON the ground
+    // rather than forming underground earth, so carving through them leaves open forest scenery behind.
+    private static bool IsGroundCell(ChunkMap map, int gtx, int gty)
+        => map.GetCellState(gtx, gty) == TileState.Solid
+        && map.GetCellType(gtx, gty) is not (TileType.Wood or TileType.Leaves or TileType.Planks or TileType.Cobblestone);
 }

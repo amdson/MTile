@@ -3,7 +3,7 @@
   "Type": "AirSlash1",
   "Skeleton": "biped",
   "Duration": 0.12,
-  "Loop": true,
+  "Loop": false,
   "Region": "UpperBody",
   "SettleShare": 0.45,
   "Scene": {
@@ -61,7 +61,7 @@
   ],
   "Keyframes": [
     {
-      "Time": 0.0014084507,
+      "Time": 0.0,
       "Bones": [
         {
           "Bone": "hip",

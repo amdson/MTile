@@ -106,11 +106,11 @@
         },
         {
           "Bone": "chest",
-          "Rotation": -1.22
+          "Rotation": -1.15
         },
         {
           "Bone": "head",
-          "Rotation": 0.98
+          "Rotation": 0.93
         },
         {
           "Bone": "arm_l_upper",
@@ -118,7 +118,7 @@
         },
         {
           "Bone": "arm_l_lower",
-          "Rotation": -2.34024
+          "Rotation": -2.4602
         },
         {
           "Bone": "arm_r_upper",
@@ -126,7 +126,7 @@
         },
         {
           "Bone": "arm_r_lower",
-          "Rotation": -1.18836
+          "Rotation": -1.0884
         },
         {
           "Bone": "leg_l_upper",

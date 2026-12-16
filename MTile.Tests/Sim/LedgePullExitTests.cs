@@ -276,20 +276,14 @@ public class LedgePullExitTests(ITestOutputHelper output)
     [Fact]
     public void PullTimeout_RegrabsInsteadOfFallingOut()
     {
-        // Floating overhang directly in the body's mantle path, positioned at the
-        // row containing StandingLineY (the head height the body would reach if it
-        // crested the lip) — so the pull physically can't crest the corner. The
-        // body's grown to ~3 tiles tall on this grid, so StandingLineY now sits a
-        // row above the lip's row0 (was row0 itself on the old 2-tile-tall body);
-        // an extra empty row keeps the same physical "can't fit" gap below it.
-        // (Lip is row 2 with the 3-tall R=12 wall, same as BuildLedgeTerrain.)
-        // The overhang spans 3 columns: with PullCompleted's 0.7R buffer a
-        // single-tile overhang left a notch the body could squeeze into beside it,
-        // "completing" the pull below the block — this test is about a pull that
-        // genuinely cannot crest.
+        // Floating overhang 1 tile (11 px < 19.2 px hull height) above the lip in the
+        // body's ascent column (cols 7–8), while col 9 above the lip stays open so
+        // Affordances.Standable lets the pull begin — this test is about a pull that
+        // starts and genuinely cannot crest (a 2-tile / 22 px overhang is now a passable
+        // 2-high tunnel, covered by LedgePullTunnelTests).
         var terrain = SimTerrain.FromAscii(@"
-            .......XXX
             ..........
+            .......XX.
             ..........
             .........X
             .........X

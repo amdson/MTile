@@ -108,19 +108,20 @@ public class LedgeGrabState : MovementState
         return false;
     }
 
-    // Same geometry as LedgePullState's completion test: standing height AND past the
-    // corner horizontally. A completed pull must exit onto the platform, not re-grab.
-    // The height test keeps a slack (a body that high clears the lip and drops onto
-    // it); the horizontal one does not: the body's bottom is a point, so a center
-    // short of the corner edge slides back off the lip instead of landing.
+    // Same completion geometry as LedgePullState (reads the pull's resolved goal
+    // from snapshot-covered abilities). A completed pull must exit onto the platform
+    // or into the tunnel, not re-grab.
     private const float ClearsLipSlack = 0.7f * PlayerCharacter.Radius;
     private bool PullCompleted(EnvironmentContext ctx, PlayerAbilityState abilities)
     {
         var corner = abilities.GrabbedCorner;
-        bool atStandingHeight = ctx.Body.Position.Y - ClearsLipSlack < corner.Y - 2f * PlayerCharacter.Radius;
+        var (completeY, completeXInset, constrained) =
+            LedgePullState.CompletionBounds(corner, abilities);
+        float slack = constrained ? 0.5f : ClearsLipSlack;
+        bool atStandingHeight = ctx.Body.Position.Y - slack < completeY;
         bool pastCorner       = _wallDir == 1
-            ? ctx.Body.Position.X > corner.X
-            : ctx.Body.Position.X < corner.X;
+            ? ctx.Body.Position.X > corner.X + completeXInset
+            : ctx.Body.Position.X < corner.X - completeXInset;
         return atStandingHeight && pastCorner;
     }
 
@@ -256,10 +257,23 @@ public class LedgeGrabState : MovementState
         // a rising body is not caught. It coasts under gravity alone, so the
         // momentum it grabbed with is still there when the pull takes over. A
         // release (a tap) or the top of the rise hands it back to the hang spring.
-        bool coastRise = ctx.Body.Velocity.Y < 0f && ctx.UpHeldFrames > sinceEntry;
+        // Exception: when terrain obstructs the open-ledge pull clip (e.g. a low
+        // tunnel ceiling), catch the rise at the C-space fallback's goal height so
+        // fast upward momentum doesn't coast past the tunnel mouth into the wall.
+        bool holdingGrabUp = ctx.UpHeldFrames > sinceEntry;
+        bool catchAtFallbackGoal = false;
+        float targetY = hangY;
+        if (ctx.Body.Velocity.Y < 0f && holdingGrabUp
+            && LedgePullState.TryPlanFallbackGoal(ctx, corner, _wallDir, out var fallbackGoal)
+            && ctx.Body.Position.Y + ctx.Body.Velocity.Y * ctx.Dt <= fallbackGoal.Y)
+        {
+            catchAtFallbackGoal = true;
+            targetY = fallbackGoal.Y;
+        }
+        bool coastRise = ctx.Body.Velocity.Y < 0f && holdingGrabUp && !catchAtFallbackGoal;
         force.Y = coastRise ? 0f
                 : -cfg.GrabGravityCancel
-                + SpringDampForce(ctx.Body.Position.Y - hangY, ctx.Body.Velocity.Y, cfg, ctx.Dt);
+                + SpringDampForce(ctx.Body.Position.Y - targetY, ctx.Body.Velocity.Y, cfg, ctx.Dt);
         ctx.Body.AppliedForce = force;
 
         // Ambient Off: body is pinned to the corner — an ambient redirect would fight
@@ -369,17 +383,87 @@ public class LedgePullState : MovementState
         return LedgeGrabState.IsInwardWallJump(candidate, ctx);
     }
 
+    // Open-ledge target gate and completion height for the authored Hermite clip.
+    private const float DefaultGateHeight  = 2f * PlayerCharacter.Radius + 4f;
+    private const float DefaultStandHeight = 2f * PlayerCharacter.Radius;
+    // Directional intent for the existing LatticePathPlanner.Solve when the preset
+    // ledge-pull clip is C-space obstructed: mostly inward over the lip with a slight
+    // upward tilt (~8.5°). Under LatticeConeCos = 0.05 (87° cone), this admits straight-up
+    // (0, -1), straight-inward (wallDir, 0), and downward tunnel-mouth entries (1, +3)
+    // while keeping inward tunnel/alcove entry strongly preferred over climbing the outer wall.
+    private const float FallbackUpTilt   = 0.15f;
+    private const float FallbackRiseCost = 2.5f;
+
+    private static Vector2 FallbackIntent(int wallDir)
+        => Vector2.Normalize(new Vector2(wallDir, -FallbackUpTilt));
+
+    // Finds the first planned lattice sample that delivers the full body width past
+    // `corner` on or above the lip surface (within hand GripReach). False when the
+    // planner could not route over the corner (e.g. an impassable 1-high overhang).
+    private static bool TryFindLandingSample(CoastSample[] path, int count, Vector2 corner, int wallDir,
+        out Vector2 landing)
+    {
+        landing = default;
+        float inset   = MovementLadder.HullHalfWidth;
+        float maxY    = corner.Y - MovementLadder.HullBottom;
+        float reach2  = CorrectorChannels.GripReach * CorrectorChannels.GripReach;
+        for (int i = 0; i < count; i++)
+        {
+            var p = path[i].Pos;
+            if (wallDir * (p.X - corner.X) < inset) continue;
+            if (p.Y > maxY) continue;
+            if ((p - corner).LengthSquared() > reach2) continue;
+            landing = p;
+            return true;
+        }
+        return false;
+    }
+
+    // Completion thresholds for the current pull. Open-ledge clips preserve the exact
+    // authored standing height and corner-edge exit; C-space fallback pulls complete once
+    // the body reaches the planned landing height and its full width is inside the landing.
+    internal static (float completeY, float completeXInset, bool constrained)
+        CompletionBounds(Vector2 corner, PlayerAbilityState abilities)
+    {
+        if (!abilities.PullConstrained)
+            return (corner.Y - DefaultStandHeight, 0f, false);
+        float floorLimitY = corner.Y - MovementLadder.HullBottom;
+        float completeY   = MathF.Min(abilities.PullGoal.Y + 4f, floorLimitY + 0.5f);
+        return (completeY, MovementLadder.HullHalfWidth, true);
+    }
+
+    // Tests whether the open-ledge pull clip from the hang pose is C-space obstructed,
+    // and if so returns the existing LatticePathPlanner's landing pose past the lip
+    // (used by LedgeGrabState to catch fast rising grabs at a low tunnel mouth).
+    internal static bool TryPlanFallbackGoal(EnvironmentContext ctx, Vector2 corner, int wallDir,
+        out Vector2 fallbackGoal)
+    {
+        fallbackGoal = default;
+        var clip = ReferenceClipRegistry.Get(ReferenceClipRegistry.LedgePull);
+        var s = ctx.Corrector;
+        if (clip == null || s == null) return false;
+        var entry = new Vector2(corner.X - wallDir * PlayerCharacter.Radius, corner.Y + PlayerCharacter.Radius);
+        var gate  = new Vector2(corner.X + wallDir * (PlayerCharacter.Radius + 2f), corner.Y - DefaultGateHeight);
+        var frame = new ReferenceFrame(clip, entry, gate);
+        PathTracker.BuildClipOrFallback(ctx.Chunks, ctx.Body.Polygon, s, entry, Vector2.Zero, clip, frame,
+            FallbackIntent(wallDir), hover: false, 0f, FallbackRiseCost, 0f,
+            out _, out int latticeCount, out bool usedFallback, CorrectorChannels.GripReach);
+        return usedFallback && TryFindLandingSample(s.LatticePath, latticeCount, corner, wallDir, out fallbackGoal);
+    }
+
     public override bool CheckConditions(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)
     {
         if (!ctx.Input.Up) return false;
         if (vars.TimeInState >= MovementConfig.Current.MaxLipManeuverTime) return false;
 
-        // Completion is judged against the grabbed corner (snapshot-covered abilities).
+        // Completion is judged against the grabbed corner and the pull's resolved goal
+        // (both snapshot-covered in abilities).
         var corner = abilities.GrabbedCorner;
-        bool atStandingHeight = ctx.Body.Position.Y < corner.Y - 2f * PlayerCharacter.Radius;
+        var (completeY, completeXInset, _) = CompletionBounds(corner, abilities);
+        bool atStandingHeight = ctx.Body.Position.Y < completeY;
         bool pastCorner       = _wallDir == 1
-            ? ctx.Body.Position.X > corner.X
-            : ctx.Body.Position.X < corner.X;
+            ? ctx.Body.Position.X > corner.X + completeXInset
+            : ctx.Body.Position.X < corner.X - completeXInset;
         return !(atStandingHeight && pastCorner);
     }
 
@@ -397,9 +481,10 @@ public class LedgePullState : MovementState
             abilities.Facing          = _wallDir;
         }
         // Retarget at Enter (BALLISTIC_CORRECTOR_PLAN §1): the clip's Entry anchor
-        // = the hang pose the body holds; its Gate anchor = standing on top just past the corner,
-        // placed a few px beyond the completion test's thresholds so the path
-        // carries the body through them rather than ending on them.
+        // = the hang pose the body holds; its Gate anchor = standing on top just past the
+        // corner, placed past the open-ledge completion thresholds. When terrain obstructs
+        // the preset clip, BuildClipOrFallback switches to LatticePathPlanner.Solve in
+        // C-space and updates PullGoal / PullConstrained.
         var corner = abilities.GrabbedCorner;
         // Anchored at the hang height or below: a body already risen above it
         // (a rising grab carried by hold-to-climb) joins the arc partway up
@@ -407,7 +492,24 @@ public class LedgePullState : MovementState
         vars.RefEntry = new Vector2(ctx.Body.Position.X,
                                     MathF.Max(ctx.Body.Position.Y, corner.Y + PlayerCharacter.Radius));
         vars.RefGate  = new Vector2(corner.X + _wallDir * (PlayerCharacter.Radius + 2f),
-                                    corner.Y - (2f * PlayerCharacter.Radius + 4f));
+                                    corner.Y - DefaultGateHeight);
+        abilities.PullGoal        = vars.RefGate;
+        abilities.PullConstrained = false;
+        var clip = ReferenceClipRegistry.Get(ReferenceClipRegistry.LedgePull);
+        var s = ctx.Corrector;
+        if (clip != null && s != null)
+        {
+            var frame = new ReferenceFrame(clip, vars.RefEntry, vars.RefGate);
+            PathTracker.BuildClipOrFallback(ctx.Chunks, ctx.Body.Polygon, s, ctx.Body.Position,
+                ctx.Body.Velocity, clip, frame,
+                FallbackIntent(_wallDir), hover: false, 0f, FallbackRiseCost, 0f,
+                out _, out int latticeCount, out bool usedFallback, CorrectorChannels.GripReach);
+            if (usedFallback && TryFindLandingSample(s.LatticePath, latticeCount, corner, _wallDir, out var landing))
+            {
+                abilities.PullGoal        = landing;
+                abilities.PullConstrained = true;
+            }
+        }
     }
 
     public override void Update(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)
@@ -428,13 +530,35 @@ public class LedgePullState : MovementState
         var s = ctx.Corrector;
         if (clip != null && s != null && ctx.Dt > 0f)
         {
-            // The arc retargeted at Enter, as a path from the body onward.
-            // Its pace: the clip's authored Duration over the arc's length — the
-            // speed the arms pull to, not a clock the body is held to.
-            int nv = PathTracker.BuildClipPolyline(s, ctx.Body.Position, clip,
-                new ReferenceFrame(clip, vars.RefEntry, vars.RefGate), out float arcLength);
+            // Clip-first, C-space lattice fallback: open ledges follow the exact authored
+            // Hermite arc; obstructed ledges (tunnels, overhangs, hanging blocks, alcoves)
+            // fall back directly to the existing LatticePathPlanner.Solve.
+            var corner = abilities.GrabbedCorner;
+            var frame = new ReferenceFrame(clip, vars.RefEntry, vars.RefGate);
+            int nv = PathTracker.BuildClipOrFallback(ctx.Chunks, ctx.Body.Polygon, s, ctx.Body.Position,
+                ctx.Body.Velocity, clip, frame,
+                FallbackIntent(_wallDir), hover: false, 0f, FallbackRiseCost, 0f,
+                out float arcLength, out int latticeCount, out bool usedFallback, CorrectorChannels.GripReach);
+            if (usedFallback && TryFindLandingSample(s.LatticePath, latticeCount, corner, _wallDir, out var landing))
+            {
+                abilities.PullGoal        = landing;
+                abilities.PullConstrained = true;
+            }
+            else if (usedFallback)
+            {
+                // Planner could not route past the corner (e.g. impassable overhang):
+                // revert to the clip for an honest bonk until timeout.
+                nv = PathTracker.BuildClipPolyline(s, ctx.Body.Position, clip, frame, out arcLength);
+                abilities.PullGoal        = vars.RefGate;
+                abilities.PullConstrained = false;
+            }
+            else
+            {
+                abilities.PullGoal        = vars.RefGate;
+                abilities.PullConstrained = false;
+            }
             float pace = arcLength / MathF.Max(clip.Duration, 1e-4f);
-            var grip = new GripPathPolicy(abilities.GrabbedCorner, _wallDir, pace);
+            var grip = new GripPathPolicy(corner, _wallDir, pace);
             PathTracker.FollowPolyline(ctx, s, nv, ref grip);
         }
         // Ambient Off: the grip solve is this state's corrector — no ambient

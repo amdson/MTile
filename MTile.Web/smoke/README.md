@@ -3,20 +3,23 @@
 Two Playwright scripts that boot the KNI/Blazor build in headless Chromium
 (SwiftShader WebGL — no GPU needed, works on the dev box):
 
-- `web_smoke.py <url> [--click-solo] [--shot out.png]` — loads the page,
-  collects console/page errors, optionally clicks **Solo** and screenshots.
-  PASS = Blazor booted past the loading screen with zero page errors.
-- `pvp_move.py <url> <shot-prefix>` — full two-player round-trip: launches TWO
-  separate Chromium processes (two tabs in one browser won't work — the
-  backgrounded tab's rAF throttles, it stops feeding inputs, and the other
-  peer stall-caps, which is correct rollback behavior), scripts the Host/Join
-  copy-paste blob exchange, waits for both to enter Playing, holds `d` on the
-  host, and asserts the joiner's play-area pixels changed (remote player
-  visibly moved). PASS = handshake + input mirroring work.
-  Also: the host picks Arena and the joiner must see it before playing; an offer
-  with a tampered build id must be refused ("Different versions"); after the
-  move check the host closes its connection and the joiner must show the
-  "other player disconnected" overlay.
+- `web_smoke.py <url> [--seconds N] [--click-solo] [--shot out.png]` — loads the page,
+  collects console messages, HTTP >= 400 responses, and page errors, exercises the lobby
+  Controls panel and Cancel flow, optionally clicks **Solo**, tests the in-game Controls
+  modal (`Escape` closes the modal without exiting), Mute toggle, and screenshots.
+  PASS = Blazor booted past the loading screen with zero page/audio/HTTP errors.
+- `pvp_move.py <url> <shot-prefix> [stage]` — full two-player round-trip (default stage
+  `Arena`, pass e.g. `Island` to test any lobby stage): launches TWO separate Chromium
+  processes (two tabs in one browser won't work — the backgrounded tab's rAF throttles,
+  it stops feeding inputs, and the other peer stall-caps, which is correct rollback
+  behavior), verifies Cancel returns cleanly to Menu, scripts the Host/Join copy-paste
+  blob exchange, asserts stage sync, refuses a tampered build id ("Different versions"),
+  waits for both to enter Playing, checks the live PvP HUD pill, holds `d` on the host,
+  asserts the joiner's play-area pixels changed (remote player visibly moved) with ZERO
+  HTTP errors and ZERO rollback `[net] DESYNC` logs, then closes the host connection and
+  asserts the joiner shows the "The other player disconnected" overlay.
+- `quick_match.py <url> <out-dir>` — quick match end to end on the local Firebase emulators
+  (`MTile.Web/firebase-tests/README.md`): warm-up bot, ranked match, Elo, rematch, mid-match quit.
 
 ## Setup (once per machine)
 

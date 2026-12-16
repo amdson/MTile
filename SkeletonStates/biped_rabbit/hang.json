@@ -5,6 +5,13 @@
   "Duration": 2,
   "Loop": true,
   "Motion": "Track",
+  "InFront": [
+    {
+      "Bone": "arm_l_upper",
+      "Start": 0,
+      "End": 1
+    }
+  ],
   "Scene": {
     "Guides": [
       {

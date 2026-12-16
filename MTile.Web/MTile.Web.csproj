@@ -31,6 +31,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Firestore rules tests (node + emulator): not part of the site. -->
+    <Content Remove="firebase-tests\**" />
+    <None Remove="firebase-tests\**" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- KNI 4.1.9001 package set, mirroring the WebGLxnaProj sample csproj.
          Bump together when upgrading KNI — they ship as a matched set.
 

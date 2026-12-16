@@ -104,6 +104,19 @@ public static class HitResolver
         return new HitResult(dvTarget, n * j, u);
     }
 
+    // Sticky contact (Hitbox.Stick): the Δv that pulls a stuck target toward the striker's
+    // CarryVelocity this frame. A perfectly inelastic collision against StrikeMass, on
+    // both axes and in both directions - unlike Resolve it DOES pull, which is the
+    // point: the target stays on the striker while it slows. One call closes
+    // ms/(ms+mt) of the gap, so a heavy striker has a light target at its own speed in
+    // a frame and merely leans on a heavy one. Applied every frame of the contact, it is
+    // self-limiting: at CarryVelocity it is zero.
+    public static Vector2 Stick(in Hitbox hit, float targetMass, Vector2 targetVelocity)
+    {
+        if (targetMass <= 0f || hit.StrikeMass <= 0f) return Vector2.Zero;
+        return (hit.CarryVelocity - targetVelocity) * (hit.StrikeMass / (hit.StrikeMass + targetMass));
+    }
+
     // How hard the attack was swung, from the hitbox alone: the authored impulse
     // magnitude (Impulse mode) or the striker's speed along the strike (Collision mode).
     // Unlike HitResult.Strength it ignores the target's velocity, so the attacker's

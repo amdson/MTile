@@ -70,6 +70,16 @@
           "Rotation": 0.8119,
           "Stretch": 0.658
         }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
+        }
       ]
     },
     {
@@ -123,6 +133,16 @@
           "Bone": "leg_r_lower",
           "Rotation": 0.39599,
           "Stretch": 0.9145
+        }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
         }
       ]
     },
@@ -180,6 +200,16 @@
           "Rotation": 0.41035,
           "Stretch": 0.9567
         }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
+        }
       ]
     },
     {
@@ -233,6 +263,16 @@
           "Rotation": 0.92901,
           "Stretch": 0.8723
         }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
+        }
       ]
     },
     {
@@ -284,6 +324,16 @@
           "Bone": "leg_r_lower",
           "Rotation": 1.1516,
           "Stretch": 0.8322
+        }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
         }
       ]
     },
@@ -337,6 +387,16 @@
           "Bone": "leg_r_lower",
           "Rotation": 1.18989,
           "Stretch": 0.8312
+        }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
         }
       ]
     },
@@ -393,6 +453,16 @@
           "Bone": "leg_r_lower",
           "Rotation": 1.1886,
           "Stretch": 0.828
+        }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
         }
       ]
     }

@@ -6,10 +6,12 @@ namespace MTile;
 
 // ---------- Guard — hold Shift to parry incoming hits ---------------------------
 
-// Defensive posture. Held while Shift is down (with no L/R held — moving cancels
-// the guard). Calls Combat.BeginGuard so PlayerCharacter.OnHit's guard path can
-// run; applies a slowdown to walk/air speeds; draws a small shield indicator aimed
-// at the cursor — the block cone is centred on that aim (CombatState.GuardDir).
+// Defensive posture. Held while Shift is down on the ground (movement is allowed at
+// half walk speed, with facing locked to the entry direction so the player can walk
+// backwards while shielding forwards). Calls Combat.BeginGuard so PlayerCharacter.OnHit's
+// guard path can run; applies a slowdown to walk/air speeds; draws a small shield
+// indicator aimed at the cursor within the front hemisphere — the block cone is centred
+// on that aim (CombatState.GuardDir).
 //
 // Guard is a TIMED parry, not a shield (CombatState.ResolveGuard): the stance only
 // absorbs a hit outright in the brief window right after it comes up, and leaks
@@ -42,13 +44,18 @@ public class GuardAction : ActionState
     // S1 -> S2 true against guard while S2 -> S3 stays guardable.
     private const float MaxEntrySeconds = 5f / 60f;
 
+    // Passive step-off grace: walking or backpedalling down a 1-2 tile step briefly
+    // leaves the ground probe (~10-19f at FallGravityScale); tolerate FallingState for
+    // this long before dropping guard. Jumps, dashes, and wall/ledge states still drop
+    // immediately so Shift+Space hands straight over to the dash.
+    private const float AirborneDropGraceSeconds = 0.35f;
+
     public override int ActivePriority  => 35;   // beats slash candidates (30)
     public override int PassivePriority => 40;
 
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState ab)
     {
         if (!ctx.Input.Shift)        return false;
-        if (ctx.Input.Left || ctx.Input.Right) return false;  // no activation while pushing L/R
         if (ctx.Input.RightClick)    return false;            // Shift+RMB is the build gesture
         if (DashState.Airborne(ctx, ctx.CurrentMovement)) return false;           // ground-only
         if (ctx.Combat?.BlocksAttack == true) return false;
@@ -70,10 +77,17 @@ public class GuardAction : ActionState
     public override bool CheckConditions(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
         if (!ctx.Input.Shift) return false;
-        if (ctx.Input.Left || ctx.Input.Right) return false;
         if (ctx.Input.RightClick) return false;
-        // Ground-only: leaving the ground (a jump, a walk off a ledge) drops the stance.
-        if (DashState.Airborne(ctx, ctx.CurrentMovement)) return false;
+        // Ground-only: jumps, dashes, and wall/ledge/tumble states drop the stance at once.
+        // Passive step-offs (Standing/Crouched transients across a lip + FallingState) get
+        // AirborneDropGraceSeconds so descending a step doesn't break guard, while walking
+        // off a real cliff still drops it.
+        if (DashState.Airborne(ctx, ctx.CurrentMovement))
+        {
+            if (ctx.CurrentMovement is not (StandingState or CrouchedState or FallingState))
+                return false;
+            if (vars.GuardAirTime >= AirborneDropGraceSeconds) return false;
+        }
         if (ctx.Combat?.BlocksAttack == true) return false;
         // A break drops the stance the same frame it happens, so the shield indicator
         // disappears on contact instead of lingering over a guard that isn't guarding.
@@ -88,6 +102,8 @@ public class GuardAction : ActionState
     public override void Enter(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
         ctx.Combat?.BeginGuard(ctx.CurrentFrame);
+        vars.Facing       = ab.Facing == 0 ? 1 : ab.Facing;
+        vars.GuardAirTime = 0f;
         Aim(ctx, ab, ref vars);
     }
 
@@ -109,6 +125,10 @@ public class GuardAction : ActionState
     // be re-read mid-stance (the timing window doesn't care where it points).
     public override void Update(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
+        if (DashState.Airborne(ctx, ctx.CurrentMovement))
+            vars.GuardAirTime += ctx.Dt;
+        else
+            vars.GuardAirTime = 0f;
         Aim(ctx, ab, ref vars);
     }
 
@@ -117,17 +137,18 @@ public class GuardAction : ActionState
     public override bool TryAnimationAim(in ActionVars vars, out Vector2 dir)
     { dir = vars.GuardDir; return dir.LengthSquared() > 1e-6f; }
 
-    // Point the shield from the body toward the cursor and publish it to CombatState,
-    // whose cone ResolveGuard tests — the arc drawn and the arc that blocks are the same
-    // vector. The body turns to the shield's side, so it is never held behind the back;
-    // a cursor dead above/below (|x| tiny) keeps the current facing rather than jitter.
+    // Point the shield from the body toward the cursor, clamped to the locked facing
+    // hemisphere (ClampAimToFacing, matching Slash/Stab/Grab), and publish it to
+    // CombatState so the cone ResolveGuard tests matches the arc drawn. Facing stays
+    // locked to the entry direction for the whole stance (neither L/R movement nor cursor
+    // crossing behind the body turns the player), so backpedalling while shielding
+    // forwards works cleanly and the shield is never held behind the back.
     private static void Aim(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
-        int facing = ab.Facing == 0 ? 1 : ab.Facing;
-        Vector2 raw = ctx.Input.MouseWorldPosition - ctx.Body.Position;
-        Vector2 dir = raw.LengthSquared() > 1e-6f ? Vector2.Normalize(raw) : new Vector2(facing, 0f);
-        if (MathF.Abs(dir.X) > 0.1f) ab.Facing = dir.X > 0f ? 1 : -1;
-        vars.Facing   = ab.Facing == 0 ? 1 : ab.Facing;
+        int facing = vars.Facing != 0 ? vars.Facing : (ab.Facing == 0 ? 1 : ab.Facing);
+        ab.Facing  = facing;
+        Vector2 dir = ClampAimToFacing(ctx.Input.MouseWorldPosition - ctx.Body.Position, facing);
+        vars.Facing   = facing;
         vars.GuardDir = dir;
         if (ctx.Combat != null) ctx.Combat.GuardDir = dir;
     }
@@ -193,8 +214,8 @@ public class GuardAction : ActionState
 public class BlockGrabAction : ActionState
 {
     // Internal because GrabAction defers to this exact reach when deciding whether a
-    // Shift+LMB press is aimed at terrain — one constant, so the two can't disagree.
-    internal const float GrabReach      = PullPointEntity.GrabReach;
+    // Shift+LMB press is aimed at terrain — one knob, so the two can't disagree.
+    internal static float GrabReach => PullPointEntity.GrabReach;
     // Cursor travel from the press point that counts as "a drag" (legacy rip). Under
     // this it's a click, and the action lapses without taking anything.
     // Px, deliberately independent of tile size.
@@ -302,10 +323,11 @@ public class BlockGrabAction : ActionState
     {
         vars.TimeInState   = 0f;
         vars.OrbHeld       = false;
+        vars.OrbMass       = 0f;
         vars.PeelCount     = 0;
         vars.PeelStrain    = 0f;
         vars.SwipeVel      = Vector2.Zero;
-        vars.PrevCursor    = ctx.Input.MouseWorldPosition;
+        vars.PrevCursor    = ctx.Input.MouseGesturePosition;
         vars.CursorAtPress = ctx.Input.MouseWorldPosition;
         vars.IsGrounded    = ctx.GroundedForActions;
         vars.GrabDir       = new Vector2(ab.Facing == 0 ? 1f : ab.Facing, 0f);
@@ -324,17 +346,19 @@ public class BlockGrabAction : ActionState
         vars.TimeInState += ctx.Dt;
         var cursor = ctx.Input.MouseWorldPosition;
 
-        // Live aim, and the swipe estimate: an EMA of the raw cursor's world velocity.
+        // Live aim, and the swipe estimate: an EMA of the raw cursor's world velocity,
+        // read off the gesture position so a throw's speed does not depend on zoom.
         // World frame on purpose — the camera follows the player, so a running
         // player's static mouse already carries the run (plan §4.2).
         var aim = cursor - ctx.Body.Position;
         if (aim.LengthSquared() > 1e-4f) vars.GrabDir = Vector2.Normalize(aim);
+        Vector2 instVel = Vector2.Zero;
         if (ctx.Dt > 0f)
         {
-            var inst = (cursor - vars.PrevCursor) / ctx.Dt;
-            vars.SwipeVel = Vector2.Lerp(vars.SwipeVel, inst, MovementConfig.Current.GrabSwipeSmoothing);
+            instVel = (ctx.Input.MouseGesturePosition - vars.PrevCursor) / ctx.Dt;
+            vars.SwipeVel = Vector2.Lerp(vars.SwipeVel, instVel, MovementConfig.Current.GrabSwipeSmoothing);
         }
-        vars.PrevCursor = cursor;
+        vars.PrevCursor = ctx.Input.MouseGesturePosition;
 
         var point = Point(ctx, in vars);
         if (point == null) return;                                 // CheckConditions ends the state next frame
@@ -347,6 +371,12 @@ public class BlockGrabAction : ActionState
             : cursor;
         point.TargetPos     = target;
         point.OwnerPos      = ctx.Body.Position;
+        // Fast-attack / smooth-release cursor velocity for auto-throw on break-out so a
+        // crisp 2-frame yank off a loose block reads its real speed without EMA lag.
+        float velAlpha = instVel.LengthSquared() > point.SwipeVel.LengthSquared()
+            ? 0.65f
+            : MovementConfig.Current.GrabSwipeSmoothing;
+        point.SwipeVel      = Vector2.Lerp(point.SwipeVel, instVel, velAlpha);
         point.Body.Position = target;
         point.Body.Velocity = Vector2.Zero;
 
@@ -362,6 +392,7 @@ public class BlockGrabAction : ActionState
 
         // Mirror (one frame behind the entities' own updates, which run after the FSMs).
         vars.OrbHeld    = ball != null;
+        vars.OrbMass    = ball != null ? ball.ClodMass : 0f;
         vars.PeelCount  = point.PeelCount;
         vars.PeelStrain = point.PeelStrain;
         if (ball != null) vars.BallPos = ball.Body.Position;
@@ -438,10 +469,27 @@ public class BlockGrabAction : ActionState
         var point = Point(ctx, in vars);
         if (point != null)
         {
-            // Hand-off: the point flies on at the swipe velocity; a ball in hand
-            // chases it and detaches at that speed — the throw. A still mouse hands
-            // off ≈0 and the ball just drops. Preemption takes the same path (§7.5).
-            point.Release(vars.SwipeVel);
+            // Hand-off: if a held clod is already outside its spawn control zone, release
+            // directly at its live velocity (no artificial speed boost or clamp). Inside
+            // the zone, clamp the swipe velocity to the clod's mass-scaled cap so fast
+            // flicks detach cleanly into ballistic flight. Mid-peel (T5), leave the swipe
+            // unclamped for the spring contest; the ball converges to the clamped speed.
+            var handoffVel = vars.SwipeVel;
+            var heldBall   = HeldBall(ctx, point);
+            if (heldBall != null)
+            {
+                if (heldBall.OutsideControlZone)
+                {
+                    handoffVel = heldBall.Body.Velocity;
+                }
+                else
+                {
+                    float cap = heldBall.MaxThrowSpeed;
+                    float spd = handoffVel.Length();
+                    if (spd > cap && spd > 1e-6f) handoffVel *= cap / spd;
+                }
+            }
+            point.Release(handoffVel);
 
             // Recovery only for a grab that actually took something — a lapsed press
             // shouldn't cost the player lag.
@@ -454,18 +502,25 @@ public class BlockGrabAction : ActionState
         ctx.Intents.Consume(IntentType.Click, ctx.CurrentFrame);
         ctx.Intents.Consume(IntentType.PressEdge, ctx.CurrentFrame);
         vars.OrbHeld     = false;
+        vars.OrbMass     = 0f;
         vars.PullPointId = EntityId.None;
     }
 
-    // Carrying terrain is heavy: hauling a clod slows the walk and drags in air. The
-    // peel phase leaves movement alone, since nothing's been picked up yet.
+    // Carrying terrain is heavy: hauling a clod slows the walk and drags in air, scaled
+    // by the clod's mass relative to GrabReferenceMass. The peel phase leaves movement
+    // alone, since nothing's been picked up yet.
     public override void ApplyMovementModifiers(ref MovementModifiers m, in ActionVars vars)
     {
         if (!vars.OrbHeld) return;
-        m.MaxWalkSpeed *= 0.75f;
-        m.WalkAccel    *= 0.8f;
-        m.MaxAirSpeed  *= 0.8f;
-        m.AirDrag      *= 1.2f;
+        var   cfg     = MovementConfig.Current;
+        float refMass = MathF.Max(0.1f, cfg.GrabReferenceMass);
+        float ratio   = vars.OrbMass > 0f ? Math.Clamp(vars.OrbMass / refMass, 0.25f, 4f) : 1f;
+        float sqrtR   = MathF.Sqrt(ratio);
+        float slow    = cfg.GrabCarrySlowdown;
+        m.MaxWalkSpeed *= Math.Clamp(1f - slow * sqrtR, 0.35f, 0.92f);
+        m.WalkAccel    *= Math.Clamp(1f - slow * 0.8f * sqrtR, 0.40f, 0.94f);
+        m.MaxAirSpeed  *= Math.Clamp(1f - slow * 0.8f * sqrtR, 0.45f, 0.94f);
+        m.AirDrag      *= Math.Clamp(1f + slow * 0.8f * sqrtR, 1.05f, 1.80f);
     }
 
     // Tether tint is drawn by the PullPointEntity's overlay; the ball draws itself.
@@ -500,10 +555,19 @@ public class GrabAction : ActionState
     // published, so no body is flagged, pulled or latched until it elapses. An instant
     // hold made the grab an unreactable snap; this is the window the opponent reads.
     private const float StartupSeconds     = FrameData.GrabAction.Startup;
+    private const float LatchWindowSeconds = FrameData.GrabAction.LatchWindow;
+    private const float LatchEndSeconds    = StartupSeconds + LatchWindowSeconds;
     private const float GrabHoldMaxSeconds = FrameData.GrabAction.Active;    // auto-throw if held this long AFTER startup
     // Wall-clock end of the hold phase. TimeInState runs across startup and hold both, so
     // the cap has to include the windup or the startup would eat 0.2s of the hold.
     private const float HoldEndSeconds     = StartupSeconds + GrabHoldMaxSeconds;
+    // Grounded step-forward lunge from frame 1 through the latch window (stops as soon
+    // as a victim is latched). Covers ~20-22 px over 11f — enough to reach past Slash 1's
+    // tip (~53 px) and close block pushback on shield-grab, while staying well under Stab's
+    // ~35 px lunge.
+    private const float LungeStartSeconds  = 1f / 60f;
+    private const float LungeEndSeconds    = LatchEndSeconds;                // through the 6f active latch window
+    private const float LungeSpeed         = 120f;                           // px/s horizontal target along facing
     // Grab strength the hold starts with; each connecting struggle slash erodes it by
     // GrabbedSlash.GrabStrengthDamage (1.0), so a fresh grab survives 2 struggles and
     // breaks on the 3rd. Bump for a stickier grab, lower for an easier mash-out.
@@ -647,10 +711,11 @@ public class GrabAction : ActionState
             vars.SlamReleased = true;
             return false;
         }
-        // The windup runs to completion (a tap can't skip it); past it the hold lasts
-        // while LMB is down, up to the cap. Release or cap ends the action, and Exit
-        // hands the victim to a GrabThrowEntity at the swipe velocity — the throw.
-        if (vars.TimeInState < StartupSeconds) return true;
+        // Finite grab attack window: windup + LatchWindow run to completion while no victim
+        // is caught, then whiff into recovery even if LMB stays held (the grab hitbox can't
+        // be held open indefinitely). Once a victim is latched, the carry lasts while LMB
+        // stays down up to HoldEndSeconds; release or cap hands off the throw in Exit.
+        if (vars.GrabVictim.IsNone) return vars.TimeInState < LatchEndSeconds;
         return ctx.Input.LeftClick && vars.TimeInState < HoldEndSeconds;
     }
 
@@ -658,11 +723,13 @@ public class GrabAction : ActionState
     {
         vars.TimeInState  = 0f;
         vars.ChargeTime   = 0f;
+        vars.IsGrounded   = ctx.GroundedForActions;
+        vars.Facing       = ab.Facing == 0 ? 1 : ab.Facing;
         vars.GrabDir      = AimDir(ctx, ab);
         vars.GrabVictim   = EntityId.None;   // latched in Update, off the field's own region
         vars.SlamReleased = false;
         vars.SwipeVel     = Vector2.Zero;
-        vars.PrevCursor   = ctx.Input.MouseWorldPosition;
+        vars.PrevCursor   = ctx.Input.MouseGesturePosition;
         vars.BallPos      = ctx.Body.Position;
         if (ctx.Combat != null) ctx.Combat.GrabStrength = GrabStrengthMax;
     }
@@ -681,14 +748,14 @@ public class GrabAction : ActionState
         vars.TimeInState += ctx.Dt;
 
         // The swipe estimate, as BlockGrabAction: an EMA of the raw cursor's world
-        // velocity. It is the throw.
+        // velocity (gesture position: zoom-independent). It is the throw.
         var cursor = ctx.Input.MouseWorldPosition;
         if (ctx.Dt > 0f)
         {
-            var inst = (cursor - vars.PrevCursor) / ctx.Dt;
+            var inst = (ctx.Input.MouseGesturePosition - vars.PrevCursor) / ctx.Dt;
             vars.SwipeVel = Vector2.Lerp(vars.SwipeVel, inst, cfg.PlayerGrabSwipeSmoothing);
         }
-        vars.PrevCursor = cursor;
+        vars.PrevCursor = ctx.Input.MouseGesturePosition;
         var aim = cursor - ctx.Body.Position;
         if (aim.LengthSquared() > 1e-4f) vars.GrabDir = Vector2.Normalize(aim);
 
@@ -727,6 +794,22 @@ public class GrabAction : ActionState
         m.MaxWalkSpeed *= 0.4f;
         m.WalkAccel    *= 0.5f;
         m.MaxAirSpeed  *= 0.6f;
+    }
+
+    // Grounded step-forward lunge while reaching for a latch (same ensure-at-least
+    // pattern as StabAction.ApplyActionForces). Scaled by the horizontal aim share so
+    // forward/diagonal grabs step in while a straight-up grab stays under its vertical box.
+    // Stops as soon as a victim is latched.
+    public override void ApplyActionForces(EnvironmentContext ctx, in ActionVars vars)
+    {
+        if (!vars.IsGrounded || !vars.GrabVictim.IsNone
+            || vars.TimeInState < LungeStartSeconds || vars.TimeInState >= LungeEndSeconds)
+            return;
+        int facing = vars.Facing == 0 ? 1 : vars.Facing;
+        float horiz = MathF.Abs(LatchDir(ctx.Body.Position, ctx.Input.MouseWorldPosition, facing).X);
+        float targetSpeed = LungeSpeed * horiz;
+        if (targetSpeed > 1f && ctx.Body.Velocity.X * facing < targetSpeed)
+            ctx.Body.Velocity = new Vector2(facing * targetSpeed, ctx.Body.Velocity.Y);
     }
 
     public override void Exit(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)

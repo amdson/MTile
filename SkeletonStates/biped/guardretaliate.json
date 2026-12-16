@@ -61,7 +61,7 @@
   ],
   "Keyframes": [
     {
-      "Time": 0,
+      "Time": 0.0,
       "Bones": [
         {
           "Bone": "hip",
@@ -129,7 +129,7 @@
       ]
     },
     {
-      "Time": 0.11,
+      "Time": 0.25,
       "Bones": [
         {
           "Bone": "hip",
@@ -197,7 +197,7 @@
       ]
     },
     {
-      "Time": 0.2475,
+      "Time": 0.32,
       "Bones": [
         {
           "Bone": "hip",
@@ -267,7 +267,7 @@
       ]
     },
     {
-      "Time": 0.33,
+      "Time": 0.38,
       "Bones": [
         {
           "Bone": "hip",
@@ -336,7 +336,7 @@
       ]
     },
     {
-      "Time": 0.4125,
+      "Time": 0.45,
       "Bones": [
         {
           "Bone": "hip",

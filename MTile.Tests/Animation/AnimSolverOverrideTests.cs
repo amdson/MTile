@@ -110,6 +110,45 @@ public class AnimSolverOverrideTests
         Assert.Equal(cur.ComWeightY, anim.SolverConfig.ComWeightY);   // restored the very next frame
     }
 
+    [Fact]
+    public void StairsDriver_OverridesPhaseRateSlew_AndResetsNextFrame()
+    {
+        var anim = RealAnimator();
+        var cur  = AnimSolverConfig.Current;
+        Assert.True(cur.StairsPhaseRateSlew < cur.PhaseRateSlew);
+
+        anim.Update(new CharacterAnimSample(
+            Vector2.Zero, new Vector2(50f, -50f), +1, true, "StairClimbState", "", Dt, tag: AnimTag.Stairs));
+        Assert.Equal(AnimClip.Stairs, anim.State.Clip);
+        Assert.Equal(cur.StairsPhaseRateSlew, anim.SolverConfig.PhaseRateSlew);
+
+        anim.Update(Sample(new Vector2(50f, 0f), +1, roof: false));
+        Assert.Equal(cur.PhaseRateSlew, anim.SolverConfig.PhaseRateSlew);
+    }
+
+    [Fact]
+    public void JumpTakeoff_SoftGroundContact_SolvesWithExactJacobian_AndFadesOut()
+    {
+        var anim = RealAnimator();
+        var terrain = SimTerrain.FromAscii(new string('X', 20), 0, 4);
+        var pos = new Vector2(60f, 4 * Chunk.TileSize - 2f * PlayerCharacter.Radius - 2f);
+
+        // Rising jump right off the floor (GroundGap = 2 px, t = 0) -> SoftGroundContact engages.
+        anim.Update(new CharacterAnimSample(
+            pos, new Vector2(0f, -120f), +1, grounded: false, "JumpingState", "", Dt,
+            groundGap: 2f, chunks: terrain));
+        Assert.Equal(AnimClip.Jump, anim.State.Clip);
+        Assert.NotEqual("(no solve)", anim.SolveScaleReport());
+        Assert.True(anim.MaxJacobianError() < 0.05f,
+                    $"SoftGroundContact Jacobian error too high ({anim.MaxJacobianError():0.0000})");
+
+        // Once well clear of the floor (GroundGap = 20 px), the soft contact disengages cleanly.
+        anim.Update(new CharacterAnimSample(
+            pos - new Vector2(0f, 20f), new Vector2(0f, -100f), +1, grounded: false, "JumpingState", "", Dt,
+            groundGap: 20f, chunks: terrain));
+        Assert.Equal("(no solve)", anim.SolveScaleReport());
+    }
+
     // --- the signal ---------------------------------------------------------------
 
     // CharacterAnimSample.From now flags LowCeiling for a GROUNDED, non-crouched body: an

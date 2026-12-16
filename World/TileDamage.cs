@@ -20,15 +20,22 @@ public class TileDamage
     // match the legacy switch (Sand 0.5, Dirt 1.0, Stone 2.0, Foam 0.5),
     // expressed in the same TileMaxHP-multiple units.
     public static float MaxHPFor(TileType type) => MaterialStrengths.MaxHPFor(type);
+    public static float MaxHPFor(TileType type, bool thornInfested) => MaterialStrengths.MaxHPFor(type, thornInfested);
 
     // Add `amount` damage to (gtx, gty). Returns true iff the tile crossed its
-    // type-specific max HP and should be broken — the caller is responsible for
+    // effective max HP and should be broken — the caller is responsible for
     // actually flipping the cell state (ChunkMap.DamageCell does both atomically).
     public bool ApplyDamage(int gtx, int gty, float amount, TileType type)
+        => ApplyDamage(gtx, gty, amount, MaxHPFor(type));
+
+    public bool ApplyDamage(int gtx, int gty, float amount, TileType type, bool thornInfested)
+        => ApplyDamage(gtx, gty, amount, MaxHPFor(type, thornInfested));
+
+    public bool ApplyDamage(int gtx, int gty, float amount, float maxHp)
     {
         _hp.TryGetValue((gtx, gty), out float cur);
         cur += amount;
-        if (cur >= MaxHPFor(type))
+        if (cur >= maxHp)
         {
             _hp.Remove((gtx, gty));
             return true;

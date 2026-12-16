@@ -114,6 +114,7 @@ public sealed class BlobShadowRenderer
             case EntityKind.SpitShot:
             case EntityKind.RailBolt:
             case EntityKind.AspidFireball:
+            case EntityKind.HopshotBolt:
             case EntityKind.WizardOrb:
             case EntityKind.StormBeam:
             case EntityKind.StormIce:

@@ -46,6 +46,7 @@ public class StandingState : MovementState
     public override int PassivePriority => MovementPriorities.StandingPassive;
     public override MovementResource Requires => MovementResource.Legs;
     public override MovementResource Uses => MovementResource.Legs | MovementResource.Support;
+    public override bool GroundedForActions => true;
 
     // Standing IS acting with the legs (plan §10 q2): Requires = Legs, the
     // probe the leg channels' masks read, so the state
@@ -133,10 +134,14 @@ public class CrouchedState : MovementState
     public override int PassivePriority => MovementPriorities.CrouchedPassive;
     public override MovementResource Requires => MovementResource.Legs;
     public override MovementResource Uses => MovementResource.Legs | MovementResource.Support;
+    public override bool GroundedForActions => true;
 
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState abilities)
     {
-        if (!ctx.TryGetCrouchGround(out _)) return false;
+        // Same single-source-of-truth floor probe as StandingState (Requires = Legs):
+        // anywhere the legs maintain Standing, holding Down enters Crouched instead of
+        // disagreeing with the legacy inset TryGetCrouchGround strip probe.
+        if (!ctx.Legs) return false;
         // Down, or the seed-crouch request (RMB on a plantable spot — an input flag set by
         // PlayerCharacter, never action state).
         if (ctx.Input.Down || ctx.SeedCrouch) return true;
@@ -153,14 +158,16 @@ public class CrouchedState : MovementState
         float standingClearance = MovementConfig.Current.FoldHoverOffset
             + (PlayerCharacter.StandingHeight - PlayerCharacter.Radius)
             - PlayerCharacter.BodyHeightTrim;
-        return ctx.TryGetGround(out var ground)
-            && ctx.TryGetCeiling(out var ceiling)
-            && ground.Position.Y - ceiling.Position.Y < standingClearance + 0.5f;
+        if (!ctx.TryGetCeiling(out var ceiling)) return false;
+        float floorY = ctx.TryGetGround(out var ground)
+            ? ground.Position.Y
+            : ctx.Floor.Y + (ctx.Body.Bounds.Bottom - ctx.Body.Position.Y);
+        return floorY - ceiling.Position.Y < standingClearance + 0.5f;
     }
 
     public override bool CheckConditions(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)
     {
-        return (ctx.Input.Down || ctx.SeedCrouch || ctx.TryGetCeiling(out _)) && ctx.TryGetCrouchGround(out _);
+        return ctx.Legs && (ctx.Input.Down || ctx.SeedCrouch || ctx.TryGetCeiling(out _));
     }
 
     public override void Update(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)
@@ -190,6 +197,12 @@ public class DropdownState : MovementState
     public override int ActivePriority  => MovementPriorities.DropdownActive;
     public override int PassivePriority => MovementPriorities.DropdownPassive;
     public override AnimTag AnimationTag => AnimTag.Dropdown;
+
+    // Spatial progress along the drop path (RefEntry → RefGate), derived each frame from
+    // body position so a restore rebuilds it (same pattern as ClimbManeuverBase._progress).
+    private float _progress;
+    public override float AnimationProgress => _progress;
+    public override void ResetTransient(PhysicsBody body) => _progress = 0f;
 
     // Same pattern as CoveredJumpState.TryPickOpenDir: honor input direction strictly when held,
     // closer edge from a standstill, never flip to the opposite side. Edge from GroundChecker.
@@ -259,6 +272,7 @@ public class DropdownState : MovementState
         vars.SlideSpeed = MovementConfig.Current.MaxWalkSpeed;
         vars.SlideTime = 0f;
         vars.ExitingAirborne = false;
+        _progress = 0f;
         // No FloatingSurfaceDistance: the body's leaving the surface, so don't spring it back up.
         // StandingState/CrouchedState's ground constraint was already removed on their Exit.
 
@@ -303,10 +317,15 @@ public class DropdownState : MovementState
         var s = ctx.Corrector;
         if (clip != null && s != null && ctx.Dt > 0f)
         {
-            // The clip as a path from the body onward; its pace — the clip's authored
-            // Duration over the arc's length — is the speed the drive pushes to, not a clock.
-            int nv = PathTracker.BuildClipPolyline(s, body.Position, clip,
-                new ReferenceFrame(clip, vars.RefEntry, vars.RefGate), out float arcLength);
+            // Clip-first, C-space lattice fallback: open drop-offs follow the exact
+            // authored slip-off clip; when an opposite shaft wall or low overhang
+            // obstructs the clip, LatticePathPlanner.Solve threads cleanly down the chute.
+            var frame = new ReferenceFrame(clip, vars.RefEntry, vars.RefGate);
+            var fallbackDir = Vector2.Normalize(new Vector2(vars.DropDir * 0.4f, 1f));
+            int nv = PathTracker.BuildClipOrFallback(ctx.Chunks, body.Polygon, s,
+                body.Position, body.Velocity, clip, frame,
+                fallbackDir, hover: false, 0f, riseCost: 10f, recoverCost: 0f,
+                out float arcLength, out _, out _);
             float pace = arcLength / MathF.Max(clip.Duration, 1e-4f);
             var fp = ctx.Floor;
             float floorY = fp.Y; bool floorFound = fp.Found;
@@ -314,6 +333,12 @@ public class DropdownState : MovementState
             PathTracker.FollowPolyline(ctx, s, nv, ref slide,
                 floorFound ? floorY : float.PositiveInfinity, grounded: floorFound);
         }
+        // Spatial progress for ClipTimeMode.Progress: project body travel onto RefEntry → RefGate.
+        var span = vars.RefGate - vars.RefEntry;
+        float spanSq = span.LengthSquared();
+        _progress = spanSq > 1e-4f
+            ? MathHelper.Clamp(Vector2.Dot(body.Position - vars.RefEntry, span) / spanSq, 0f, 1f)
+            : MathHelper.Clamp(vars.SlideTime / MathF.Max(cfg.MaxDropdownTime, 1e-4f), 0f, 1f);
         // Ambient Off: the path solve is this state's corrector — the ambient layer must not
         // stack a second correction on top. Still called so cross-frame anchor state clears.
         ApplyAmbient(ctx, ref vars, FoldProfile.None);

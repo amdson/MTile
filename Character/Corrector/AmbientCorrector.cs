@@ -111,13 +111,18 @@ public static class AmbientCorrector
         float half = ts * 0.5f;
         found = false;
         float env = float.MaxValue;
-        int cMin = (int)MathF.Floor((x - t.XExtent) / ts), cMax = (int)MathF.Floor((x + t.XExtent) / ts);
+        // Inset horizontally to match GroundChecker.HorizontalInset so a body merely
+        // flush beside a shelf/wall side (0 px over the top) never reads the side-corner
+        // bevel as a standable floor and floats beside it in StandingState.
+        float maxDx = MathF.Max(0f, t.XExtent - GroundChecker.HorizontalInset);
+        int cMin = (int)MathF.Floor((x - maxDx) / ts), cMax = (int)MathF.Floor((x + maxDx) / ts);
         int rMin = (int)MathF.Floor((bandMinY - t.Reach) / ts);
         int rMax = (int)MathF.Floor((bandMaxY + t.Reach) / ts);
         for (int gtx = cMin; gtx <= cMax; gtx++)
         for (int gty = rMin; gty <= rMax; gty++)
         {
             float cx = gtx * ts + half, cy = gty * ts + half;
+            if (MathF.Abs(x - cx) > maxDx) continue;
             if (!TileQuery.IsSolidAt(chunks, cx, cy)) continue;
             if (TileQuery.IsSolidAt(chunks, cx, cy - ts)) continue;   // not standable
             float ry = t.TopSurfaceRy(x - cx, out bool valid);
@@ -144,7 +149,7 @@ public static class AmbientCorrector
             {
                 if ((sp.Faces & face) == 0) continue;
                 var c = sp.VolumeCenter(face);
-                if (MathF.Abs(x - c.X) > t.XExtent + half) continue;
+                if (MathF.Abs(x - c.X) > maxDx) continue;
                 if (TileQuery.IsSolidAt(chunks, c.X, c.Y - ts)) continue;   // not standable
                 float ry = t.TopSurfaceRy(x - c.X, out bool valid);
                 if (!valid) continue;

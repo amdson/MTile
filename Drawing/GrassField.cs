@@ -187,8 +187,11 @@ public sealed class GrassField
     // Drawn tufts for the ink look. Back tufts (front: false) go down with the terrain;
     // front tufts are a sparser, shorter set drawn after the characters.
     public void DrawTufts(SpriteBatch batch, GrassTuftSheet sheet, ChunkMap chunks, TerrainLightField light,
-                          int minGtx, int minGty, int maxGtx, int maxGty, bool front)
+                          int minGtx, int minGty, int maxGtx, int maxGty, bool front,
+                          Vector3? tuftTint = null, float density = 1f)
     {
+        if (density <= 0f) return;
+        var baseTint = tuftTint ?? new Vector3(0.80f, 0.93f, 0.70f);
         const int T = Chunk.TileSize;
         float unit = TuftHeight / sheet.MaxHeight;
         foreach (var kv in _growth)
@@ -203,12 +206,14 @@ public sealed class GrassField
             float b = TerrainLightField.Brightness(light.LightAt(gtx, gty - 1))
                     * TileVariation.Brightness(TileType.Dirt, gtx, gty);
             // Pulled toward the turf wash's green, so tufts and band read as one plant.
-            var tint = new Color(0.80f * b, 0.93f * b, 0.70f * b, 1f);
+            var tint = new Color(baseTint.X * b, baseTint.Y * b, baseTint.Z * b, 1f);
             uint h = Hash(gtx, gty);
             int count = front ? ((h & 3) == 0 ? 0 : 1) : TuftsPerCell;
             for (int i = 0; i < count; i++)
             {
                 uint hi = Hash((int)h + i * 7919 + (front ? 104729 : 0), i);
+                // A sparse biome keeps a fixed, hashed share of the tufts.
+                if (density < 1f && ((hi >> 24) & 0xFF) / 255f >= density) continue;
                 var src = sheet.Tufts[(int)(hi % (uint)sheet.Tufts.Length)];
                 float r1 = ((hi >> 8) & 0xFF) / 255f, r2 = ((hi >> 16) & 0xFF) / 255f;
                 float scale = unit * (0.75f + 0.5f * r1) * (0.35f + 0.65f * g) * (front ? 0.6f : 1f);

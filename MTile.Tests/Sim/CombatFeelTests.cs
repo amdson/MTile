@@ -36,29 +36,27 @@ public class CombatFeelTests(ITestOutputHelper output)
     {
         var attackerStart = new Vector2(70f, 20f);
         var victimStart   = new Vector2(95f, 20f);
-        // Press at 120, hold 8 frames (> click window), release at 180 → Stab.
+        // Press at 120, hold 16 frames at 60 Hz (> 0.2s click window), release at 180 → Stab.
         var pressMouse   = new Vector2(120f, 28f);
         var releaseMouse = new Vector2(180f, 28f);
 
         var attackerScript = new InputScript()
             .For   (15, new PlayerInput { MouseWorldPosition = pressMouse })
             .For   ( 1, new PlayerInput { LeftClick = true, MouseWorldPosition = pressMouse })
-            .For   ( 8, new PlayerInput { LeftClick = true, MouseWorldPosition = releaseMouse })
+            .For   (16, new PlayerInput { LeftClick = true, MouseWorldPosition = releaseMouse })
             .Forever   (new PlayerInput { MouseWorldPosition = releaseMouse });
 
         // Victim idles in range through the stab's active window (stab enters
-        // frame 24, hitbox opens ~frame 28), then fights the rightward knockback
-        // by holding Left for the rest of the sim. Idling through the hit keeps
-        // the pre-hit velocity at zero so the measurement is purely "impulse vs.
-        // the victim's counter-input during hitstun".
+        // frame 32, hitbox opens ~frame 43), then fights the rightward knockback
+        // by holding Left for the rest of the sim.
         var victimScript = new InputScript()
-            .For(29, default(PlayerInput))
+            .For(43, default(PlayerInput))
             .Forever(new PlayerInput { Left = true });
 
         var cfg = new SimConfigMulti
         {
             Terrain = FlatGround(),
-            Frames  = 70,
+            Frames  = 110,
             Dt      = Dt,
             Gravity = new Vector2(0f, Gravity),
             Players = new[]
@@ -78,10 +76,10 @@ public class CombatFeelTests(ITestOutputHelper output)
         Assert.True(firstHitstunFrame > 0, "Stab never connected — no hitstun observed.");
 
         // Displacement is measured from the position when the hit registered —
-        // everything after that is knockback vs. the victim's held-Left input.
+        // account for 12f hitstop hold before the knockback launches.
         float baseX = traces[1][firstHitstunFrame - 1].X;
         float maxX = baseX;
-        for (int f = firstHitstunFrame; f < Math.Min(firstHitstunFrame + 20, traces[1].Length); f++)
+        for (int f = firstHitstunFrame; f < Math.Min(firstHitstunFrame + 40, traces[1].Length); f++)
             maxX = MathF.Max(maxX, traces[1][f].X);
         output.WriteLine($"hit at frame {firstHitstunFrame}, base X={baseX:F1}, max X={maxX:F1}");
 

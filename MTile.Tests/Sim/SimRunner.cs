@@ -132,6 +132,7 @@ public static class SimRunner
             float fx = player.Body.AppliedForce.X;
             float fy = player.Body.AppliedForce.Y;
 
+            FluidForces.Apply(bodies, cfg.Terrain, cfg.Dt, cfg.Gravity);
             LaunchSystem.StepSwept(bodies, cfg.Terrain, cfg.Dt, cfg.Gravity);
 
             string state = player.CurrentStateName;
@@ -268,6 +269,7 @@ public static class SimRunner
             bodyScratch.Clear();
             bodyScratch.AddRange(bodies);
             foreach (var e in world.Entities) bodyScratch.Add(e.Body);
+            FluidForces.Apply(bodyScratch, cfg.Terrain, cfg.Dt, cfg.Gravity);
             LaunchSystem.StepSwept(bodyScratch, cfg.Terrain, cfg.Dt, cfg.Gravity);
             world.SweepDead();
 

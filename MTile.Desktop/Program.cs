@@ -9,6 +9,8 @@ using MTile.Rtc;
 //   join  [stun...]  take the host's offer, emit an answer, then play as player 2
 //   --fight <file>   re-simulate a saved fighter bout on screen (Fights/*.fight.json;
 //                    record one with `MTile.Bench -- --record-fight`)
+//   --duel  <file>   re-simulate a saved 8 Hz duel log on screen (Fights/*.duel)
+//   --replay <file>  re-simulate a match saved in game with Ctrl+S (Takes/match_*.mreplay)
 //
 // Signaling is manual copy/paste of base64 SDP blobs (offer ⇄ answer). Pass STUN
 // server URLs as extra args for internet NAT traversal; the default Google STUN works
@@ -22,6 +24,22 @@ if (mode == "--fight")
 {
     if (args.Length < 2) { Console.Error.WriteLine("usage: --fight <Fights/name.fight.json>"); return; }
     using var viewer = new Game1(configPath: null, fightPath: args[1]);
+    viewer.Run();
+    return;
+}
+
+if (mode is "--duel" or "--duel-replay")
+{
+    if (args.Length < 2) { Console.Error.WriteLine("usage: --duel <Fights/name.duel>"); return; }
+    using var viewer = new Game1(configPath: null, fightPath: null, duelReplayPath: args[1]);
+    viewer.Run();
+    return;
+}
+
+if (mode == "--replay")
+{
+    if (args.Length < 2) { Console.Error.WriteLine("usage: --replay <Takes/match_*.mreplay>"); return; }
+    using var viewer = new Game1(configPath: null, fightPath: null, duelReplayPath: null, inputReplayPath: args[1]);
     viewer.Run();
     return;
 }

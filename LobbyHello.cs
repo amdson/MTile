@@ -11,8 +11,15 @@ namespace MTile;
 // NetSetup.Deliver, so RollbackSession / Game1 never see one. Not a sim concern — nothing
 // here touches Simulation; it only decides which stage Game1 is built with.
 //
-//   hello : [Tag, 'H', utf8("<stage>\n<buildId>")]   resent until acked
-//   ack   : [Tag, 'A']                               reply to every hello received
+//   hello   : [Tag, 'H', utf8("<stage>\n<buildId>")]   resent until acked
+//   ack     : [Tag, 'A']                               reply to every hello received
+//   rematch : [Tag, 'R', round]                        "I want / have started round N";
+//             resent until the peer answers with the same packet or starts round N
+//
+// Quick-match rematches reuse the open channel (Plans/QUICK_MATCH_PLAN.md §6). InputPackets
+// of round 0 go out bare; rounds >= 1 are wrapped as [RoundTag, round, ...packet] so a stale
+// ack or checksum from the previous round can be told apart and dropped. RoundTag 0xFD is,
+// like Tag, a first byte no InputPacket can have.
 public static class LobbyHello
 {
     public const byte Tag      = 0xFE;
@@ -34,6 +41,46 @@ public static class LobbyHello
     public static byte[] EncodeAck() => new[] { Tag, KindAck };
 
     public static bool IsAck(byte[] bytes) => IsLobbyPacket(bytes) && bytes[1] == KindAck;
+
+    public const byte KindRematch = (byte)'R';
+    public const byte RoundTag = 0xFD;
+    public const int MaxRound = 255;
+
+    public static byte[] EncodeRematch(int round) => new[] { Tag, KindRematch, (byte)Math.Clamp(round, 0, MaxRound) };
+
+    public static bool TryDecodeRematch(byte[] bytes, out int round)
+    {
+        round = 0;
+        if (!IsLobbyPacket(bytes) || bytes[1] != KindRematch || bytes.Length < 3) return false;
+        round = bytes[2];
+        return true;
+    }
+
+    // Round 0 is sent unprefixed, so a round-0 session is byte-identical to the pre-rematch wire.
+    public static byte[] WrapRound(int round, byte[] packet)
+    {
+        if (round <= 0 || packet == null) return packet;
+        var buf = new byte[2 + packet.Length];
+        buf[0] = RoundTag;
+        buf[1] = (byte)Math.Min(round, MaxRound);
+        Buffer.BlockCopy(packet, 0, buf, 2, packet.Length);
+        return buf;
+    }
+
+    // Splits a non-lobby packet into (round, InputPacket bytes). False for a lobby packet or a
+    // truncated prefix.
+    public static bool TryUnwrapRound(byte[] bytes, out int round, out byte[] packet)
+    {
+        round = 0;
+        packet = null;
+        if (bytes == null || bytes.Length == 0 || IsLobbyPacket(bytes)) return false;
+        if (bytes[0] != RoundTag) { packet = bytes; return true; }
+        if (bytes.Length < 3) return false;
+        round = bytes[1];
+        packet = new byte[bytes.Length - 2];
+        Buffer.BlockCopy(bytes, 2, packet, 0, packet.Length);
+        return true;
+    }
 
     public static bool TryDecodeHello(byte[] bytes, out string stage, out string buildId)
     {

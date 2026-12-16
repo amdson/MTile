@@ -98,10 +98,15 @@ public class AnimSolverConfig
     // Master A/B for the whole planner path; off = every clip on the legacy SelfPlant
     // lifecycle even when opted in. Render-only, so live-toggling is always safe.
     public bool  PlannerEnabled      { get; set; } = true;
-    // A/B switch: retain landing selection and plants, but omit airborne foot targets.
-    // OFF by default (matching configs/anim_solver_config.json) — the airborne foot targets
-    // are kept only as an A/B; landing selection and plants run either way.
-    public bool SwingTargetsEnabled { get; set; } = false;
+    // A/B switch for airborne planned-swing foot targets (SwingTargetConstraint); landing
+    // selection and plants run either way. ON by default (matching configs/anim_solver_config.json)
+    // at SwingTargetShare = 0.10f with anatomical strut/foot priors (verified safe across
+    // AnimSolverTests, ClipBindingsTests, and AnimSwingSolverTests).
+    public bool SwingTargetsEnabled { get; set; } = true;
+    // Share of TierContact given to SwingTargetConstraint rows when SwingTargetsEnabled is on.
+    // Well below a planted stance's 1.0 so the airborne foot guides the leg toward its planned
+    // landing without pulling the solved root offset away from the supporting foot.
+    public float SwingTargetShare   { get; set; } = 0.10f;
     // Landing selection: score bonus (px) for keeping the previously selected tread.
     public float PlannerHysteresis   { get; set; } = 4f;
     // Swing progress after which a still-valid landing target is frozen.
@@ -135,10 +140,11 @@ public class AnimSolverConfig
     // ── Timing stage — the stopping policy (GaitTiming, Plans/ANIMATION_TIMING_STAGE.md T3) ──
     // Grounded and slowing below SettleSpeed (px/s) enters Settling: the nearest landing is
     // finished over at most SettleTime seconds, then the phase holds (SupportedIdle) once the
-    // body is inside the driver's idle band. Speed above SettleExitSpeed restarts travel-driven
-    // timing from wherever the phase is (hysteresis: exit > enter).
-    public float SettleSpeed     { get; set; } = 20f;
-    public float SettleExitSpeed { get; set; } = 30f;
+    // body is inside the driver's idle band (12 px/s). Speed above SettleExitSpeed restarts
+    // travel-driven timing from wherever the phase is (hysteresis band 14..18 px/s sits cleanly
+    // above IdleSpeed = 12 and well below CrouchMaxWalkSpeed = 30 and slow walks 20..28).
+    public float SettleSpeed     { get; set; } = 14f;
+    public float SettleExitSpeed { get; set; } = 18f;
     public float SettleTime      { get; set; } = 0.15f;
 
     // ── Timing stage — the foot-synchronized servo (GaitTiming T6) ──
@@ -155,6 +161,9 @@ public class AnimSolverConfig
     public float PhaseServoGain    { get; set; } = 25f;
     public float PhaseServoMaxRate { get; set; } = 0.5f;
     public float PhaseRateSlew     { get; set; } = 40f;
+    // Gentler phase-rate slew while climbing 45° stairs (StairsDriver override) so the
+    // sim's per-riser hop rhythm doesn't saw the cadence rate.
+    public float StairsPhaseRateSlew { get; set; } = 14f;
     public float PhaseReentryError { get; set; } = 0f;
 
     private static AnimSolverConfig _current = new AnimSolverConfig();
@@ -198,6 +207,7 @@ public class AnimSolverConfig
         ContactEngageTime       = src.ContactEngageTime;
         PlannerEnabled          = src.PlannerEnabled;
         SwingTargetsEnabled     = src.SwingTargetsEnabled;
+        SwingTargetShare        = src.SwingTargetShare;
         PlannerHysteresis       = src.PlannerHysteresis;
         PlannerLateSwingLock    = src.PlannerLateSwingLock;
         PlannerReplanDistance   = src.PlannerReplanDistance;
@@ -211,6 +221,7 @@ public class AnimSolverConfig
         PhaseServoGain          = src.PhaseServoGain;
         PhaseServoMaxRate       = src.PhaseServoMaxRate;
         PhaseRateSlew           = src.PhaseRateSlew;
+        StairsPhaseRateSlew     = src.StairsPhaseRateSlew;
         PhaseReentryError       = src.PhaseReentryError;
     }
 

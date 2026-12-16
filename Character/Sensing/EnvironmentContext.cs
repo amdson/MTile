@@ -93,10 +93,29 @@ public class EnvironmentContext
     // that ask GroundedForActions. Set by PlayerCharacter.Update.
     public MovementState CurrentMovement;
 
-    // "Am I on the ground?" as attacks see it: the ground probe, OR a movement state
-    // that is footwork even while the probe misses (vault, mantle, stair climb).
+    // "Am I on the ground?" as attacks see it: the active movement state is the single
+    // source of truth once movement selection has run (Standing, Crouched, Climb maneuvers,
+    // and StairClimb declare GroundedForActions => true; airborne states declare false), so
+    // the checks maintaining walking/crouching state can never disagree with action pre-checks.
+    // Falls back to the floor probes only in hand-built test contexts with no CurrentMovement.
     public bool GroundedForActions
-        => TryGetGround(out _) || CurrentMovement?.GroundedForActions == true;
+        => CurrentMovement != null
+            ? CurrentMovement.GroundedForActions
+            : (Legs || TryGetGround(out _));
+
+    // Consecutive non-hitstop frames in FallingState since passively stepping off a
+    // GroundedForActions surface (0 while grounded, int.MaxValue before first landing or
+    // after any active/forced airborne transition). Refreshed by PlayerCharacter.Update
+    // right after movement selection; defaults to int.MaxValue so hand-built contexts
+    // never spuriously claim coyote grace.
+    public int PassiveAirFrames = int.MaxValue;
+
+    // Grounded check with passive step-off coyote grace: true while GroundedForActions, or
+    // within `coyoteSeconds` of passively walking off a lip into FallingState (never true
+    // after jumps, dashes, dropdowns, wall/ledge states, or hitstun/launch).
+    public bool GroundedWithPassiveCoyote(float coyoteSeconds)
+        => GroundedForActions
+        || (coyoteSeconds > 0f && PassiveAirFrames <= SimFrames.FromSeconds(coyoteSeconds, Dt));
     // Lookahead overlay: while RecoveryAction probes a hypothetical future frame,
     // this carries the hypothetical countdown index and RecoveryIndex() returns
     // it verbatim (CurrentFrame is shifted by the same probe). Null outside it.
@@ -170,9 +189,22 @@ public class EnvironmentContext
     // PlayerCharacter. Pure derived data, never snapshot state. Null in hand-built
     // test contexts — corrector states degrade to their authored feedforward.
     public CorrectorScratch Corrector;
-    // World gravity as the owning sim applies it (PlayerCharacter.Gravity) — the
-    // corrector's predictor integrates against the same field the physics step uses.
+    // Direction the character is facing (+1 right, -1 left; 0 = unspecified in
+    // hand-built unit tests). Used by arm-reach hand probes (HandCorner, Walls)
+    // so the character only plants hands on corners ahead of them, not behind their back.
+    public int Facing;
+    // Effective gravity for the current phase: starts as PlayerCharacter.Gravity
+    // during movement selection (so BallisticPredictor applies its own per-tick
+    // FallGravityScale without double-scaling), then switches to effective gravity
+    // (Gravity * gravityScale) before MovementState.Update so FoldBaseline, DashState,
+    // and PathTracker.FreeRollout all see the same vertical field.
     public Vector2 Gravity;
+    // Ambient continuous non-gravity accelerations (e.g. FallDrag; future wind/buoyancy)
+    // computed before MovementState.Update and added to Body.AppliedForce afterward.
+    // PathTracker.FreeRollout integrates Gravity + ExternalAccel as one opaque vector
+    // without coupling to individual force sources, while gravity-cancelling baselines
+    // (FoldBaseline, DashState) still negate only Gravity.
+    public Vector2 ExternalAccel;
 
     // ── Channel probes (Plans/MOVEMENT_RESOURCE_MODEL.md §3.1) ───────────
     // Named tests on the environment, each answering "can this channel act
@@ -192,6 +224,26 @@ public class EnvironmentContext
     private bool _floorProbed;
     private Vector2 _floorProbePos;
     private FloorProbe _floor;
+
+    private bool _fluidProbed;
+    private Vector2 _fluidProbePos;
+    private FluidSample _fluid;
+
+    // Fluid overlap sample for the body's current position (cached per position within the
+    // frame). Drives SwimmingState entry/exit, buoyancy scaling, and surface hop-out.
+    public FluidSample Fluid
+    {
+        get
+        {
+            if (!_fluidProbed || _fluidProbePos != Body.Position)
+            {
+                _fluid         = FluidForces.Sample(Body, Chunks);
+                _fluidProbePos = Body.Position;
+                _fluidProbed   = true;
+            }
+            return _fluid;
+        }
+    }
 
     // Floor: a standable surface under the body (C-space floor envelope), from
     // 2 px above the center down to the longer of leg reach and support reach
@@ -225,10 +277,14 @@ public class EnvironmentContext
     // Leaving the floor: rising faster, relative to it, than support could push.
     public bool Launching => -(Body.Velocity.Y - Floor.SurfaceVelocity.Y) > MovementConfig.Current.SpringMaxRiseSpeed;
 
-    // Legs: the floor in leg reach and the body not leaving it.
-    public bool Legs => LegsInReach && !Launching;
+    // Plunging past the ground-engage speed gate: hits tiles raw instead of flipping
+    // into StandingState + zero-g FoldBaseline mid-fall.
+    public bool Plunging => (Body.Velocity.Y - Floor.SurfaceVelocity.Y) > MovementConfig.Current.MaxGroundEngageVnRel;
 
-    // Support: the Floor within support reach, not launching. Hold = the
+    // Legs: the floor in leg reach, neither launching nor plunging past engage speed.
+    public bool Legs => LegsInReach && !Launching && !Plunging;
+
+    // Support: the Floor within support reach, neither launching nor plunging. Hold = the
     // gravity hold's strength, full inside HoldFullDist, zero at SupportReach.
     // SupportReach / HoldFullDist are center → tile top; on the C-space floor
     // that is the Floor distance plus the hull's bottom offset, so the
@@ -241,7 +297,7 @@ public class EnvironmentContext
     {
         hold = 0f;
         var f = Floor;
-        if (!f.Found || Launching) return false;
+        if (!f.Found || Launching || Plunging) return false;
         float dist = f.Distance + BottomOffset;
         if (dist > BallisticPredictor.SupportReach) return false;
         hold = Math.Clamp((BallisticPredictor.SupportReach - dist)
@@ -252,10 +308,12 @@ public class EnvironmentContext
     private bool    _handCornerProbed;
     private Vector2 _handCornerPos;
     private Vector2 _handCornerVel;
+    private int     _handCornerFacing;
     private bool    _handCorner;
 
     private bool    _wallsProbed;
     private Vector2 _wallsPos;
+    private int     _wallsFacing;
     private bool    _wallPushLeft;
     private bool    _wallPushRight;
 
@@ -271,11 +329,15 @@ public class EnvironmentContext
         _corridor1 = null;
         _corridorMinus1 = null;
         _floorProbed = false;
+        _fluidProbed = false;
         _handCornerProbed = false;
         _wallsProbed = false;
+        Facing = 0;
+        ExternalAccel = Vector2.Zero;
         LookaheadRecoveryIndex = null;
         CurrentAction = null;
         CurrentMovement = null;
+        PassiveAirFrames = int.MaxValue;
     }
 
     // HandCorner: a plantable convex corner within hand reach of the body as
@@ -287,12 +349,13 @@ public class EnvironmentContext
         {
             var pos = Body.Position;
             var vel = Body.Velocity;
-            if (!_handCornerProbed || _handCornerPos != pos || _handCornerVel != vel)
+            if (!_handCornerProbed || _handCornerPos != pos || _handCornerVel != vel || _handCornerFacing != Facing)
             {
-                _handCorner = CorrectorChannels.HasCornerPlant(Chunks, pos, vel, LegsInReach, risingLips: true);
+                _handCorner = CorrectorChannels.HasCornerPlant(Chunks, pos, vel, LegsInReach, risingLips: true, Facing);
                 _handCornerProbed = true;
                 _handCornerPos = pos;
                 _handCornerVel = vel;
+                _handCornerFacing = Facing;
             }
             return _handCorner;
         }
@@ -300,15 +363,16 @@ public class EnvironmentContext
 
     // WallLeft / WallRight: an exposed wall face within hand reach that the
     // body can shove off toward -x / +x (CorrectorChannels.CheckContactPush).
-    // Cached per Position within the frame.
+    // Cached per (Position, Facing) within the frame.
     public void Walls(out bool pushLeft, out bool pushRight)
     {
         var pos = Body.Position;
-        if (!_wallsProbed || _wallsPos != pos)
+        if (!_wallsProbed || _wallsPos != pos || _wallsFacing != Facing)
         {
-            CorrectorChannels.CheckContactPush(Chunks, pos, out _wallPushLeft, out _wallPushRight);
+            CorrectorChannels.CheckContactPush(Chunks, pos, out _wallPushLeft, out _wallPushRight, Facing);
             _wallsProbed = true;
             _wallsPos = pos;
+            _wallsFacing = Facing;
         }
         pushLeft  = _wallPushLeft;
         pushRight = _wallPushRight;

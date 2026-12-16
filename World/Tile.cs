@@ -85,6 +85,18 @@ public enum TileType : byte
     // never produced by terrain generation — only its colour differs. Authored with 'R'.
     // Appended last so every existing byte value (saves, snapshots) keeps its meaning.
     Root,
+    // Painted natural & built block materials (Assets/Tiles/*.png, Drawing/TerrainBiome.cs).
+    // All breakable and grabbable; appended in contiguous order so existing byte values stay stable.
+    Wood,
+    Leaves,
+    Planks,
+    Cobblestone,
+    Mud,
+    Gravel,
+    Brick,
+    Ore,
+    Obsidian,
+    Magma,
 }
 
 // Enum-wide facts about TileType that several subsystems need to agree on. Lives here
@@ -95,7 +107,7 @@ public static class TileTypes
     // Width of every fixed-size per-material array in the codebase (material tallies,
     // the orb texture table). TileType is a contiguous byte enum starting at 0, so this
     // is its cardinality — asserted against Enum.GetValues by TileTypeTests.
-    public const int Count = 7;
+    public const int Count = 17;
 
     // Can the player select this material in the block picker and build with it? The
     // gate lives on PlayerCharacter.ActiveBlockType, which every placement verb
@@ -118,6 +130,11 @@ public struct Tile
     public TileType  Type;          // material; meaningful only when State == Solid
     public TileSproutNode Sprout;   // non-null iff State == Sprouting (i.e. node is in Growing status)
     public byte      Team;          // placer's team (0..MaxTeams-1); meaningful only when State == Spike
+    // Fluid in this cell (World/Fluids.cs): 0 = none, else strength + flags. Only an OPEN
+    // cell (Empty / Spike) holds fluid; ChunkMap.WriteTile drops it when a block claims
+    // the cell. The cell's State stays Empty, so collision, support and build probes —
+    // which all test `== Solid` — never see water.
+    public byte      Fluid;
 
     // Spike tiles record their placer's team in a byte; four teams is the supported range.
     public const int MaxTeams = 4;

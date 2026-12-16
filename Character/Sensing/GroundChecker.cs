@@ -17,7 +17,7 @@ public static class GroundChecker
     // against (its column shares the strip-below's boundary) isn't reported as a floor under the
     // body. Mirror of WallChecker.VerticalInset — without it, pressing jump while wall-sliding
     // reads as grounded and fires a normal jump.
-    private const float HorizontalInset = 2f;
+    internal const float HorizontalInset = 2f;
 
     public static bool TryFind(
         PhysicsBody body,

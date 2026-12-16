@@ -138,6 +138,7 @@ public struct EntityData
     public int     HitstopFrames;
     public bool    HoldingBody;
     public Vector2 HeldVelocity;
+    public int     StuckHitId;
 
     // Immutable construction inputs (rebuild a Generic entity's body on rehydrate).
     public Polygon      Polygon;
@@ -219,6 +220,7 @@ public struct EntityData
     public bool     Driven;       // point: the owning BlockGrabAction still drives it
     public Vector2  TargetPos;    // point: action-written each driven frame (kernel / spring endpoint)
     public Vector2  OwnerPos;     // point: action-written each driven frame (reach origin)
+    public Vector2  SwipeVel;     // point: live EMA of cursor world velocity (auto-throw launch)
     public float    HandoffTime;  // point: seconds since the action released it
     public EntityId LinkedId;     // point: its ball; ball: its point
     public bool     Tracking;     // ball: still following the point (gravity off, no hurtbox)
@@ -228,7 +230,11 @@ public struct EntityData
     public bool     ContactBody;    // ball: …and it was a body, not terrain
     public Vector2  ContactVelocity;// ball: velocity at the touch (aims the core hit)
     public float    CarryTime;    // ball: seconds held while the point was driven (dissipation clock)
+    public Vector2  SpawnPos;     // ball: world point where the clod broke out (control-zone anchor)
+    public bool     CraterGrace;  // ball: brief terrain-sensor grace while leaving its own break-out crater
     public float    ChaseTime;    // ball: seconds chasing a released point (detach cap)
+    public ClodShapeMask ClodShape; // ball: 16x16 post-CA shape mask derived from pulled blocks
+    public float    ClodSpinAngle;// ball: deterministic roll angle (shared by sensor polygon & sprite)
 
     // Plants (Entities/Plants/PlantEntity.cs): every rollback-varying field of a plant,
     // in its own block rather than squatting on the projectile slots above.

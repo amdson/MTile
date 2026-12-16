@@ -7,8 +7,8 @@ namespace MTile.Net;
 // (GGPO_PLAN §E). Transport-agnostic: the same bytes go over SIPSorcery on desktop or
 // the JS WebRTC channel in the browser, so this lives in Core (pure C#, no sockets).
 //
-// Per-input payload is 10 bytes: a ushort of packed buttons + MouseWorldPosition as two
-// floats. The raw screen MousePosition is NEVER sent — the sim is world-coords-only and
+// Per-input payload is 18 bytes: a ushort of packed buttons + MouseWorldPosition and
+// MouseGesturePosition as two floats each. The raw screen MousePosition is NEVER sent — the sim is world-coords-only and
 // each peer computes its own cursor world position (§E). Little-endian throughout.
 //
 // Packet layout:
@@ -18,11 +18,11 @@ namespace MTile.Net;
 //   [9..16]  Checksum      (uint64)
 //   [17..20] AckThrough    (int32)
 //   [21]     Count         (byte)   — number of inputs carried (see SendWindow)
-//   [22..]   Count × (ushort flags, float worldX, float worldY)
+//   [22..]   Count × (ushort flags, float worldX, float worldY, float gestureX, float gestureY)
 public static class InputCodec
 {
     public const int HeaderBytes = 22;
-    public const int InputBytes  = 10;
+    public const int InputBytes  = 18;
 
     // ── Flag bit layout (all 16 bits used — a further button needs a wider field) ──
     private const int FLeft = 0, FRight = 1, FUp = 2, FDown = 3,
@@ -52,7 +52,7 @@ public static class InputCodec
         return f;
     }
 
-    private static PlayerInput UnpackFlags(ushort f, Vector2 world) => new()
+    private static PlayerInput UnpackFlags(ushort f, Vector2 world, Vector2 gesture) => new()
     {
         Left       = (f & (1 << FLeft))       != 0,
         Right      = (f & (1 << FRight))      != 0,
@@ -71,6 +71,7 @@ public static class InputCodec
         R          = (f & (1 << FR))          != 0,
         Num5       = (f & (1 << FNum5))       != 0,
         MouseWorldPosition = world,
+        MouseGesturePosition = gesture,
         // MousePosition (screen) intentionally not transmitted — render/debug only.
     };
 
@@ -91,6 +92,8 @@ public static class InputCodec
             WriteU16(buf, ref o, PackFlags(in pi));
             WriteF32(buf, ref o, pi.MouseWorldPosition.X);
             WriteF32(buf, ref o, pi.MouseWorldPosition.Y);
+            WriteF32(buf, ref o, pi.MouseGesturePosition.X);
+            WriteF32(buf, ref o, pi.MouseGesturePosition.Y);
         }
         return buf;
     }
@@ -116,7 +119,9 @@ public static class InputCodec
             ushort flags = ReadU16(buf, ref o);
             float x = ReadF32(buf, ref o);
             float y = ReadF32(buf, ref o);
-            inputs[i] = UnpackFlags(flags, new Vector2(x, y));
+            float gx = ReadF32(buf, ref o);
+            float gy = ReadF32(buf, ref o);
+            inputs[i] = UnpackFlags(flags, new Vector2(x, y), new Vector2(gx, gy));
         }
         packet = new InputPacket
         {

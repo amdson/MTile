@@ -31,6 +31,9 @@ public enum PresentationKind : byte
     TerrainStrike, // a player's attack struck terrain (A = HitId; payload = into-surface angle in milliradians)
     ShotBurst,     // a spitter's shot burst on a body or terrain (A/B = entity id index/generation; payload = owner's team index)
     Clank,         // two attacks clanked (A/B = the HitIds, lower first; payload = 1 metallic, 0 explosive)
+    PlayerKo,      // a player was KO'd before respawn (A = player index; Position = pre-respawn death spot; payload = knockback dir in milliradians)
+    ThornGrow,     // a thorn sprouted, rooted into a block, or spread rot (A/B = cell gtx/gty; payload = ThornRot.GrowKind*)
+    ThornCrumble,  // a thorn-infested block fractured or collapsed from rot (A/B = cell gtx/gty; payload = TileType | stage << 8)
 }
 
 // Identity of a presentation event. Must be derivable from sim state alone — never a
@@ -58,9 +61,22 @@ public readonly struct PresentationEvent
     public readonly PresentationId  Id;
     public readonly Vector2         Position;
     public readonly int             Payload;   // kind-specific (TileBreak: TileType)
+    public readonly Vector2         Direction; // optional unit direction (TileBreak: attack/blast dir; Zero = omnidirectional)
+    public readonly float           Intensity; // optional hit strength (TileBreak: 0 = default, ~0.3 light, >=0.68 big hit/shockwave)
 
     public PresentationEvent(int simFrame, PresentationId id, Vector2 pos, int payload)
-    { SimFrame = simFrame; Id = id; Position = pos; Payload = payload; }
+        : this(simFrame, id, pos, payload, Vector2.Zero, 0f) { }
+
+    public PresentationEvent(int simFrame, PresentationId id, Vector2 pos, int payload,
+                             Vector2 direction, float intensity)
+    {
+        SimFrame  = simFrame;
+        Id        = id;
+        Position  = pos;
+        Payload   = payload;
+        Direction = direction;
+        Intensity = intensity;
+    }
 }
 
 // Collects sim-raised events during Step and hands the render shell the ones it has not
@@ -84,12 +100,16 @@ public sealed class PresentationEventLog
     // Called from inside Step (via the sim's cosmetic events). Safe to call repeatedly
     // for the same (frame, id) — every call after the first is a no-op.
     public void Emit(int simFrame, PresentationId id, Vector2 pos, int payload = 0)
+        => Emit(simFrame, id, pos, payload, Vector2.Zero, 0f);
+
+    public void Emit(int simFrame, PresentationId id, Vector2 pos, int payload,
+                     Vector2 direction, float intensity)
     {
         if (Muted) return;
         var key = (simFrame, id);
         if (!_seen.Add(key)) return;
         _order.Enqueue(key);
-        _pending.Add(new PresentationEvent(simFrame, id, pos, payload));
+        _pending.Add(new PresentationEvent(simFrame, id, pos, payload, direction, intensity));
 
         while (_order.Count > 0 && simFrame - _order.Peek().Item1 > DedupWindowFrames)
             _seen.Remove(_order.Dequeue());
@@ -106,5 +126,56 @@ public sealed class PresentationEventLog
         _pending.Clear();
         _seen.Clear();
         _order.Clear();
+    }
+}
+
+// Offline-only render-side dramatic slow-mo ramp for KO punctuation.
+// Holds near-freeze for ~12 frames (0.20s), then eases smoothly back to 1.0x over 0.35s.
+// Purely cosmetic: multiplies GameConfig.TimeScale in Game1's offline step accumulator
+// without ever mutating GameConfig.TimeScale or running in networked matches.
+public sealed class KoSlowMoController
+{
+    public const float HoldSeconds = 12f / 60f;
+    public const float RampSeconds = 0.35f;
+    public const float FreezeScale = 0.08f;
+
+    private bool  _active;
+    private float _elapsed;
+
+    public bool Active => _active;
+
+    public float TimeScale
+    {
+        get
+        {
+            if (!_active) return 1f;
+            if (_elapsed < HoldSeconds) return FreezeScale;
+            float t = MathHelper.Clamp((_elapsed - HoldSeconds) / RampSeconds, 0f, 1f);
+            float smooth = t * t * (3f - 2f * t);
+            return MathHelper.Lerp(FreezeScale, 1f, smooth);
+        }
+    }
+
+    public void Trigger()
+    {
+        _active  = true;
+        _elapsed = 0f;
+    }
+
+    public void Reset()
+    {
+        _active  = false;
+        _elapsed = 0f;
+    }
+
+    public void Update(float dt)
+    {
+        if (!_active || dt <= 0f) return;
+        _elapsed += dt;
+        if (_elapsed >= HoldSeconds + RampSeconds)
+        {
+            _active  = false;
+            _elapsed = 0f;
+        }
     }
 }

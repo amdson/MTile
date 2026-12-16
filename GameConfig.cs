@@ -101,6 +101,9 @@ public sealed class GameConfig
     // "trees" = procedural forest from Assets/tree.png; "mountain" = the tiling
     // mountain strip. Trees fall back to the mountain if tree.png is absent.
     public string BackgroundStyle          { get; set; } = "trees";
+    // Combat VFX presentation: "sparks" (triangle sparks), "sprites" (cel sheets), or
+    // "clipsheet" (hand-drawn clipsheet). Empty keeps the code default; MTILE_VFX_STYLE wins.
+    public string VfxStyle                 { get; set; } = "";
     // The player's vector sprite (the placeholder hexagon body). Turn off to view
     // the skeleton on its own. Independent of DebugDrawBodies (the physics polygon).
     public bool DrawPlayerSprites          { get; set; } = true;
@@ -112,6 +115,11 @@ public sealed class GameConfig
     // Ink-and-wash terrain (continuous wash fills, ink seams and contours, rounded
     // corners, drawn grass) instead of the pixel-block look.
     public bool InkTerrain                 { get; set; } = true;
+    // Painted block textures for the ink terrain (Drawing/TerrainBiome.cs): "forest",
+    // "desert", "tundra" or "wasteland" re-skins whatever stage is loaded; "auto" lets a
+    // stage named after a biome wear it and gives every other stage forest; "none" keeps
+    // the flat palette wash. Render-only.
+    public string TerrainBiome             { get; set; } = "auto";
     // Base rig the in-game animator runs: Skeletons/<name>.json, with its clip pool at
     // SkeletonStates/<name>/. Sprite skins bake against THIS rig, so a binding authored
     // on another skeleton needs this switched (render-only — the sim never sees it).

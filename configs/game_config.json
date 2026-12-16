@@ -1,21 +1,23 @@
 ﻿{
-  // options: "spires" (endless procedural world - spiky hills + rare thousand-tile spires, Levels/spires.json) | "start" | "hill" | "arena" | "plain" | "gauntlet" (left-to-right combat run) | "sandbox" (one Template enemy — see Entities/Enemies/Types/TemplateEnemy.cs) | "aspid" (Primal-Aspid fight room, respawning waves of 3) | "training" | "warden" (armored walker demo) | "warlord" (mobile boss: cleave/ram/leap-slam + foam cage) | "prism" (dashing boss that plants long cone-ray emitters) | "quillback" (fast armored hedgehog: regenerating shell, close-range flurry, digs/builds, punishable quill storm at range) | "wizard" (caster: orb waves + pillars) | "weights" (knockback-by-mass rows: passive balls left, melee sparrers right, 0.3 → 40) | "hover_targets" (three weightless balls at head height, ¼× / 1× / 4× player mass; gravity on + respawn 3 s after a hit) | "flat" | "fighter_gauntlet" (every league fighter in turn, weakest first; dying restarts) | "corridor" (bumpy tunnel) | "gym" (1-high ledges, CorrectorScenario applies)
+  // options: "forest" (lush hilly tree-filled forest, Levels/forest.json) | "desert" | "tundra" | "wasteland" | "spires" (endless procedural world - spiky hills + rare thousand-tile spires, Levels/spires.json) | "start" | "hill" | "arena" | "plain" | "gauntlet" (left-to-right combat run) | "sandbox" (one Template enemy — see Entities/Enemies/Types/TemplateEnemy.cs) | "aspid" (Primal-Aspid fight room, respawning waves of 3) | "hopshot" (two hop-then-barrage skirmishers on the gauntlet terrain) | "training" | "warden" (armored walker demo) | "warlord" (mobile boss: cleave/ram/leap-slam + foam cage) | "prism" (dashing boss that plants long cone-ray emitters) | "quillback" (fast armored hedgehog: regenerating shell, close-range flurry, digs/builds, punishable quill storm at range) | "wizard" (caster: orb waves + pillars) | "weights" (knockback-by-mass rows: passive balls left, melee sparrers right, 0.3 → 40) | "hover_targets" (three weightless balls at head height, ¼× / 1× / 4× player mass; gravity on + respawn 3 s after a hit) | "flat" | "fighter_gauntlet" (every league fighter in turn, weakest first; dying restarts) | "corridor" (bumpy tunnel) | "gym" (1-high ledges, CorrectorScenario applies) | "wall_dummy" (AFK second player beside a wall) | "dummy" (open floor + an AFK toy dummy that resets to its post; hit-feel testbed)
   // entity options: aspid, wizard, quillback, warden, warlord, prism, stormcaller, frogs, fighter_gauntlet, spearman, pulser, depths (2-player co-op cave gauntlet)
   //debug options: hover_targets
-  "Stage": "garden",
+  "Stage": "fractured_island",
   "WindowWidth": 1000,
   "WindowHeight": 900,
   "Fullscreen": true,
-  "DebugDrawHitboxes":          true,
+  "DebugDrawHitboxes":          false,
   "DebugDrawHurtboxes":         false,
   "DebugDrawPlayerOrientation": false,
   "DebugDrawBodies":            false,
   "DrawBackground":             true,
   "BackgroundStyle":            "trees", //trees / mountain
+  "VfxStyle":                   "clipsheet", // sparks / sprites / clipsheet
   "DrawPlayerSprites":          false, 
   "DrawPlayerSpriteSkin":       true, 
   "LightCharacters":            true,
   "InkTerrain":                 true,
+  "TerrainBiome":               "auto", // auto / forest / desert / tundra / wasteland / none — painted block textures; auto = by stage name (stages "forest", "desert", "tundra", "wasteland"), else forest
   "AnimationRig":               "biped_rabbit", // "biped" for the plain stick rig (pumpkin_man_downsampled skin); "biped_rabbit" for the strutted rig + rabbit/badger skins
   // "PlayerSpriteBinding":        "pumpkin_man_downsampled",
   "PlayerSpriteBindings":       ["rabbit", "badger"], // rabbit/badger bindings need AnimationRig biped_rabbit; ["pumpkin_man_downsampled"] with AnimationRig biped
@@ -41,7 +43,7 @@
   "DebugDrawMetaballDemo": false,
   "DebugDrawGlowDemo": false,
   "SpawnSecondPlayer": true,
-  "BotOpponent": "Apex",
+  "BotOpponent": "Pivot",
   "SecondPlayerOffsetX": 96,
   "SecondPlayerOffsetY": 0,
   "TimeScale": 1.0

@@ -1,0 +1,19 @@
+{
+  "name": "mtile-firebase-tests",
+  "private": true,
+  "type": "module",
+  "description": "Firestore rules + two-client quick-match flow tests, run against the local emulators only (project demo-mtile).",
+  "scripts": {
+    "emulators": "firebase emulators:start --only firestore,auth --project demo-mtile",
+    "test": "firebase emulators:exec --only firestore,auth --project demo-mtile \"node --test --test-concurrency=1 rules.test.mjs flow.test.mjs\"",
+    "test:rules": "node --test --test-concurrency=1 rules.test.mjs",
+    "test:flow": "node --test --test-concurrency=1 flow.test.mjs",
+    "load-rules": "node load-rules.mjs"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "firebase": "^13.5.1",
+    "firebase11": "npm:firebase@11.0.1",
+    "firebase-tools": "^15.40.0"
+  }
+}

@@ -22,6 +22,10 @@ public sealed class TerrainLightField
     public const float AirDecay = 0.90f;
     // Light kept per cell of solid it crosses: reaches only a few tiles into rock.
     public const float SolidDecay = 0.62f;
+    // Light kept per cell of leafy foliage or plank bridges it crosses: sunlight filters
+    // through tree canopies, casting dappled forest shade below without dropping below
+    // BackWallRenderer.DarkStart (0.55) and falsely painting cave wall in open air.
+    public const float FoliageDecay = 0.93f;
     // Brightness of terrain that receives no light at all (fully lit = 1).
     public const float MinLight = 0.30f;
     // Cells computed beyond the visible window, so light arriving from just off screen is
@@ -33,7 +37,7 @@ public sealed class TerrainLightField
     // bend round one more corner; three is enough for anything that fits on screen.
     private const int Rounds = 3;
 
-    public const byte Open = 0, Solid = 1, Unloaded = 2;
+    public const byte Open = 0, Solid = 1, Unloaded = 2, Foliage = 3;
 
     // Per-stage light floor, 0..1 (Stage.AmbientLight): a sealed level has no route to
     // the sky, so without it every cell sits at MinLight. Applied where light is read,
@@ -45,8 +49,9 @@ public sealed class TerrainLightField
     private int _minX, _minY, _w, _h;
 
     // Diagonal steps are longer, so they lose light as a step of length sqrt(2) would.
-    private static readonly float AirDiag   = MathF.Pow(AirDecay, 1.4142f);
-    private static readonly float SolidDiag = MathF.Pow(SolidDecay, 1.4142f);
+    private static readonly float AirDiag     = MathF.Pow(AirDecay, 1.4142f);
+    private static readonly float SolidDiag   = MathF.Pow(SolidDecay, 1.4142f);
+    private static readonly float FoliageDiag = MathF.Pow(FoliageDecay, 1.4142f);
 
     // Recompute for the inclusive cell window [min, max]. The caller passes the VISIBLE
     // window; the margin is added here.
@@ -73,25 +78,35 @@ public sealed class TerrainLightField
                 int row = (gy - _minY) * _w - _minX;
                 int ty = gy - cy * Chunk.Size;
                 for (int gx = gx0; gx <= gx1; gx++)
-                    _kind[row + gx] = chunk == null ? Unloaded
-                        : chunk.Tiles[gx - cx * Chunk.Size, ty].State == TileState.Solid ? Solid : Open;
+                {
+                    if (chunk == null) { _kind[row + gx] = Unloaded; continue; }
+                    ref var tile = ref chunk.Tiles[gx - cx * Chunk.Size, ty];
+                    _kind[row + gx] = tile.State != TileState.Solid ? Open
+                        : tile.Type is TileType.Leaves or TileType.Planks ? Foliage : Solid;
+                }
             }
         }
 
         // Sky: walk each column down from above the window; every cell is lit until the
-        // first solid one. An unloaded cell is air here — the space above a stage usually
-        // has no chunks at all, and that is exactly where the sky is.
+        // first solid one. Foliage attenuates sky light partially so dappled light reaches
+        // under tree canopies. An unloaded cell is air here — the space above a stage
+        // usually has no chunks at all, and that is exactly where the sky is.
         for (int x = 0; x < _w; x++)
         {
             int gx = _minX + x;
-            bool open = true;
-            for (int k = 1; k <= SkyScanCells && open; k++)
-                if (chunks.GetCellState(gx, _minY - k) == TileState.Solid) open = false;
+            float sky = 1f;
+            for (int k = 1; k <= SkyScanCells && sky > 0f; k++)
+            {
+                if (chunks.GetCellState(gx, _minY - k) == TileState.Solid)
+                    sky = chunks.GetCellType(gx, _minY - k) is TileType.Leaves or TileType.Planks ? sky * FoliageDecay : 0f;
+            }
             for (int y = 0; y < _h; y++)
             {
                 int i = y * _w + x;
-                if (_kind[i] == Solid) open = false;
-                _light[i] = open ? 1f : 0f;
+                byte k = _kind[i];
+                if (k == Solid) sky = 0f;
+                else if (k == Foliage) sky *= FoliageDecay;
+                _light[i] = sky;
             }
         }
 
@@ -106,8 +121,9 @@ public sealed class TerrainLightField
                 int i = y * _w + x;
                 float l = _light[i];
                 if (l >= 1f) continue;
-                bool solid = _kind[i] == Solid;
-                float o = solid ? SolidDecay : AirDecay, d = solid ? SolidDiag : AirDiag;
+                byte k = _kind[i];
+                float o = k == Solid ? SolidDecay : k == Foliage ? FoliageDecay : AirDecay;
+                float d = k == Solid ? SolidDiag  : k == Foliage ? FoliageDiag  : AirDiag;
                 if (x > 0) l = MathF.Max(l, _light[i - 1] * o);
                 if (y > 0)
                 {
@@ -123,8 +139,9 @@ public sealed class TerrainLightField
                 int i = y * _w + x;
                 float l = _light[i];
                 if (l >= 1f) continue;
-                bool solid = _kind[i] == Solid;
-                float o = solid ? SolidDecay : AirDecay, d = solid ? SolidDiag : AirDiag;
+                byte k = _kind[i];
+                float o = k == Solid ? SolidDecay : k == Foliage ? FoliageDecay : AirDecay;
+                float d = k == Solid ? SolidDiag  : k == Foliage ? FoliageDiag  : AirDiag;
                 if (x < _w - 1) l = MathF.Max(l, _light[i + 1] * o);
                 if (y < _h - 1)
                 {
@@ -159,7 +176,10 @@ public sealed class TerrainLightField
     // step of SolidDecay just for being solid, so divide it back out: a tile touching
     // full light is fully bright, and the falloff starts at the tile behind it.
     public float ShadeAt(int gtx, int gty)
-        => Brightness(MathF.Min(1f, LightAt(gtx, gty) / SolidDecay));
+    {
+        float decay = KindAt(gtx, gty) == Foliage ? FoliageDecay : SolidDecay;
+        return Brightness(MathF.Min(1f, LightAt(gtx, gty) / decay));
+    }
 
     // Brightness for something standing IN the world at a world-space point (a character
     // vertex), bilinear between cell centres so it grades smoothly across a cave mouth.
@@ -176,7 +196,10 @@ public sealed class TerrainLightField
     }
 
     private float CellBrightness(int gtx, int gty)
-        => KindAt(gtx, gty) == Solid ? ShadeAt(gtx, gty) : Brightness(LightAt(gtx, gty));
+    {
+        byte k = KindAt(gtx, gty);
+        return k == Solid || k == Foliage ? ShadeAt(gtx, gty) : Brightness(LightAt(gtx, gty));
+    }
 
     // Light → on-screen brightness multiplier, with the floor applied.
     public static float Brightness(float light) => MinLight + (1f - MinLight) * light;

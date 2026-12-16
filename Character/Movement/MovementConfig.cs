@@ -247,12 +247,10 @@ public class MovementConfig
     // Structural constants (HingeWeight, hinge scales, anchor leak, SupportReach)
     // stay in code: they are stability/semantics, not feel.
     // Hover clearance above the C-obstacle top surface for the standing fold
-    // (≈ the old spring equilibrium) and for the crouch (0 = resting on it).
-    // 14.8 = the historical 10 + PlayerCharacter.BodyHeightTrim (4.8): the
-    // 2026-09-04 polygon shrink shortened the body from the bottom, and the
-    // hover grew by the same amount so the standing center ride height and
-    // ground-to-head height are unchanged.
-    public float FoldHoverOffset                { get; set; } = 14.8f;
+    // and for the crouch (0 = resting on it). 13.0 + HullBottom (7.2) = 20.2 px
+    // center height (head at 32.2 px, matching SimRunner.StandRest = 20.17 px and
+    // sitting centered in lattice cell 5.5, cleanly below 3-tile ledges at 33 px).
+    public float FoldHoverOffset                { get; set; } = 13.0f;
     public float CrouchHoverOffset              { get; set; } = 0f;
     // Climb band of the LatticePlanner PROTOTYPE oracle (Game1's freeze-frame
     // overlay) — the live engine prices climbs with FoldRiseCost instead.
@@ -292,7 +290,7 @@ public class MovementConfig
     public int   FoldIterations                 { get; set; } = 16;
     // Fold channel authority caps (px/s²) and the leg-servo push fade-out
     // speed (px/s) — see CorrectorChannels for each channel's role.
-    public float FoldLegForce                   { get; set; } = 6000f;
+    public float FoldLegForce                   { get; set; } = 2500f;
     public float FoldDriveForce                 { get; set; } = 3000f;
     // Grip and slip (Plans/MOVEMENT_RESOURCE_MODEL.md §9): above walk speed
     // relative to the floor the feet slip. Slipping, Drive's one cap drops to
@@ -461,6 +459,17 @@ public class MovementConfig
     // (its own weight/inertia) that exists even for a free-hanging block.
     public float PeelGlueCore          { get; set; } = 0.5f;
     public float PeelCrossMaterialEdge { get; set; } = 0.2f;
+    // Directional push-into-blocks breakaway resistance (PullPointEntity.UpdatePeel):
+    // when the pull drives the group's leading cross-section directly INTO solid non-member
+    // tiles (rather than pulling out into open air or lifting at a shallow angle off a
+    // surface), non-eroding compressive resistance is added to the breakaway threshold:
+    //   PeelPushResistance * blockedFrac^1.5 * sqrt(avgNeighborWeight / PeelWeightDirt)
+    //   + PeelPushPerFace * weightedBlockedFaces * blockedFrac
+    // Calibrated against PeelSpringMax (60) so stone/dirt blocks pushed straight into solid
+    // neighbors snap the grip instead of ripping through terrain, while outward and shallow
+    // surface peels stay untouched.
+    public float PeelPushResistance    { get; set; } = 50f;
+    public float PeelPushPerFace       { get; set; } = 8f;
     // Material weights, descending by toughness (rough energy-to-break).
     public float PeelWeightStone { get; set; } = 3.0f;
     public float PeelWeightDirt  { get; set; } = 1.5f;
@@ -482,17 +491,69 @@ public class MovementConfig
     // of sight. Px — an arm's swing, calibrated against the player, not the tile grid.
     // Shapes only where the ball SITS — the throw is the cursor's velocity.
     public float GrabHoldReach       { get; set; } = 64f;
-    // The ball's critically damped tracker toward the pulling point: lag time constant
-    // while the point is in hand, tighter once it has been released (so detach comes
-    // fast), and the cap on the ball's speed in both — which is THE throw-speed cap.
-    public float GrabBallSmoothTime  { get; set; } = 0.08f;
-    public float GrabChaseSmoothTime { get; set; } = 0.05f;
-    public float GrabBallMaxSpeed    { get; set; } = 800f;
+    // ── Block throw (zone-of-control + mass model) ───────────────────────────────
+    // Clod mass = max(1, blocks) * PeelWeight(tileType).
+    //
+    // Inside GrabControlZoneRadius of where the clod spawned (transitioning smoothly
+    // over GrabControlZoneBlend), the clod is very responsive: high acceleration
+    // (GrabControlAccel), tight tracking (GrabControlSmoothTime), zero gravity sag,
+    // and velocity soft-clamped to a low, mass-dependent cap:
+    //   Clamp(GrabBallBaseSpeed * (GrabReferenceMass / mass)^GrabMassSpeedExponent,
+    //         GrabBallMinSpeed, GrabBallMaxSpeed)
+    //
+    // Outside that zone while still held, control transitions fairly sharply to low,
+    // mass-limited acceleration (min(GrabOuterMaxAccel, GrabArmForce / mass)) with
+    // linear drag (GrabOuterDrag) and optional held gravity (GrabHeldGravityScale),
+    // with velocity governed naturally by acceleration & drag up to GrabOuterMaxSpeed.
+    // Releasing LMB transitions into ballistic flight under GrabClodGravityScale.
+    // Experimental auto-throw: when true, breaking a peel group free immediately launches
+    // the clod ballistically instead of entering the held carry phase. Mouse speed at
+    // break-out linearly modulates throw speed from MinSpeedFrac to 1.0 of MaxSpeedForMass
+    // across [0 .. SwipeMaxSpeed], saturating cleanly at 1.0 past SwipeMaxSpeed (where even
+    // a very large clod hits its full ~20-block 45° arc). Mouse movement direction blends
+    // with the com→mouse pull line by VelDirWeight.
+    public bool  GrabAutoThrowOnBreakout    { get; set; } = true;
+    public float GrabAutoThrowSpeedScale    { get; set; } = 1.0f;
+    public float GrabAutoThrowSwipeMaxSpeed { get; set; } = 400f;
+    public float GrabAutoThrowMinSpeedFrac  { get; set; } = 0.25f;
+    public float GrabAutoThrowVelDirWeight   { get; set; } = 0.70f;
+    public float GrabAutoThrowUpBias         { get; set; } = 0.0f;
+    // Reach from the player's body center within which block grab can initiate and admit
+    // cells into the peel group (px; ~5 blocks at 11 px/tile).
+    public float GrabReach                   { get; set; } = 56f;
+    // Brief crater-exit grace window (seconds) at the start of an auto-thrown clod's
+    // flight (5 frames at 60 Hz). Strictly forgives shallow-angle surface-lip grazing near
+    // the origin crater so throws along a floor/wall launch cleanly; driving into solid
+    // walls/floors/ceilings always impacts immediately on the near face.
+    public float GrabClodTerrainGraceSeconds { get; set; } = 0.085f;
+    // Size (in blocks, a charged block counting LobbedAreaProjectile.ChargedBlockWeight
+    // plain ones) at which a thrown clod's hit launches the victim. Under it the hit is a
+    // plain shove with poke-length hitstun: a quick 2-4 block grab chips, a full paint
+    // (7-12 blocks) knocks down.
+    public float GrabClodLaunchMinBlocks     { get; set; } = 6f;
+    public float GrabControlZoneRadius  { get; set; } = 40f;
+    public float GrabControlZoneBlend   { get; set; } = 12f;
+    public float GrabControlSmoothTime  { get; set; } = 0.045f;
+    public float GrabControlAccel       { get; set; } = 14000f;
+    public float GrabBallSmoothTime     { get; set; } = 0.08f;
+    public float GrabChaseSmoothTime    { get; set; } = 0.045f;
+    public float GrabBallMaxSpeed       { get; set; } = 470f;
+    public float GrabBallBaseSpeed      { get; set; } = 420f;
+    public float GrabBallMinSpeed       { get; set; } = 365f;
+    public float GrabReferenceMass      { get; set; } = 6.0f;
+    public float GrabMassSpeedExponent  { get; set; } = 0.12f;
+    public float GrabArmForce           { get; set; } = 5500f;
+    public float GrabOuterMaxAccel      { get; set; } = 2200f;
+    public float GrabOuterDeadband      { get; set; } = 40f;
+    public float GrabOuterDrag          { get; set; } = 2.8f;
+    public float GrabOuterMaxSpeed      { get; set; } = 1200f;
+    public float GrabClodGravityScale   { get; set; } = 1.0f;
+    public float GrabHeldGravityScale   { get; set; } = 0.35f;
+    public float GrabCarrySlowdown      { get; set; } = 0.25f;
     // Detach: the ball lets go of the released point once its velocity has converged to
-    // the point's (|Δv| below GrabCatchSpeed) or after GrabChaseMaxSeconds (the point
-    // outran the speed cap ⇒ the ball flies at the cap).
-    public float GrabCatchSpeed      { get; set; } = 40f;
-    public float GrabChaseMaxSeconds { get; set; } = 0.25f;
+    // the clamped point velocity (|Δv| below GrabCatchSpeed) or after GrabChaseMaxSeconds.
+    public float GrabCatchSpeed         { get; set; } = 40f;
+    public float GrabChaseMaxSeconds    { get; set; } = 0.10f;
     // Cursor-velocity EMA blend per frame (~4 frames of memory at 0.35): the point's
     // hand-off velocity is this, measured on the raw cursor in world space.
     public float GrabSwipeSmoothing  { get; set; } = 0.35f;
@@ -540,6 +601,13 @@ public class MovementConfig
     public float StabStrikeMassScale        { get; set; } = 8f;
     public float StabRestitution            { get; set; } = 0.1f;
     public float StabMinLaunch              { get; set; } = 60f;
+    // Sticky stab: the thrust catches what it hits and carries it on the tip for the rest
+    // of the active window, then throws it (Hitbox.Stick). Off = the old stab, which
+    // launches at StabStrikeSpeed on contact. While carrying, StabStrikeSpeed is only the
+    // contact's STRENGTH (armor, recoil); the victim moves at the tip's real velocity,
+    // and leaves at StabThrowSpeed along the thrust, on top of the attacker's own.
+    public bool  StabSticky                 { get; set; } = true;
+    public float StabThrowSpeed             { get; set; } = 260f;
     public float StabLaunchDecay            { get; set; } = 100f;
     public float StabLaunchImpactMass       { get; set; } = 4f;
     // Restitution the stab's victim meets a wall with (Launch.Bounce): the wall slam pops
@@ -551,13 +619,32 @@ public class MovementConfig
     // 6000): a wriggle against the grip, not an escape. 0 = no control.
     public float PlayerGrabbedDriftAccel    { get; set; } = 6000f;
 
+    // Water physics & swimming (Physics/FluidForces.cs, Character/Movement/SwimmingState.cs).
+    // Minecraft-analogue feel: gentle sink when idle (Buoyancy < 1), viscous + quadratic drag
+    // that cushions falls, directional flow currents, Space/Up to swim up or hop onto a 1-tile
+    // shoreline bank, Down to dive.
+    public float WaterBuoyancy              { get; set; } = 0.82f;
+    public float WaterLinearDrag            { get; set; } = 4.5f;
+    public float WaterQuadraticDrag         { get; set; } = 0.04f;
+    public float WaterCurrentAccel          { get; set; } = 180f;
+    public float WaterSwimAccel             { get; set; } = 520f;
+    public float WaterMaxSwimSpeed          { get; set; } = 48f;
+    public float WaterSwimUpAccel           { get; set; } = 540f;
+    public float WaterMaxSwimUpSpeed        { get; set; } = 85f;
+    public float WaterDiveAccel             { get; set; } = 360f;
+    public float WaterMaxDiveSpeed          { get; set; } = 80f;
+    public float WaterSurfaceHopSpeed       { get; set; } = 155f;
+
     public float PeelWeight(TileType t) => t switch
     {
-        TileType.Stone => PeelWeightStone,
-        TileType.Dirt  => PeelWeightDirt,
-        TileType.Sand  => PeelWeightSand,
-        TileType.Hardened or TileType.Root => PeelWeightHardened,
-        _              => PeelWeightFoam,
+        TileType.Stone or TileType.Cobblestone or TileType.Brick
+            or TileType.Ore or TileType.Magma => PeelWeightStone,
+        TileType.Wood or TileType.Planks      => (PeelWeightStone + PeelWeightDirt) * 0.5f,
+        TileType.Dirt or TileType.Mud         => PeelWeightDirt,
+        TileType.Sand or TileType.Gravel      => PeelWeightSand,
+        TileType.Hardened or TileType.Root
+            or TileType.Obsidian              => PeelWeightHardened,
+        _                                     => PeelWeightFoam,
     };
 
     private static MovementConfig _current = new MovementConfig();

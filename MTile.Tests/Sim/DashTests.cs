@@ -86,8 +86,9 @@ public class DashTests(ITestOutputHelper output)
         var aim = Vector2.Normalize(mouse - t.Pos[Math.Max(0, f - 1)]);
         Assert.True(Vector2.Dot(dir, aim) > 0.98f, $"dash velocity {t.Vel[f]} should point at the cursor");
 
+        // DashState.BurstSpeed = 220 px/s (~37 px over the 10f burst; ~31 px in 9f up-right).
         float travel = t.Pos[f + 9].X - t.Pos[f].X;
-        Assert.True(travel > 40f, $"the burst should carry the body well forward (moved {travel:0.0} px)");
+        Assert.True(travel > 25f, $"the burst should carry the body well forward (moved {travel:0.0} px)");
         Assert.True(t.Pos[f + 9].Y < t.Pos[f].Y, "an up-right dash should rise, not fall, during the burst");
     }
 
@@ -196,8 +197,8 @@ public class DashTests(ITestOutputHelper output)
         var t = Run(Ground(600f), AirStart, new InputScript()
             .For(3, idle).For(1, Chord(mouse)).For(2, idle)
             .For(2, click).For(2, idle)            // released on f8: Click intent mid-dash
-            .For(30, idle)
-            .For(2, click).Forever(idle), 70);     // a click inside the tail
+            .For(18, idle)
+            .For(2, click).Forever(idle), 70);     // a click inside the 22f tail
 
         int dash = t.FirstDash, cut = t.First(nameof(DashSlash));
         output.WriteLine($"dash@{dash} cut@{cut} vel@cut={(cut >= 0 ? t.Vel[cut] : default)}");
@@ -206,8 +207,9 @@ public class DashTests(ITestOutputHelper output)
 
         int end = t.Actions.FindIndex(cut, a => a != nameof(DashSlash));
         Assert.Equal(nameof(RecoveryAction), t.Actions[end]);
-        // The second click (f40) lands inside the ~33f tail: nothing fires before it ends.
-        Assert.DoesNotContain(t.Actions.Skip(end).Take(25), a => a.Contains("Slash"));
+        int tailFrames = SimFrames.FromSeconds(FrameData.DashSlash.EndLag, 1f / 60f);
+        // The second click lands inside DashSlash's recovery tail: nothing fires before it ends.
+        Assert.DoesNotContain(t.Actions.Skip(end).Take(tailFrames - 2), a => a.Contains("Slash"));
     }
 
     [Fact]
@@ -275,6 +277,7 @@ public class DashTests(ITestOutputHelper output)
         Assert.Equal(f, cut.FirstDash);
         Assert.Equal(plain.DashFrames, cut.DashFrames);
         Assert.True(MathF.Abs(plain.Pos[end].X - cut.Pos[end].X) < 1f, "the slice must not cost dash distance");
-        Assert.True(plain.Pos[f + 14].X - plain.Pos[f].X > 75f, "the longer burst should carry ~86 px");
+        // BurstSpeed = 220 px/s over 0.17s + tail carries ~45-55 px over 14 frames.
+        Assert.True(plain.Pos[f + 14].X - plain.Pos[f].X > 42f, "the burst should carry ~48 px at BurstSpeed 220");
     }
 }

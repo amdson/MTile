@@ -57,8 +57,12 @@ public class JumpingState : MovementState
     internal static bool HasLaunchSource(EnvironmentContext ctx, PlayerAbilityState abilities)
         => HasGroundSource(ctx) || TryCornerLaunch(ctx, abilities, out _);
 
-    // Feet planted: the Legs probe. WallJumpingState yields to it.
-    internal static bool HasGroundSource(EnvironmentContext ctx) => ctx.Legs;
+    // Feet planted: the Legs probe, or an active avalanche ride whose moving
+    // crest (or just-committed surface) is still underneath the body.
+    // WallJumpingState yields to it.
+    internal static bool HasGroundSource(EnvironmentContext ctx)
+        => ctx.Legs
+        || (ctx.PreviousState(0) is TerrainCarriedState && TerrainCarriedState.HasRideSurface(ctx));
 
     // A corner the body's hands hold — the hang, or a climb's lip — within arm's
     // reach counts as a push-off point. Both publish it as sim state in
@@ -75,7 +79,8 @@ public class JumpingState : MovementState
     }
 
     public override bool CheckConditions(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)
-        => vars.JumpHoldFrames > 0 || ctx.Body.Velocity.Y < vars.JumpSourceVy;
+        => !abilities.Combat.GuardRecoilJumpLocked
+        && (vars.JumpHoldFrames > 0 || ctx.Body.Velocity.Y < vars.JumpSourceVy);
 
     public override void Enter(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)
     {
@@ -147,7 +152,7 @@ public class DoubleJumpingState : MovementState
 {
     public override int ActivePriority => MovementPriorities.DoubleJumpActive;
     public override int PassivePriority => MovementPriorities.DoubleJumpPassive;
-    public override MovementResource Uses => MovementResource.Legs | MovementResource.Hands;
+    public override MovementResource Uses => MovementResource.Air | MovementResource.Hands;
     public override MovementCapability RequiredCapabilities => MovementCapability.Jump;
     public override AnimTag AnimationTag => AnimTag.DoubleJump;
 
@@ -165,7 +170,8 @@ public class DoubleJumpingState : MovementState
 
     public override bool CheckConditions(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)
     {
-        return !vars.JumpReleased && vars.TimeInState < MovementConfig.Current.DoubleJumpMaxHoldTime;
+        return !abilities.Combat.GuardRecoilJumpLocked
+            && !vars.JumpReleased && vars.TimeInState < MovementConfig.Current.DoubleJumpMaxHoldTime;
     }
 
     public override void Enter(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)
@@ -402,8 +408,10 @@ public class CoveredJumpState : MovementState
             // Walk toward the open side, preserving entry speed (WalkAccel·dt ≈ MaxWalkSpeed ⇒ a
             // from-standstill press leaves the overhang in one frame). The Under ramp's redirect
             // (in StepSwept) handles the head if the body rises into the overhang's bottom edge.
+            var m = ctx.Modifiers;
             float along = vars.OpenDir * ctx.Body.Velocity.X;
-            slideForce.X += vars.OpenDir * AirControl.SoftClampVelocity(along, vars.SlideSpeed, cfg.WalkAccel, ctx.Dt);
+            slideForce.X += vars.OpenDir * AirControl.SoftClampVelocity(
+                along, vars.SlideSpeed * m.MaxWalkSpeed, cfg.WalkAccel * m.WalkAccel, ctx.Dt);
             ctx.Body.AppliedForce = slideForce;
             ApplyAmbient(ctx, ref vars, FoldProfile.None);
             return;
@@ -413,11 +421,15 @@ public class CoveredJumpState : MovementState
         vars.JumpHoldTime += ctx.Dt;
         if (!ctx.Input.Space) vars.JumpReleased = true;
 
+        var mj = ctx.Modifiers;
         var force = Vector2.Zero;
         force.Y += cfg.JumpHoldForce;
         if (vars.JumpHoldTime <= ctx.Dt)
             force.Y += cfg.JumpInitForce;
-        force.X += AirControl.Apply(ctx, cfg.AirAccel, cfg.MaxAirSpeed, cfg.AirDrag);
+        force.X += AirControl.Apply(ctx,
+            cfg.AirAccel    * mj.AirAccel,
+            cfg.MaxAirSpeed * mj.MaxAirSpeed,
+            cfg.AirDrag     * mj.AirDrag);
 
         ctx.Body.AppliedForce = force;
 

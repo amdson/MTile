@@ -99,6 +99,16 @@
           "Rotation": 0,
           "Stretch": 0.08489722
         }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
+        }
       ]
     },
     {
@@ -177,6 +187,16 @@
           "Bone": "hip_r",
           "Rotation": 0,
           "Stretch": 0.10282886
+        }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
         }
       ]
     },
@@ -259,6 +279,16 @@
           "Rotation": 0,
           "Stretch": 0.21761018
         }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
+        }
       ]
     },
     {
@@ -338,6 +368,16 @@
           "Bone": "hip_r",
           "Rotation": 0,
           "Stretch": 0.3162729
+        }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
         }
       ]
     },
@@ -419,6 +459,16 @@
           "Rotation": 0,
           "Stretch": 0.2901721
         }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
+        }
       ]
     },
     {
@@ -498,6 +548,16 @@
           "Rotation": 0,
           "Stretch": 0.18694484
         }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
+        }
       ]
     },
     {
@@ -576,6 +636,16 @@
           "Rotation": 0,
           "Stretch": 0.0736171
         }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
+        }
       ]
     },
     {
@@ -650,6 +720,16 @@
           "Bone": "hip_r",
           "Rotation": 0,
           "Stretch": 0.10472119
+        }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
         }
       ]
     },
@@ -727,6 +807,16 @@
           "Bone": "hip_r",
           "Rotation": 0,
           "Stretch": 0.08489722
+        }
+      ],
+      "Additions": [
+        {
+          "Name": "com",
+          "Kind": "Point",
+          "Px": 0,
+          "Py": -22.3,
+          "Dx": 0,
+          "Dy": 0
         }
       ]
     }

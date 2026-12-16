@@ -186,6 +186,18 @@ public enum EntityKind
     TutorialDart,
     TutorialGrapeshot,    // slow-charging launcher: a guard-breaking fan that terrain stops
     TutorialPellet,
+
+    // Hopshot — two-phase skirmisher: hops to a firing spot (creeping between hops),
+    // then fires a fast burst. See Entities/Enemies/Types/HopshotEnemy.cs.
+    // Spawn it on the "hopshot" stage. HopshotBolt is its round (bursts on blocks).
+    Hopshot,
+    HopshotBolt,
+
+    // Player-summoned Minecraft-style timed explosive (RMB -> LMB in open air):
+    // falls under gravity, pulses white ominously, can be batted around weakly by
+    // either player, and detonates after a fuse to crater terrain and hurt everyone.
+    // See Entities/TntExplosive.cs.
+    TntExplosive,
 }
 
 public static class EntityKinds

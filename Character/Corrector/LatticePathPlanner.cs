@@ -73,7 +73,7 @@ public sealed class LatticePathPlanner
     // LatticePathPlannerTests' OneWideHole_* test guards it. Body-relative
     // px, deliberately independent of Chunk.TileSize.
     public const float Clearance = 0.25f;
-    private const float LateralTieBreak = 0.05f;   // per px perpendicular to u — an ε, not a knob
+    private const float LateralTieBreak = 0.05f;   // ray-distance tie-break scale (normalized by L) — an ε, not a knob
 
     // ── Primitive offset table (§3.3): |dx|,|dy| ≤ Radius, gcd = 1 ───────────
     // Each offset carries the cells its segment crosses (conservative
@@ -206,7 +206,8 @@ public sealed class LatticePathPlanner
     // inside an obstacle with no not-behind free neighbour, degenerate window).
     public int Solve(ChunkMap chunks, Polygon body, Vector2 seed, Vector2 vel,
                      Vector2 u, bool hover, float hoverOffset, float riseCost, float recoverCost,
-                     CoastSample[] outPath, out float cost, out bool bonk)
+                     CoastSample[] outPath, out float cost, out bool bonk,
+                     float lookahead = 0f)
     {
         cost = 0f; bonk = false;
         LastReach = 0; LastBonk = false; LastCost = 0f;
@@ -217,7 +218,7 @@ public sealed class LatticePathPlanner
         float cosTheta = Math.Clamp(cfg.LatticeConeCos, 0.05f, 0.99f);
         int   perTile  = Math.Clamp(cfg.LatticeCellsPerTile, 2, 8);
         _cell = (float)Chunk.TileSize / perTile;
-        float L = cfg.LatticeLookaheadPx;
+        float L = lookahead > 0f ? lookahead : cfg.LatticeLookaheadPx;
 
         // Admitted offsets under the cone (§3.3). The cone is nearly 90° by
         // default (cosθ 0.05): every forward offset in the table is an edge and
@@ -308,6 +309,17 @@ public sealed class LatticePathPlanner
         // few nodes of rise/hover cost instead of being swept to the box.
         float bound = cfg.LatticeProgressWeight * L;
         float wHover = cfg.LatticeHoverWeight, wSeed = cfg.LatticeSeedWeight;
+        // Per-px-of-path tie-break on perpendicular distance from the intent
+        // ray (seed + t·u), normalized by L so its total over a full horizon
+        // stays O(LateralTieBreak·L) — negligible against every priced term
+        // (progress w_prog·L, hover, rise). Measuring distance from the ray
+        // rather than edge |Δperp| matters whenever an obstacle (e.g. a
+        // ceiling under a forward jump) forces the goal off the u-ray:
+        // Σ|Δperp| is path-independent for any monotone excursion, so DP
+        // p-order tie-breaking placed all sideways (even downward) travel at
+        // the start and deferred the rise to the far rim forever. Integrating
+        // |perp| along the path hugs u until the obstacle is actually reached.
+        float wRay = LateralTieBreak / L;
         Vector2 vHat = vel.LengthSquared() > 1f ? Vector2.Normalize(vel) : Vector2.Zero;
         for (int i = 0; i < reachCount; i++) _dp[_order[i]] = float.PositiveInfinity;
         _dp[seedIdx] = 0f; _parent[seedIdx] = -1;
@@ -320,6 +332,8 @@ public sealed class LatticePathPlanner
             int nx = n % _w, ny = n / _w;
             bool atSeed = n == seedIdx;
             int forced = ForcedOffset(nx, ny);
+            float perpN = ((nx - _seedCx) * uPerp.X + (ny - _seedCy) * uPerp.Y) * _cell;
+            float absPerpN = MathF.Abs(perpN);
             for (int a = 0; a < _admittedCount; a++)
             {
                 if (forced >= 0 && a != forced) continue;        // seed run
@@ -347,13 +361,10 @@ public sealed class LatticePathPlanner
                 float rise = MathF.Max(0f, -o.Dy) * _cell, over = rise;
                 if (hover && !float.IsPositiveInfinity(_floorBelow[m]) && !float.IsPositiveInfinity(_floorBelow[n]))
                     over = Math.Clamp(MathF.Max(_floorBelow[n] + rise, _floorBelow[m]) - hoverOffset - _cell, 0f, rise);
+                float perpM = perpN + (o.Dx * uPerp.X + o.Dy * uPerp.Y) * _cell;
                 float c = dn
                     + wRise * over + wRecover * (rise - over)
-                    // Tie-break on excursion perpendicular to u: with hover off
-                    // and rise free every route up costs the same, and the DP
-                    // would zigzag a straight-up jump sideways. Negligible
-                    // against every priced term (a 48 px drop costs 2.4).
-                    + LateralTieBreak * MathF.Abs(o.Dx * uPerp.X + o.Dy * uPerp.Y) * _cell;
+                    + wRay * 0.5f * (absPerpN + MathF.Abs(perpM)) * (o.Len * _cell);
                 if (hover && !float.IsPositiveInfinity(_floorBelow[m]))
                 {
                     float dev = _floorBelow[m] - hoverOffset;

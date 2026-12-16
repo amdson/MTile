@@ -40,7 +40,7 @@ public class Game1 : Game
     // local player's input feeds the session, remote packets arrive via _net, and the
     // session predicts/rolls back to stay in sync. _localInput is the sample the
     // session pulls each step (set at the top of Update). Null ⇒ offline play.
-    private readonly NetSetup _net;
+    private NetSetup _net;   // swapped by BeginMatch
     private MTile.Net.RollbackSession _session;
     private PlayerInput _localInput;
 
@@ -55,6 +55,83 @@ public class Game1 : Game
     // which is the desktop default.
     public string StageOverride { get; set; }
 
+    // Quick-match scoring (MatchRules.cs, Plans/QUICK_MATCH_PLAN.md §4) for the sim built in
+    // Initialize; same contract as StageOverride (set before Run()). BeginMatch takes its
+    // own rules. Every later LoadStage (F5, a stage exit) reuses the current rules.
+    public MatchRules MatchRulesOverride { get; set; }
+    private MatchRules _matchRules;
+    private MatchTracker _match;
+    // Which bot drives P2 offline: null = the stage's / config's choice (the Initialize
+    // path), "" = none, else a BotRoster name. Set by BeginMatch.
+    private string _botChoice;
+
+    // Score, clock and end-of-match state of the running game (default when no rules).
+    public MatchView Match
+    {
+        get
+        {
+            if (_match == null) return default;
+            _match.Update();
+            return _match.View;
+        }
+    }
+
+    // True while Update runs: a BeginMatch from inside it (an event handler) is deferred.
+    private bool _inUpdate;
+    private (NetSetup Net, string Stage, MatchRules Rules, string Bot)? _pendingBegin;
+
+    // Swap the running game onto a fresh sim IN PLACE (no new Game1 / GraphicsDevice).
+    // net null = offline; bot null/"" = no bot (offline only; a solo game). Takes effect
+    // immediately, or at the start of the next Update if called from inside Update.
+    public void BeginMatch(NetSetup net, string stage, MatchRules rules, string bot)
+    {
+        if (_inUpdate) { _pendingBegin = (net, stage, rules, bot); return; }
+        ApplyBeginMatch(net, stage, rules, bot);
+    }
+
+    private void ApplyBeginMatch(NetSetup net, string stageName, MatchRules rules, string bot)
+    {
+        _pendingBegin = null;
+        var stage = Stages.Get(stageName);
+
+        // Drop the old session and every piece of per-match netcode/HUD state.
+        _session             = null;
+        _net                 = net;
+        _localInput          = default;
+        _netAlert            = null;
+        _netAlertColor       = Color.OrangeRed;
+        _netLastFrame        = -1;
+        _netFirstDesyncFrame = -1;
+        _lastP1Input = _lastP2Input = default;
+
+        // Offline dev modes that would otherwise outlive the old sim. Creative edits and
+        // recorder playback mutate a sim outside Step; a paused stepper would freeze it.
+        if (_creative.Active) _creative.Toggle(_camera, _config.CameraZoom * _dpiScale);
+        _recorder.Discard();
+        _stepper.Reset();
+
+        // Sim-affecting process state. Desktop hot-reload mutates MovementConfig.Current
+        // at arbitrary moments: off for a networked match, back on for offline play, and
+        // the file is re-read once so both peers start from what is on disk. A freeze-frame
+        // scenario steps the sim on load, which a peer would never see.
+        bool online = net != null;
+        if (_movementConfigWatcher != null) _movementConfigWatcher.EnableRaisingEvents = !online;
+        if (_refClipWatcher != null)        _refClipWatcher.EnableRaisingEvents        = !online;
+        if (online && _movementConfigWatcher != null)
+            MovementConfig.Load(Path.GetFullPath("configs/movement_config.json"));
+        if (online) _config.FreezeFrame = false;
+
+        // Players: a networked match always has two; offline, P2 exists only for a bot.
+        _botChoice = online ? "" : (bot ?? "");
+        _config.SpawnSecondPlayer = online || _botChoice.Length > 0;
+        _matchRules = rules;
+
+        LoadStage(stage);   // new sim + rules, bot, input log, presentation hooks, slow-mo, _simAccum
+        if (online) CreateSession();
+        _match = new MatchTracker(_sim, _session);
+        _camera.Position = LocalPlayer.Body.Position;
+    }
+
     // Optional override of game_config's "SpawnSecondPlayer", same contract as
     // StageOverride (set before Run()). The web host passes false so a solo browser
     // game has no bot-driven P2; a networked match still forces the second player on.
@@ -66,6 +143,35 @@ public class Game1 : Game
 
     // Set (browser only) when the player asks to quit — Escape / gamepad Back.
     public bool ExitRequested { get; private set; }
+
+    // Host-side browser UX hooks (render/UI only — never feed into sim determinism):
+    //   SuppressInput        — while a browser overlay (e.g. Controls help) is open, poll
+    //                          neutral input so clicks/keys on the overlay don't act in-game
+    //                          and Escape closes the overlay instead of exiting the match.
+    //   OnNetDesync          — (firstDesyncFrame, ours, theirs, totalReports) for web desync UI.
+    //   OnNetStallTimeout    — (confirmedFrame) when rollback stalls past StallTimeoutSteps.
+    //   OnNetStallRecovered  — fired when the sim advances again after a stall timeout.
+    public bool SuppressInput { get; set; }
+    public event Action<int, ulong, ulong, int> OnNetDesync;
+    public event Action<int> OnNetStallTimeout;
+    public event Action OnNetStallRecovered;
+
+    public bool AudioMuted => _audio.Mixer.Muted;
+    public void SetAudioMuted(bool muted)
+    {
+        if (_audio.Mixer.Muted == muted) return;
+        _audio.Mixer.Muted = muted;
+        if (muted) _audio.StopAll();
+        Toast(muted ? "audio muted" : "audio on");
+    }
+
+    public readonly record struct NetStatsSnapshot(
+        int Frame, int Rollbacks, int Stalls, int Desyncs, int FirstDesyncFrame, int WorstRollbackDepth);
+
+    public NetStatsSnapshot NetStats => _session == null
+        ? default
+        : new NetStatsSnapshot(_session.Frame, _session.RollbackCount, _session.StallCount,
+                               _session.DesyncCount, _netFirstDesyncFrame, _session.WorstRollbackDepth);
 
     private readonly Camera _camera = new();
     private IBackdrop _background;
@@ -93,6 +199,7 @@ public class Game1 : Game
     private GlowTrailField _glowField;
     private AttackGlowSystem _attackGlow;
     private SpriteAttachmentRenderer _attachments;
+    private readonly TelegraphList _playerTelegraphScratch = new(32);
     private SpriteSheetLibrary _sheets;
     private VfxPlayer _vfx;
     private CharacterElements _elements;   // always-on character elements (cloaks…)
@@ -116,6 +223,7 @@ public class Game1 : Game
     // can reference them (C# runs field initializers in declaration order).
     private readonly HitFeelSystem _hitFeel;
     private readonly HitFlashSystem _hitFlash = new();
+    private readonly KoSlowMoController _koSlowMo = new();
     private int _devToneSeq;
     // Cursor trail — a fading ribbon trailing the world-space mouse position.
     private readonly Trail _cursorTrail = new(capacity: 24, lifetime: 0.22f);
@@ -178,10 +286,10 @@ public class Game1 : Game
         if (HighDpiHook == null || !_config.HighDpi) return;
         var client = HighDpiPointsHook?.Invoke() ?? Window.ClientBounds.Size;
         if (client.X <= 0 || client.Y <= 0) return;
-        if (client != _dpiClient)
+        float scale = MathF.Max(1f, HighDpiHook());
+        if (client != _dpiClient || scale != _dpiScale)
         {
             _dpiClient = client;
-            float scale = MathF.Max(1f, HighDpiHook());
             if (scale != _dpiScale)
             {
                 if (!_creative.Active) _camera.Zoom = _camera.Zoom / _dpiScale * scale;
@@ -192,9 +300,9 @@ public class Game1 : Game
                     + $"{(int)MathF.Round(client.X * _dpiScale)}x{(int)MathF.Round(client.Y * _dpiScale)} "
                     + $"for a {client.X}x{client.Y} window");
         }
-        if (_dpiScale == 1f) return;
         // Re-asserted every frame: the framework resets the backbuffer to the points
-        // size whenever the window reports a resize.
+        // size whenever the window reports a resize (and we also resize cleanly when
+        // moving from 2x back to 1x or resizing a 1x browser viewport).
         int w = (int)MathF.Round(client.X * _dpiScale), h = (int)MathF.Round(client.Y * _dpiScale);
         var pp = GraphicsDevice.PresentationParameters;
         if (pp.BackBufferWidth == w && pp.BackBufferHeight == h) return;
@@ -237,6 +345,17 @@ public class Game1 : Game
     // order) for the HUD and the camera. Null in ordinary play.
     private readonly FightRecord _fight;
     private readonly EnemyEntity[] _fightBots;
+    // Duel replay viewer (`MTile.Desktop -- --duel Fights/<name>.duel`): plays back
+    // an 8 Hz duel log frame-for-frame on both P1 and P2.
+    private readonly DuelReplay _duelReplay;
+    // Match replay (Recording/InputTake.cs). _inputLog collects every stepped input pair
+    // since the stage loaded, so Ctrl+S can save the match so far; _inputReplay is a saved
+    // one being re-simulated (`--replay <file>`).
+    private readonly InputTake _inputLog = new();
+    private readonly InputTake _inputReplay;
+    private bool _inputReplayDone;
+    private bool _duelReplayDone;
+    private PlayerInput _lastP1Input;
     private string _configPath;
     private KeyboardState _prevKeys;
     private string _toast;
@@ -261,7 +380,8 @@ public class Game1 : Game
     private bool _probeSlow, _shownSlow;
     private int  _probeFrames;
 
-    public Game1(string configPath = null, string fightPath = null)
+    public Game1(string configPath = null, string fightPath = null, string duelReplayPath = null,
+                 string inputReplayPath = null)
     {
         // Load game config before the GraphicsDeviceManager finalizes so window
         // prefs take effect on the first frame. The path may be a CLI-selected
@@ -272,6 +392,9 @@ public class Game1 : Game
         _configPath = configPath ?? "configs/game_config.json";
         _config = GameConfig.Load(File.Exists(_configPath)
             ? Path.GetFullPath(_configPath) : _configPath);
+        if ((OperatingSystem.IsBrowser() || string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MTILE_VFX_STYLE"))) &&
+            VfxVariants.TryParseStyle(_config.VfxStyle, out var configuredVfxStyle))
+            VfxVariants.Style = configuredVfxStyle;
 
         // Fight viewer: the saved bout becomes a stage (same terrain, spawn and populate
         // the arena scored it with), registered so F5 reloads it like any other.
@@ -283,16 +406,33 @@ public class Game1 : Game
             _config.Stage = "fight";
             Console.WriteLine("[fight] " + _fight.Summary());
         }
+        else if (duelReplayPath != null)
+        {
+            _duelReplay = DuelReplay.Load(duelReplayPath);
+            var replayStage = _duelReplay.ResolveStage();
+            _config.Stage = replayStage.Name;
+            _config.SpawnSecondPlayer = true;
+            Console.WriteLine($"[duel] loaded {duelReplayPath}: arena={_duelReplay.Arena} turns={_duelReplay.TurnCount} frames={_duelReplay.TotalFrames}");
+        }
+        else if (inputReplayPath != null)
+        {
+            _inputReplay = InputTake.Load(inputReplayPath);
+            _config.Stage = _inputReplay.Stage;
+            _config.SpawnSecondPlayer = _inputReplay.HasSecond;
+            Console.WriteLine($"[replay] loaded {inputReplayPath}: stage={_inputReplay.Stage} frames={_inputReplay.Steps.Count}"
+                              + (_inputReplay.Tainted ? " (recorded with creative-mode edits: may not reproduce)" : ""));
+        }
         _camera.Zoom = _config.CameraZoom;
         _hitFeel = new HitFeelSystem(_particles, _camera);
 
+        bool desktopFullscreen = _config.Fullscreen && !OperatingSystem.IsBrowser();
         _graphics = new GraphicsDeviceManager(this)
         {
             PreferredBackBufferWidth  = _config.WindowWidth,
             PreferredBackBufferHeight = _config.WindowHeight,
-            IsFullScreen              = _config.Fullscreen,
+            IsFullScreen              = desktopFullscreen,
         };
-        if (_config.Fullscreen)
+        if (desktopFullscreen)
         {
             // Borderless fullscreen at the desktop resolution. The default (hardware
             // mode switch) tries to change the MONITOR to the backbuffer size; arbitrary
@@ -447,52 +587,60 @@ public class Game1 : Game
         if (!string.IsNullOrEmpty(BotOpponentOverride)) _config.BotOpponent = BotOpponentOverride;
         if (_net != null) _config.SpawnSecondPlayer = true;
 
+        _matchRules = MatchRulesOverride;
         LoadStage(stage);
         BootMark("stage/sim built");
 
-        if (_net != null)
-        {
-            // Drive a RollbackSession over the transport. pollLocal returns the input
-            // sampled at the top of Update; send encodes packets onto the wire.
-            _session = new MTile.Net.RollbackSession(
-                _sim, _net.LocalPlayerIndex,
-                _ => _localInput,
-                pkt => _net.Send(MTile.Net.InputCodec.Encode(in pkt)));
-            // The desync guard had no subscriber anywhere in the codebase, so a
-            // divergence incremented a counter nobody read: the peers drifted apart on
-            // screen with nothing said in the log. Reporting it is the minimum; recovery
-            // is still open (Plans/INTERNET_READY_PLAN.md).
-            // The stall gate refuses to advance past a frame it could no longer correct,
-            // which is right, but an unreachable peer then looks like a freeze. Say which.
-            _session.OnStallTimeout = confirmed =>
-            {
-                Console.WriteLine($"[net] STALLED {MTile.Net.RollbackSession.StallTimeoutSteps} " +
-                                  $"steps waiting on the peer past frame {confirmed} — " +
-                                  "connection is likely gone.");
-                // Amber, and clearable: unlike a desync this can resolve on its own if
-                // the peer comes back, so Update drops it once the sim advances again.
-                if (_netFirstDesyncFrame < 0)
-                {
-                    _netAlert = "WAITING FOR PEER - no input past frame " + confirmed;
-                    _netAlertColor = Color.Orange;
-                }
-            };
-            _session.OnDesync = (frame, ours, theirs) =>
-            {
-                Console.WriteLine($"[net] DESYNC frame={frame} ours={ours:x16} " +
-                                  $"theirs={theirs:x16} count={_session.DesyncCount} " +
-                                  $"rollbacks={_session.RollbackCount}");
-                // Only the FIRST frame is diagnostic — every later one is downstream of
-                // it — so name that frame and then just count. Outranks a stall banner
-                // and is never cleared: there is no recovery path to clear it for.
-                if (_netFirstDesyncFrame < 0) _netFirstDesyncFrame = frame;
-                _netAlert = $"DESYNC since frame {_netFirstDesyncFrame} - players are in " +
-                            $"different worlds ({_session.DesyncCount} reports)";
-                _netAlertColor = Color.OrangeRed;
-            };
-        }
+        if (_net != null) CreateSession();
+        _match = new MatchTracker(_sim, _session);
 
         base.Initialize();
+    }
+
+    // Build the RollbackSession for _net over the current _sim (Initialize and BeginMatch).
+    private void CreateSession()
+    {
+        // Drive a RollbackSession over the transport. pollLocal returns the input
+        // sampled at the top of Update; send encodes packets onto the wire.
+        var net = _net;   // bound to this session's own transport, not whatever _net becomes
+        _session = new MTile.Net.RollbackSession(
+            _sim, net.LocalPlayerIndex,
+            _ => _localInput,
+            pkt => net.Send(MTile.Net.InputCodec.Encode(in pkt)));
+        // The desync guard had no subscriber anywhere in the codebase, so a
+        // divergence incremented a counter nobody read: the peers drifted apart on
+        // screen with nothing said in the log. Reporting it is the minimum; recovery
+        // is still open (Plans/INTERNET_READY_PLAN.md).
+        // The stall gate refuses to advance past a frame it could no longer correct,
+        // which is right, but an unreachable peer then looks like a freeze. Say which.
+        _session.OnStallTimeout = confirmed =>
+        {
+            Console.WriteLine($"[net] STALLED {MTile.Net.RollbackSession.StallTimeoutSteps} " +
+                              $"steps waiting on the peer past frame {confirmed} — " +
+                              "connection is likely gone.");
+            // Amber, and clearable: unlike a desync this can resolve on its own if
+            // the peer comes back, so Update drops it once the sim advances again.
+            if (_netFirstDesyncFrame < 0)
+            {
+                _netAlert = "WAITING FOR PEER - no input past frame " + confirmed;
+                _netAlertColor = Color.Orange;
+            }
+            OnNetStallTimeout?.Invoke(confirmed);
+        };
+        _session.OnDesync = (frame, ours, theirs) =>
+        {
+            Console.WriteLine($"[net] DESYNC frame={frame} ours={ours:x16} " +
+                              $"theirs={theirs:x16} count={_session.DesyncCount} " +
+                              $"rollbacks={_session.RollbackCount}");
+            // Only the FIRST frame is diagnostic — every later one is downstream of
+            // it — so name that frame and then just count. Outranks a stall banner
+            // and is never cleared: there is no recovery path to clear it for.
+            if (_netFirstDesyncFrame < 0) _netFirstDesyncFrame = frame;
+            _netAlert = $"DESYNC since frame {_netFirstDesyncFrame} - players are in " +
+                        $"different worlds ({_session.DesyncCount} reports)";
+            _netAlertColor = Color.OrangeRed;
+            OnNetDesync?.Invoke(_netFirstDesyncFrame, ours, theirs, _session.DesyncCount);
+        };
     }
 
     // Transient HUD line for the stage save/reload hotkeys (drawn in Draw, gold).
@@ -510,6 +658,14 @@ public class Game1 : Game
         if (n > 0) return sum / n;
         foreach (var e in _fight.Entries) { sum += new Vector2(e.X, e.Y); n++; }
         return n > 0 ? sum / n : _sim.Player.Body.Position;
+    }
+
+    private Vector2 DuelCameraTarget()
+    {
+        var p1 = _sim.Player.Body.Position;
+        if (_sim.SecondaryPlayers.Count == 0) return p1;
+        var p2 = _sim.SecondaryPlayers[0].Player.Body.Position;
+        return (p1 + p2) * 0.5f;
     }
 
     // Creative Ctrl+S: write the edited terrain back into the active stage's level file
@@ -562,25 +718,61 @@ public class Game1 : Game
         Console.WriteLine("[stage] " + msg);
     }
 
+    // Ctrl+S (GameRecorder): write the match so far as an input replay. Returns the HUD line.
+    private string SaveMatchReplay()
+    {
+        if (_inputLog.Steps.Count == 0) return null;
+        string path = InputTake.DefaultPath();
+        try
+        {
+            _inputLog.Save(path, _sim.Frame, _sim.Checksum());
+            return $"saved match replay ({_inputLog.Steps.Count} frames{(_inputLog.Tainted ? ", creative edits: may not reproduce" : "")}) -> {path}";
+        }
+        catch (Exception ex) { return $"match replay save FAILED: {ex.Message}"; }
+    }
+
     // (Re)build the deterministic sim from a stage. Called at startup and by the F5
     // stage-reload hotkey (offline only — a RollbackSession holds a sim reference,
     // so reload/save hotkeys are gated off when _session exists).
     private void LoadStage(Stage stage)
     {
         _sim = new Simulation(_config, stage);
+        _sim.Rules = _matchRules;   // before any Step (ApplyFreezeFrame below steps)
+        _match = new MatchTracker(_sim);   // replaced by a session-backed one when networked
         _activeStage = stage.Name;
         _creative.ResetHistory();
         _simAccum = 0f;
-        // Fight viewer: record from frame 0 so the whole bout is scrubbable (Ctrl+P).
-        if (_fight != null) _recorder.StartRecording();
-
-        // Offline only: if the stage spawned a second player, spoof its input with a bot.
-        // The stage may pick the bot (Stage.BotOpponent, else GameConfig.BotOpponent) and
-        // slow its attacks (Stage.BotAttackCooldownScale; Net/Bot/AttackPacing.cs).
-        _botInput = _net == null && _sim.SecondaryPlayers.Count > 0 && !stage.IdleSecondary
-            ? MTile.Net.BotRoster.Create(stage.BotOpponent ?? _config.BotOpponent, 0, 1234)
-            : null;
-        if (_botInput is MTile.Net.IAttackPacedBot paced) paced.AttackCooldownScale = stage.BotAttackCooldownScale;
+        // Fight / duel replay viewer: record from frame 0 so the bout is scrubbable (Ctrl+P).
+        if (_fight != null || _duelReplay != null || _inputReplay != null) _recorder.StartRecording();
+        if (_inputReplay != null)
+        {
+            _inputReplay.Rewind();
+            _inputReplayDone = false;
+            _botInput = null;
+        }
+        else if (_duelReplay != null)
+        {
+            _duelReplay.Bind(_sim);
+            _duelReplayDone = false;
+            _botInput = null;
+        }
+        else
+        {
+            // Offline only: if the stage spawned a second player, spoof its input with a bot.
+            // The stage may pick the bot (Stage.BotOpponent, else GameConfig.BotOpponent) and
+            // slow its attacks (Stage.BotAttackCooldownScale; Net/Bot/AttackPacing.cs).
+            // On a stage with a void (Stage.VoidY) "Apex" means its island version, which
+            // knows the drop kills it; stock Apex walks off the rim.
+            string botName = _botChoice ?? stage.BotOpponent ?? _config.BotOpponent;
+            if (botName == "Apex" && stage.VoidY != null) botName = "ApexIsland";
+            _botInput = _net == null && _sim.SecondaryPlayers.Count > 0 && !stage.IdleSecondary
+                        && botName != ""
+                ? MTile.Net.BotRoster.Create(botName, 0, 1234)
+                : null;
+            if (_botInput is MTile.Net.IAttackPacedBot paced) paced.AttackCooldownScale = stage.BotAttackCooldownScale;
+        }
+        if (_inputReplay == null)
+            _inputLog.Reset(stage.Name, _sim.SecondaryPlayers.Count > 0, _botInput != null);
 
         // Cosmetic feedback hooks. The sim raises these during Step; they land in the
         // presentation log rather than spawning particles on the spot, because Step runs
@@ -591,22 +783,47 @@ public class Game1 : Game
         _motionFx?.Clear();
         _vfx?.Clear();
         _bossBars.Clear();
+        _hud?.Clear();
+        _koSlowMo.Reset();
         _elements?.Clear();
         _audio.StopAll();  // and no voice should survive into a different world
-        _sim.OnPlayerRespawn += pos =>
-            _events.Emit(_sim.Frame, new PresentationId(PresentationKind.PlayerRespawn), pos);
-        _sim.Chunks.OnTileBroken += (pos, type) =>
+        _sim.OnPlayerKo += (playerIndex, pos) =>
+        {
+            var victim = playerIndex == 0
+                ? _sim.Player
+                : (playerIndex - 1 < _sim.SecondaryPlayers.Count ? _sim.SecondaryPlayers[playerIndex - 1].Player : null);
+            var dir = victim?.Combat?.LastHitDir ?? Vector2.Zero;
+            int payload = dir.LengthSquared() > 1e-4f
+                ? (int)MathF.Round(MathF.Atan2(dir.Y, dir.X) * 1000f)
+                : 0;
+            _events.Emit(_sim.Frame, new PresentationId(PresentationKind.PlayerKo, playerIndex), pos, payload);
+        };
+        _sim.OnPlayerRespawn += (playerIndex, pos) =>
+            _events.Emit(_sim.Frame, new PresentationId(PresentationKind.PlayerRespawn, playerIndex), pos);
+        _sim.Chunks.OnTileBrokenImpact += (pos, type, dir, intensity) =>
             _events.Emit(_sim.Frame,
                          new PresentationId(PresentationKind.TileBreak,
                                             (int)MathF.Floor(pos.X / Chunk.TileSize),
                                             (int)MathF.Floor(pos.Y / Chunk.TileSize)),
-                         pos, (int)type);
+                         pos, (int)type, dir, intensity);
         _sim.Chunks.OnTilePlaced += (pos, type) =>
             _events.Emit(_sim.Frame,
                          new PresentationId(PresentationKind.TilePlace,
                                             (int)MathF.Floor(pos.X / Chunk.TileSize),
                                             (int)MathF.Floor(pos.Y / Chunk.TileSize)),
                          pos, (int)type);
+        _sim.Chunks.OnThornGrow += (pos, kind) =>
+            _events.Emit(_sim.Frame,
+                         new PresentationId(PresentationKind.ThornGrow,
+                                            (int)MathF.Floor(pos.X / Chunk.TileSize),
+                                            (int)MathF.Floor(pos.Y / Chunk.TileSize)),
+                         pos, kind);
+        _sim.Chunks.OnThornCrumble += (pos, type, stage) =>
+            _events.Emit(_sim.Frame,
+                         new PresentationId(PresentationKind.ThornCrumble,
+                                            (int)MathF.Floor(pos.X / Chunk.TileSize),
+                                            (int)MathF.Floor(pos.Y / Chunk.TileSize)),
+                         pos, (int)type | (stage << 8));
         // Entity ids are World-minted and restored with it, so (frame, id) is the same
         // key on a rollback replay — the dedupe holds.
         _sim.OnMassLanded += (id, pos, type, blocks, bodyHit) =>
@@ -644,19 +861,32 @@ public class Game1 : Game
         _audio.BeginFrame();
 
         // Edge-triggered: each event is already unique per (sim frame, id).
+        int tileBreakCount = 0;
         foreach (var e in _events.Pending)
         {
             switch (e.Id.Kind)
             {
                 case PresentationKind.TileBreak:
-                    Effects.TileBreak(_particles, e.Position, TilePalette.BaseColor((TileType)e.Payload));
-                    // Debris decal (Plans/HIT_FEEL_PLAN.md phase 7) — same edge-triggered
-                    // event, just a longer-lived burst so a break leaves something behind.
-                    Effects.Decal(_particles, e.Position, TilePalette.BaseColor((TileType)e.Payload));
+                    tileBreakCount++;
                     break;
                 case PresentationKind.PlayerRespawn:
                     Effects.Puff(_particles, e.Position, Color.LimeGreen);
                     break;
+                case PresentationKind.PlayerKo:
+                {
+                    float ang = e.Payload / 1000f;
+                    var koDir = new Vector2(MathF.Cos(ang), MathF.Sin(ang));
+                    Effects.HeavyHit(_particles, e.Position, koDir, strength: 1.0f);
+                    Effects.Blast(_particles, e.Position, radius: 44f);
+                    Effects.Shockwave(_particles, e.Position, radius: 26f,
+                                      new Color(255, 215, 130), life: 0.32f, thickness: 3.5f);
+                    _vfx?.Spawn("body_hit_sweet", e.Position, koDir);
+                    Effects.Embers(_particles, e.Position, -Vector2.UnitY, new Color(255, 165, 70), count: 16);
+                    _camera.Shake(0.95f, koDir);
+                    _camera.ZoomPunch(0.06f);
+                    if (_net == null) _koSlowMo.Trigger();
+                    break;
+                }
                 case PresentationKind.MassLand:
                     Effects.MassSplash(_particles, e.Position,
                         TilePalette.BaseColor((TileType)(e.Payload & 0xFF)), (e.Payload >> 8) & 0xFF);
@@ -682,8 +912,20 @@ public class Game1 : Game
                     break;
                 case PresentationKind.ChargedBlast:
                     Effects.Blast(_particles, e.Position, e.Payload);
+                    if (e.Payload >= 50)
+                    {
+                        float blastScale = MathHelper.Clamp((e.Payload - 40f) / 52f, 0.25f, 1f);
+                        Effects.Flash(_particles, e.Position, 42f + 36f * blastScale, new Color(255, 230, 160), 0.14f);
+                        Effects.Shockwave(_particles, e.Position, e.Payload * 0.65f,
+                                          new Color(255, 200, 120), life: 0.28f + 0.08f * blastScale, thickness: 2.8f + 1.4f * blastScale);
+                        Effects.Shockwave(_particles, e.Position, e.Payload * 0.45f,
+                                          Color.White, life: 0.18f, thickness: 2.0f);
+                        Effects.Embers(_particles, e.Position, -Vector2.UnitY, new Color(255, 165, 65), count: 14 + (int)(12 * blastScale));
+                        _camera.Shake(0.45f + 0.45f * blastScale, -Vector2.UnitY);
+                    }
                     break;
                 case PresentationKind.Clank:
+                    _vfx?.Spawn(e.Payload != 0 ? "clank_blade" : "clank_blunt", e.Position, Vector2.UnitX);
                     // Sparks out both ways along the contact, white for blades, hot for blunt.
                     Effects.HitSpark(_particles, e.Position, Vector2.UnitY * -1f, count: 6);
                     Effects.HitSpark(_particles, e.Position, Vector2.UnitX, count: 4);
@@ -694,17 +936,20 @@ public class Game1 : Game
             }
             _audio.Present(in e);
         }
+        if (tileBreakCount > 0)
+            Effects.PresentTileBreaks(_particles, _events.Pending);
         _events.Clear();
 
         // Level-triggered: re-derived from final sim state, so a rollback needs nothing.
-        _audio.CollectLevel(_sim);
+        _audio.CollectLevel(_sim, _animator, _secondaryAnimators);
         _audio.EndFrame(_camera.Position, dt);
-        // Screen shake + hit cosmetics (Plans/HIT_FEEL_PLAN.md phases 4-6) — own
-        // frame-stamp edge-detect, same reasoning as _audio.CollectLevel above.
-        _hitFeel.Collect(_sim);
+        // Screen shake + hit cosmetics + victim freeze-shake (Plans/HIT_FEEL_PLAN.md phases 4-6)
+        // — own frame-stamp edge-detect, same reasoning as _audio.CollectLevel above.
+        _hitFeel.Collect(_sim, dt);
         // White flash on everything hit this frame — same stamp-edge reasoning, but it
         // persists and decays over the next few rendered frames, so it needs real dt.
         _hitFlash.Collect(_sim, dt);
+        _hud?.Update(dt);
     }
 
     // TEMP EXPERIMENT: single-frame corrector inspector (GameConfig.FreezeFrame,
@@ -782,14 +1027,18 @@ public class Game1 : Game
         _density = new DensityField(GraphicsDevice, kernelSize: 128, downscale: 2);
         // Optional, like the rock atlas below: the macOS content build ships without the
         // .fx shaders (mgfxc needs Wine — see Content.Mac.mgcb), and their only consumer
-        // is the DebugDrawMetaballDemo preview. Missing .xnb → no metaball renderer.
-        try
+        // is the DebugDrawMetaballDemo preview. Skip loading them when the preview is off
+        // so browser boots don't issue a pointless 404 fetch for CapsuleSplat.xnb.
+        if (_config.DebugDrawMetaballDemo)
         {
-            var splatFx     = Content.Load<Effect>("CapsuleSplat");
-            var compositeFx = Content.Load<Effect>("MetaballComposite");
-            _metaballs = new SkeletonMetaballRenderer(GraphicsDevice, splatFx, compositeFx, downscale: 2);
+            try
+            {
+                var splatFx     = Content.Load<Effect>("CapsuleSplat");
+                var compositeFx = Content.Load<Effect>("MetaballComposite");
+                _metaballs = new SkeletonMetaballRenderer(GraphicsDevice, splatFx, compositeFx, downscale: 2);
+            }
+            catch (ContentLoadException) { _metaballs = null; }
         }
-        catch (ContentLoadException) { _metaballs = null; }
         BootMark("effects loaded");
         _glow = new GlowRenderer(GraphicsDevice);
         _devDemos = new DevDemoRenderer(_prims, _density, _metaballs, _glow);
@@ -822,6 +1071,9 @@ public class Game1 : Game
             }
             catch (Exception) { /* cosmetic only — falls back to whatever was built */ }
         }
+        // Hand-inked thorn brambles and progressive interior vine-crack masks.
+        try { _chunkRenderer.ThornArt = ThornArt.Load(GraphicsDevice, OpenAsset); }
+        catch (Exception) { /* cosmetic only — falls back to DrawContext shapes */ }
         BootMark("rock atlas built");
         _glowField = new GlowTrailField(GraphicsDevice, downscale: 2)
         {
@@ -908,6 +1160,7 @@ public class Game1 : Game
         _sheets = new SpriteSheetLibrary(GraphicsDevice);
         _attachments = new SpriteAttachmentRenderer(GraphicsDevice, sheets: _sheets);
         _vfx = new VfxPlayer(GraphicsDevice, _sheets);
+        _attachments.SparkSink = _vfx;
         _elements = new CharacterElements(GraphicsDevice);
         _elementSolid = p => TileQuery.IsSolidAt(_sim.Chunks, p.X, p.Y);
         _hitFeel.Vfx = _vfx;
@@ -929,7 +1182,7 @@ public class Game1 : Game
         _cosmetics = new CosmeticUpdateSystem(_animator, _secondaryAnimators, _skeletonAnims, SkeletonScale,
                                               _camera, _particles, _cursorTrail, _attackGlow)
         {
-            CameraTarget = _fight != null ? FightCameraTarget : null,
+            CameraTarget = _fight != null ? FightCameraTarget : _duelReplay != null ? DuelCameraTarget : null,
             Profiler = _prof, AnimSlot = _sAnim,
         };
         _cosmetics.Art = new EntityArtSystem(GraphicsDevice);
@@ -951,6 +1204,21 @@ public class Game1 : Game
         => TitleContent.TryOpenRead(OperatingSystem.IsBrowser()
             ? "Assets/" + file
             : Path.Combine(AppContext.BaseDirectory, "Assets", file));
+
+    // Terrain biome skin (Drawing/TerrainBiome.cs): painted block textures for the
+    // active stage. Resolved on the first Draw after the stage changes — skins are
+    // cached per biome, so this is a string compare on every other frame. Ink look only.
+    private string _biomeStage;
+    private void ApplyBiome()
+    {
+        if (_biomeStage == _activeStage) return;
+        _biomeStage = _activeStage;
+        var skin = _config.InkTerrain && _chunkRenderer.Ink != null
+            ? BiomeSkin.Load(GraphicsDevice, OpenAsset, TerrainBiome.Resolve(_config.TerrainBiome, _activeStage))
+            : null;
+        _chunkRenderer.Skin = skin;
+        TilePalette.Skin = skin;
+    }
 
     // The player this client controls + the camera follows. Host (index 0) = primary;
     // joiner (index 1) = the secondary player. Offline = primary.
@@ -991,11 +1259,16 @@ public class Game1 : Game
     {
         _prof.BeginFrame();
         // A TutorialExit fired during last update's Step: load the next stage now, outside it.
+        // A BeginMatch requested from inside the last Update (an event handler) lands here.
+        if (_pendingBegin is { } pb) ApplyBeginMatch(pb.Net, pb.Stage, pb.Rules, pb.Bot);
+        _inUpdate = true;
         if (_pendingStageExit != null) { var next = _pendingStageExit; _pendingStageExit = null; LoadStage(Stages.Get(next)); }
         var keyboardState = Keyboard.GetState();
 
-        if (GamePad.GetState(PlayerIndex.One).Buttons.Back == ButtonState.Pressed ||
-            keyboardState.IsKeyDown(Keys.Escape))
+        if (!SuppressInput && (GamePad.GetState(PlayerIndex.One).Buttons.Back == ButtonState.Pressed ||
+            (OperatingSystem.IsBrowser()
+                ? keyboardState.IsKeyDown(Keys.Escape) && !_prevKeys.IsKeyDown(Keys.Escape)
+                : keyboardState.IsKeyDown(Keys.Escape))))
         {
             // A browser page can't Exit() (it throws under KNI/Blazor); the web host polls
             // ExitRequested and takes the player back to the lobby instead.
@@ -1044,9 +1317,22 @@ public class Game1 : Game
         }
 
         // Swing-sheet picker: Shift+] steps the slash crescent through its catalog variants,
-        // Shift+[ the stab streak (Assets/AnimationEffects/vfx.json). Render-only.
+        // Shift+[ the stab streak (Assets/AnimationEffects/vfx.json), Shift+\ cycles between
+        // triangle-spark macros, cel spritesheets, and hand-drawn clipsheet animations. Render-only.
         if (keyboardState.IsKeyDown(Keys.LeftShift) || keyboardState.IsKeyDown(Keys.RightShift))
         {
+            if (keyboardState.IsKeyDown(Keys.OemPipe) && !_prevKeys.IsKeyDown(Keys.OemPipe))
+            {
+                var style = VfxVariants.ToggleStyle();
+                _vfx?.Clear();
+                Toast(style switch
+                {
+                    VfxRenderStyle.Sparks    => "VFX style: Triangle Sparks (default)",
+                    VfxRenderStyle.Sprites   => "VFX style: Cel Spritesheets",
+                    VfxRenderStyle.Clipsheet => "VFX style: Clipsheet Swings + Spark Impacts",
+                    _                        => $"VFX style: {style}",
+                });
+            }
             string effect = keyboardState.IsKeyDown(Keys.OemCloseBrackets) && !_prevKeys.IsKeyDown(Keys.OemCloseBrackets)
                     ? SlashLikeAction.CrescentEffect
                 : keyboardState.IsKeyDown(Keys.OemOpenBrackets) && !_prevKeys.IsKeyDown(Keys.OemOpenBrackets)
@@ -1118,7 +1404,11 @@ public class Game1 : Game
         // Not a function key, so it also reaches the canvas in the browser.
         if (keyboardState.IsKeyDown(Keys.OemTilde) && !_prevKeys.IsKeyDown(Keys.OemTilde))
             _config.ShowDebugText = !_config.ShowDebugText;
-        if (keyboardState.IsKeyDown(Keys.F10) && !_prevKeys.IsKeyDown(Keys.F10))
+        // Mute toggle: F10 on desktop, or plain M (no Ctrl, so Ctrl+M stage snapshot stays
+        // separate) so browser players aren't blocked by Chrome intercepting function keys.
+        bool ctrlHeld = keyboardState.IsKeyDown(Keys.LeftControl) || keyboardState.IsKeyDown(Keys.RightControl);
+        if ((keyboardState.IsKeyDown(Keys.F10) && !_prevKeys.IsKeyDown(Keys.F10))
+            || (!ctrlHeld && keyboardState.IsKeyDown(Keys.M) && !_prevKeys.IsKeyDown(Keys.M)))
         {
             _audio.Mixer.Muted = !_audio.Mixer.Muted;
             if (_audio.Mixer.Muted) _audio.StopAll();
@@ -1132,6 +1422,7 @@ public class Game1 : Game
         {
             _creative.Toggle(_camera, _config.CameraZoom * _dpiScale);
             creativeToggled = true;
+            _inputLog.Tainted = true;   // edits change the sim outside Step: a saved replay may not reproduce
             Toast(_creative.Active ? "creative mode: sim frozen - Tab to play" : "play");
         }
         bool saveLevel = _creative.Active && !creativeToggled
@@ -1158,6 +1449,7 @@ public class Game1 : Game
         }
         _screenCenter = new Vector2(viewport.Width / 2f, viewport.Height / 2f);
         var mouseWorldPos = _camera.ScreenToWorld(mouseState.Position.ToVector2(), _screenCenter);
+        var mouseGesturePos = _camera.ScreenToGesture(mouseState.Position.ToVector2(), _screenCenter, _dpiScale);
 
         float dt = (float)gameTime.ElapsedGameTime.TotalSeconds;
 
@@ -1166,7 +1458,9 @@ public class Game1 : Game
             // Networked: feed the local sample to the session, drain remote arrivals,
             // then advance one rollback step (which may predict, roll back, or stall).
             // The recorder is an offline-only dev tool and stays out of the netcode path.
-            var input = Controller.Poll(mouseWorldPos);
+            var input = SuppressInput
+                ? new PlayerInput { MouseWorldPosition = mouseWorldPos, MouseGesturePosition = mouseGesturePos }
+                : Controller.Poll(mouseWorldPos, mouseGesturePos);
             _localInput = input;
             while (_net.TryReceive(out var bytes))
                 if (MTile.Net.InputCodec.TryDecode(bytes, out var pkt))
@@ -1186,7 +1480,8 @@ public class Game1 : Game
                 // so drop the banked time instead of queueing it. Queued, the stall would
                 // end in a burst of catch-up steps: a visible speed spike, and a way to
                 // make the next rollback deeper than it needed to be.
-                if (!_session.TryStep()) { _simAccum = 0f; break; }
+                if (!_session.TryStep()) { _match.Update(); _simAccum = 0f; break; }
+                _match.Update();
                 _simAccum -= 1f;
                 netSteps++;
                 // Net trace: a periodic per-frame fingerprint both peers emit. The
@@ -1209,7 +1504,10 @@ public class Game1 : Game
             // once the sim actually advances again. A desync banner is not provisional and
             // is deliberately not cleared here.
             if (_netFirstDesyncFrame < 0 && _netAlert != null && _sim.Frame != _netLastFrame)
+            {
                 _netAlert = null;
+                OnNetStallRecovered?.Invoke();
+            }
             _netLastFrame = _sim.Frame;
             long tNetCos = _prof.Begin();
             _cosmetics.Update(_sim, _config, dt, netSteps * Simulation.FixedDt,
@@ -1227,6 +1525,8 @@ public class Game1 : Game
         {
             // Dev recorder: handle Ctrl+R / Ctrl+P and any playback scrubbing. Returns
             // false while in playback (sim frozen) — we skip the normal step + cosmetics.
+            _recorder.SaveMatch = _session == null && _inputReplay == null && _duelReplay == null && _fight == null
+                ? SaveMatchReplay : null;
             bool live = _recorder.HandleInput(keyboardState, _sim, _camera, _animator,
                                               _secondaryAnimators, SkeletonScale);
             // Pause/step keys. Fed the REAL delta so hold-to-repeat keeps ticking while the
@@ -1245,9 +1545,52 @@ public class Game1 : Game
                     || _config.DebugDrawCorrectorContacts;
 
                 // Gather this frame's input and advance the simulation by fixed steps.
-                var input = Controller.Poll(mouseWorldPos);
+                var input = SuppressInput
+                    ? new PlayerInput { MouseWorldPosition = mouseWorldPos, MouseGesturePosition = mouseGesturePos }
+                    : Controller.Poll(mouseWorldPos, mouseGesturePos);
                 int stepsRun = 0;
                 long tSim = _prof.Begin();
+                bool StepOnce()
+                {
+                    if (_duelReplay != null)
+                    {
+                        if (_duelReplay.Next(out var p1In, out var p2In))
+                        {
+                            input = _lastP1Input = p1In;
+                            _lastP2Input = p2In;
+                            _sim.Step(p1In, p2In);
+                            return true;
+                        }
+                        if (!_duelReplayDone)
+                        {
+                            _duelReplayDone = true;
+                            Toast($"duel replay end (frame {_sim.Frame}, hash {_sim.Checksum():x16}) - F5 replay, Ctrl+P scrub");
+                        }
+                        return false;
+                    }
+                    if (_inputReplay != null)
+                    {
+                        if (_inputReplay.Next(out var r1, out var r2))
+                        {
+                            input = _lastP1Input = r1;
+                            _lastP2Input = r2;
+                            if (_inputReplay.SecondDriven) _sim.Step(r1, r2); else _sim.Step(r1);
+                            return true;
+                        }
+                        if (!_inputReplayDone)
+                        {
+                            _inputReplayDone = true;
+                            bool same = _sim.Frame == _inputReplay.SavedFrame && _sim.Checksum() == _inputReplay.SavedChecksum;
+                            Toast(same ? $"replay end (frame {_sim.Frame}, matches the recording) - F5 replay, Ctrl+P scrub"
+                                       : $"replay end (frame {_sim.Frame}) - DIVERGED from the recording (different build or configs)");
+                        }
+                        return false;
+                    }
+                    if (_botInput != null) { _lastP2Input = _botInput.Poll(_sim, _sim.Player.Frame); _sim.Step(input, _lastP2Input); }
+                    else                   { _lastP2Input = default; _sim.Step(input); }
+                    _inputLog.Add(input, _lastP2Input);
+                    return true;
+                }
                 if (_stepper.Paused)
                 {
                     // Paused: the wall clock no longer drives the sim, only the step key
@@ -1258,8 +1601,8 @@ public class Game1 : Game
                     _simAccum = 0f;
                     while (_stepper.TryConsumeStep())
                     {
-                        if (_botInput != null) _sim.Step(input, _lastP2Input = _botInput.Poll(_sim, _sim.Player.Frame));
-                        else                   _sim.Step(input);
+                        if (!StepOnce()) break;
+                        _match.Update();
                         stepsRun++;
                     }
                 }
@@ -1270,19 +1613,21 @@ public class Game1 : Game
                     // Accumulate REAL TIME (in units of fixed steps) rather than one step per
                     // frame, so the sim advances at 60 Hz whatever the display refresh is.
                     // TimeScale still multiplies it, so slow-/fast-motion is unchanged.
-                    _simAccum += MathF.Min(dt / Simulation.FixedDt, MaxCatchUpSteps)
-                                 * MathF.Max(0f, _config.TimeScale);
+                    // Offline-only KO slow-mo multiplies cleanly without mutating _config.TimeScale.
+                    if (_net == null) _koSlowMo.Update(dt);
+                    float effectiveScale = MathF.Max(0f, _config.TimeScale)
+                                         * (_net == null ? _koSlowMo.TimeScale : 1f);
+                    _simAccum += MathF.Min(dt / Simulation.FixedDt, MaxCatchUpSteps) * effectiveScale;
                     while (_simAccum >= 1f)
                     {
                         _simAccum -= 1f;
-                        // With a second player present offline, the bot spoofs its input (P2).
-                        if (_botInput != null) _sim.Step(input, _lastP2Input = _botInput.Poll(_sim, _sim.Player.Frame));
-                        else                   _sim.Step(input);
+                        if (!StepOnce()) { _simAccum = 0f; break; }
+                        _match.Update();
                         stepsRun++;
                     }
                 }
                 if (_config.ShowAvalancheForecast && stepsRun > 0)
-                    _avalancheForecast.Update(_sim, input, _botInput != null ? _lastP2Input : null, _events);
+                    _avalancheForecast.Update(_sim, input, (_botInput != null || _duelReplay != null || (_inputReplay != null && _inputReplay.SecondDriven)) ? _lastP2Input : null, _events);
                 _chunkRenderer.Forecast = _config.ShowAvalancheForecast ? _avalancheForecast : null;
                 _prof.End(_sSim, tSim);
                 float simDt = stepsRun * Simulation.FixedDt;
@@ -1291,11 +1636,15 @@ public class Game1 : Game
                 // particles, landing puff, camera tracking — reads sim state, never writes.
                 // Animators tick on simDt (lockstep with physics, incl. slow-mo).
                 long tCos = _prof.Begin();
-                _cosmetics.Update(_sim, _config, dt, simDt, mouseWorldPos, _screenCenter, LocalPlayer);
+                _cosmetics.Update(_sim, _config, dt, simDt,
+                                  _duelReplay != null || _inputReplay != null ? _lastP1Input.MouseWorldPosition : mouseWorldPos,
+                                  _screenCenter, LocalPlayer);
                 _prof.End(_sCosmetic, tCos);
 
                 // Record AFTER cosmetics so the captured pose + RigRoot reflect this frame.
-                _recorder.CaptureFrame(_sim, _camera, _animator, _secondaryAnimators, SkeletonScale, dt);
+                if ((_duelReplay == null && _inputReplay == null)
+                    || (stepsRun > 0 && !_duelReplayDone && !_inputReplayDone))
+                    _recorder.CaptureFrame(_sim, _camera, _animator, _secondaryAnimators, SkeletonScale, dt);
 
                 // Trace log AFTER cosmetics for the same reason (this frame's solved pose);
                 // rows only on frames the animator ticked, timestamped in sim time.
@@ -1311,6 +1660,7 @@ public class Game1 : Game
         _probeSlow |= gameTime.IsRunningSlowly;
         _toastTtl -= dt;
 
+        _inUpdate = false;
         base.Update(gameTime);
     }
 
@@ -1390,6 +1740,7 @@ public class Game1 : Game
         // `present` scope at the closing End(). Read them as "managed cost per pass".
         using (_prof.Measure(_sChunks))
         {
+            ApplyBiome();
             _chunkRenderer.Draw(_sim, (float)gameTime.TotalGameTime.TotalSeconds);
             _blobShadows.Draw(_sim);
         }
@@ -1399,8 +1750,16 @@ public class Game1 : Game
         foreach (var e in _sim.Entities)
         {
             float flash = _hitFlash.Intensity(e.Id);
-            if (e.Sprite != null) { e.Sprite.Flash = flash; e.Sprite.Draw(_draw); }
-            else _debugOverlay.DrawPolygon(e.Body.Polygon, e.Body.Position,
+            var   shake = _hitFeel.FreezeShakeOffset(e.Id);
+            if (e.Sprite != null)
+            {
+                e.Sprite.Flash = flash;
+                var saved = e.Sprite.Position;
+                e.Sprite.Position = saved + shake;
+                e.Sprite.Draw(_draw);
+                e.Sprite.Position = saved;
+            }
+            else _debugOverlay.DrawPolygon(e.Body.Polygon, e.Body.Position + shake,
                                            HitFlashTracker.Whiten(e.Color, flash));
         }
         _prof.End(_sEntities, tEnt);
@@ -1410,13 +1769,19 @@ public class Game1 : Game
             if (player.Sprite != null)
             {
                 player.Sprite.Flash = _hitFlash.Intensity(player.Id);
+                var saved = player.Sprite.Position;
+                player.Sprite.Position = saved + _hitFeel.FreezeShakeOffset(player.Id);
                 player.Sprite.Draw(_draw);
+                player.Sprite.Position = saved;
             }
             foreach (var (p, _) in _sim.SecondaryPlayers)
                 if (p.Sprite != null)
                 {
                     p.Sprite.Flash = _hitFlash.Intensity(p.Id);
+                    var saved = p.Sprite.Position;
+                    p.Sprite.Position = saved + _hitFeel.FreezeShakeOffset(p.Id);
                     p.Sprite.Draw(_draw);
+                    p.Sprite.Position = saved;
                 }
         }
         // Sprite skins: each player's bound artwork deformed over its rig's live pose,
@@ -1436,7 +1801,7 @@ public class Game1 : Game
                 _spriteBatch.End(); split = true;
                 Vector2 root; int facing;
                 if (_recorder.TryPlaybackPrimary(out var pc)) { root = pc.RootWorldPos; facing = pc.Facing; }
-                else { root = AttackGlowSystem.RigRoot(player, _animator, SkeletonScale); facing = _animator.DisplayFacing; }
+                else { root = AttackGlowSystem.RigRoot(player, _animator, SkeletonScale) + _hitFeel.FreezeShakeOffset(player.Id); facing = _animator.DisplayFacing; }
                 int dir = facing == 0 ? 1 : facing;
                 var rootXf = Affine2.FromTRS(root, 0f, new Vector2(dir * SkeletonScale, SkeletonScale));
                 _elements.Update(player, skin0, _animator.Pose, rootXf, frameDt, _elementSolid);
@@ -1455,7 +1820,7 @@ public class Game1 : Game
                 var anim = _secondaryAnimators[i];
                 Vector2 root; int facing;
                 if (_recorder.TryPlaybackSecondary(i, out var sc)) { root = sc.RootWorldPos; facing = sc.Facing; }
-                else { root = AttackGlowSystem.RigRoot(p, anim, SkeletonScale); facing = anim.DisplayFacing; }
+                else { root = AttackGlowSystem.RigRoot(p, anim, SkeletonScale) + _hitFeel.FreezeShakeOffset(p.Id); facing = anim.DisplayFacing; }
                 int dir = facing == 0 ? 1 : facing;
                 var rootXf = Affine2.FromTRS(root, 0f, new Vector2(dir * SkeletonScale, SkeletonScale));
                 _elements.Update(p, skin, anim.Pose, rootXf, frameDt, _elementSolid);
@@ -1478,7 +1843,7 @@ public class Game1 : Game
             // clip/δ state the snapshot doesn't restore, so the live recompute would drift.
             Vector2 primRoot; int primFacing;
             if (_recorder.TryPlaybackPrimary(out var pc)) { primRoot = pc.RootWorldPos; primFacing = pc.Facing; }
-            else { primRoot = AttackGlowSystem.RigRoot(player, _animator, SkeletonScale); primFacing = _animator.DisplayFacing; }
+            else { primRoot = AttackGlowSystem.RigRoot(player, _animator, SkeletonScale) + _hitFeel.FreezeShakeOffset(player.Id); primFacing = _animator.DisplayFacing; }
             _animator.Draw(_draw, primRoot, primFacing,
                            _config.DebugDrawSkeletonJoints, _config.DebugHighlightPlantFoot);
 
@@ -1489,7 +1854,7 @@ public class Game1 : Game
                 var anim = _secondaryAnimators[i];
                 Vector2 root; int facing;
                 if (_recorder.TryPlaybackSecondary(i, out var sc)) { root = sc.RootWorldPos; facing = sc.Facing; }
-                else { root = AttackGlowSystem.RigRoot(p, anim, SkeletonScale); facing = anim.DisplayFacing; }
+                else { root = AttackGlowSystem.RigRoot(p, anim, SkeletonScale) + _hitFeel.FreezeShakeOffset(p.Id); facing = anim.DisplayFacing; }
                 anim.Draw(_draw, root, facing,
                           _config.DebugDrawSkeletonJoints, _config.DebugHighlightPlantFoot);
             }
@@ -1508,6 +1873,8 @@ public class Game1 : Game
 
         long tFx = _prof.Begin();
         // Particles over gameplay but under debug overlays.
+        // Water over the characters, so a submerged body reads as under the surface.
+        _chunkRenderer.DrawFluids(_sim.Chunks, (float)gameTime.TotalGameTime.TotalSeconds);
         _particles.Draw(_draw);
         _cursorTrail.Draw(_draw,
             new Color(255, 240, 180, 220), new Color(255, 100, 40, 0),
@@ -1520,9 +1887,13 @@ public class Game1 : Game
         // tether tint) — and TelegraphRenderer draws them. Nothing sim-side touches
         // the SpriteBatch. Emission order is draw order: actions under entities.
         _telegraphs.Clear();
-        player.CurrentAction.Telegraph(_telegraphs, player.Body, player.CurrentActionVars);
-        foreach (var (p, _) in _sim.SecondaryPlayers)
-            p.CurrentAction.Telegraph(_telegraphs, p.Body, p.CurrentActionVars);
+        EmitPlayerTelegraph(player, _animator);
+        for (int i = 0; i < _sim.SecondaryPlayers.Count; i++)
+        {
+            var p = _sim.SecondaryPlayers[i].Player;
+            var anim = i < _secondaryAnimators.Count ? _secondaryAnimators[i] : null;
+            EmitPlayerTelegraph(p, anim);
+        }
         foreach (var e in _sim.Entities)
             if (e is ITelegraphSource ts) ts.Telegraph(_telegraphs);
         // Seed-bar cursor ghost for the player at this keyboard (render-only).
@@ -1786,6 +2157,24 @@ public class Game1 : Game
         }
 
         base.Draw(gameTime);
+    }
+
+    // Emits a player's current action telegraph into `_telegraphs`, suppressing any swing
+    // sprite whose effect is already authored as a clip attachment on that player's animator
+    // (so migrated clips don't double-render while charge dots, guard rings, enemy telegraphs,
+    // and unmigrated moves stay untouched).
+    private void EmitPlayerTelegraph(PlayerCharacter p, CharacterAnimator anim)
+    {
+        string swing = p.CurrentAction?.SwingEffect;
+        if (anim == null || string.IsNullOrEmpty(swing) || _attachments == null
+            || !_attachments.ReplacesEffect(anim, swing))
+        {
+            p.CurrentAction.Telegraph(_telegraphs, p.Body, p.CurrentActionVars);
+            return;
+        }
+        _playerTelegraphScratch.Clear();
+        p.CurrentAction.Telegraph(_playerTelegraphScratch, p.Body, p.CurrentActionVars);
+        SpriteAttachmentRenderer.CopyFilteringEffect(_playerTelegraphScratch, _telegraphs, swing);
     }
 
     protected override void UnloadContent()

@@ -72,14 +72,23 @@ public static class LatticeTracker
         // dir, and while a jump plans a rise, the intent vector's magnitude
         // (the walk along, the rise ceiling up).
         // While the jump channel lives, the rise actuator is it, and its
-        // ceiling is JumpTopSpeed (plan §11); otherwise the legs' push fade.
-        float riseCeiling = vars.JumpHoldFrames > 0 ? cfg.JumpTopSpeed : cfg.FoldLegPushFadeSpeed;
-        Vector2 u = fold.Rising
-            ? Vector2.Normalize(new Vector2(dir * cfg.MaxWalkSpeed * ctx.Modifiers.MaxWalkSpeed, -riseCeiling))
-            : new Vector2(dir, 0f);
+        // ceiling is JumpTopSpeed RELATIVE TO the launch surface (JumpSourceVy,
+        // plan §11) — using raw JumpTopSpeed here made ArcSpeedCap clamp a
+        // mid-avalanche jump to its current velocity instead of letting the
+        // jump channel add JumpTopSpeed on top of the carrier's rise.
+        // Horizontal aim similarly keeps existing forward speed in the moving
+        // frame so a diagonal launch isn't choked by the static walk-speed cone.
+        float jumpRiseCap = cfg.JumpTopSpeed + MathF.Max(0f, -vars.JumpSourceVy);
+        float riseCeiling = vars.JumpHoldFrames > 0 ? jumpRiseCap : cfg.FoldLegPushFadeSpeed;
         float ground = fold.MaxSpeed * ctx.Modifiers.MaxWalkSpeed;
+        float horizAim = vars.JumpHoldFrames > 0
+            ? MathF.Max(ground, dir * body.Velocity.X)
+            : ground;
+        Vector2 u = fold.Rising
+            ? Vector2.Normalize(new Vector2(dir * horizAim, -riseCeiling))
+            : new Vector2(dir, 0f);
         float speed = fold.Rising
-            ? new Vector2(dir * ground, riseCeiling).Length()
+            ? new Vector2(dir * horizAim, riseCeiling).Length()
             : ground;
         bool bonk = false;
         int count = planning
@@ -141,7 +150,7 @@ public static class LatticeTracker
             s.Ledger.Clear();
             if (s.CaptureTrajectories)
             {
-                PathTracker.FreeRollout(s, body, ctx.Gravity, H, dt);
+                PathTracker.FreeRollout(s, body, ctx.Gravity + ctx.ExternalAccel, H, dt);
                 int m = Math.Min(count, BallisticPredictor.MaxHorizon);
                 for (int i = 0; i < m; i++) s.SolvedTrajectory[i] = s.LatticePath[i];
                 s.SolvedCount = m;
@@ -151,13 +160,34 @@ public static class LatticeTracker
             return;
         }
 
-        PathTracker.FreeRollout(s, body, ctx.Gravity, H, dt);
+        PathTracker.FreeRollout(s, body, ctx.Gravity + ctx.ExternalAccel, H, dt);
         PathTracker.HoldSamples(s, body, H, floorFound ? floorY : float.PositiveInfinity, anchored);
+        // Evaluate hand channels per predicted rollout tick (not frozen from a 1-frame
+        // tick-0 graze across the whole 167 ms horizon), respecting Facing.
         for (int k = 0; k < H; k++)
         {
-            s.CornerPlant[k]      = handCorner;
-            s.ContactPushLeft[k]  = pushLeft;
-            s.ContactPushRight[k] = pushRight;
+            if (!hands)
+            {
+                s.CornerPlant[k]      = false;
+                s.ContactPushLeft[k]  = false;
+                s.ContactPushRight[k] = false;
+                continue;
+            }
+            var pk = k == 0 ? body.Position : s.DeliverySamples[k - 1].Pos;
+            var vk = k == 0 ? body.Velocity : s.CoastVel[k - 1];
+            s.CornerPlant[k] = k == 0
+                ? handCorner
+                : CorrectorChannels.HasCornerPlant(ctx.Chunks, pk, vk, legs, risingLips: true, ctx.Facing);
+            if (k == 0)
+            {
+                s.ContactPushLeft[0]  = pushLeft;
+                s.ContactPushRight[0] = pushRight;
+            }
+            else
+            {
+                CorrectorChannels.CheckContactPush(ctx.Chunks, pk,
+                    out s.ContactPushLeft[k], out s.ContactPushRight[k], ctx.Facing);
+            }
         }
 
         // ── Reference polyline: the plan's nodes, and nothing else ────────
@@ -221,16 +251,22 @@ public static class LatticeTracker
         // Margin = the engine's one clearance number.
         int wallRows = ClearanceConstraintBuilder.Build(ctx.Chunks, body.Polygon, s.DeliverySamples, H,
             LatticePathPlanner.Clearance, ClearanceConstraintBuilder.DefaultDeepViolation, s.Rows, out _);
-        // Reserve: band 2H + arc H + speed rows 2H (zero input) + progress.
-        wallRows = Math.Min(wallRows, ClearanceConstraintBuilder.MaxEvents - (5 * H + 1));
+        // Reserve: band 2H + center 2H + max(arc H + progress, zero-speed 2H).
+        wallRows = Math.Min(wallRows, ClearanceConstraintBuilder.MaxEvents - (6 * H + 1));
 
         // ── Sliding beads: outer passes of project → rows → solve ────────
+        bool hoverCenter = fold.Hover && legs && floorFound;
         var settings = new PathTrackSettings
         {
-            H = H, Dt = dt, Origin = body.Position, VertexCount = nv, ArcStart = arcStart,
+            H = H, Dt = dt, Origin = body.Position,
+            Vel0 = new Vector2(body.Velocity.X - floorProbe.SurfaceVelocity.X, body.Velocity.Y - supportVy),
+            VertexCount = nv, ArcStart = arcStart,
             Band = band,
             ArcSpeedCap = arcCap,
             HoverLineY  = hoverColumnRows ? yHover : float.NaN,
+            HoverY      = hoverCenter ? yHover : float.NaN,
+            HoverDownMaxAccel = ctx.Gravity.Y,
+            HoverCenter = hoverCenter,
             FallbackTangent = u,
             WallRows = wallRows,
             Iterations = cfg.FoldIterations,
@@ -242,7 +278,7 @@ public static class LatticeTracker
             Granted = granted,
             DriveCap = driveCap, VRelX = vRelX, FloorVx = floorProbe.SurfaceVelocity.X, VelX = body.Velocity.X,
             JumpTicks = vars.JumpHoldFrames,
-            JumpRiseCap = cfg.JumpTopSpeed + MathF.Max(0f, -vars.JumpSourceVy),
+            JumpRiseCap = jumpRiseCap,
             T0 = t0, SupportVy = supportVy, WalkSpeed = cfg.MaxWalkSpeed * ctx.Modifiers.MaxWalkSpeed, AirSpeed = cfg.MaxAirSpeed * ctx.Modifiers.MaxAirSpeed,   // the PLAYER's cap: these arcs are flown on air control
         };
         PathTracker.Solve(s, settings, ref policy);
@@ -338,11 +374,13 @@ public static class LatticeTracker
                 : MathF.Min(WalkSpeed, float.IsFinite(speed) ? speed : AirSpeed);
             // ...parametrized as a force (CorrectionSolver.Project: the same
             // disc, in Δv/dt) so its lever is commensurate with the other
-            // channels', and priced like the legs (an ε weight made a
-            // deflection free — the solver's first choice for every band
-            // violation, shedding the walk's velocity).
+            // channels', and priced MORE expensive than primary axis channels
+            // (RedirectRelWeight > DriveRelWeight > LegRelWeight) so Jump/LegServo/Drive
+            // own normal launches and stops while Redirect only steps in when axis
+            // actuators saturate or legs are off (airborne corner plant).
             ch[2].Lever  = LeverKind.Force;
-            ch[2].Weight = ch[0].Weight;
+            float dt = s.Problem.Dt > 0f ? s.Problem.Dt : Simulation.FixedDt;
+            ch[2].Weight = CorrectorChannels.ForceWeight(CorrectorChannels.RedirectRelWeight, dt);
             return count;
         }
     }

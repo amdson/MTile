@@ -1,0 +1,175 @@
+{
+ "frames": [
+  {
+   "filename": "cs_crouch_slash 0",
+   "frame": {
+    "x": 1,
+    "y": 1,
+    "w": 107,
+    "h": 15
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 21,
+    "y": 34,
+    "w": 107,
+    "h": 15
+   },
+   "sourceSize": {
+    "w": 204,
+    "h": 72
+   },
+   "duration": 15
+  },
+  {
+   "filename": "cs_crouch_slash 1",
+   "frame": {
+    "x": 109,
+    "y": 1,
+    "w": 155,
+    "h": 30
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 27,
+    "y": 25,
+    "w": 155,
+    "h": 30
+   },
+   "sourceSize": {
+    "w": 204,
+    "h": 72
+   },
+   "duration": 17
+  },
+  {
+   "filename": "cs_crouch_slash 2",
+   "frame": {
+    "x": 265,
+    "y": 1,
+    "w": 179,
+    "h": 43
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 21,
+    "y": 17,
+    "w": 179,
+    "h": 43
+   },
+   "sourceSize": {
+    "w": 204,
+    "h": 72
+   },
+   "duration": 50
+  },
+  {
+   "filename": "cs_crouch_slash 3",
+   "frame": {
+    "x": 445,
+    "y": 1,
+    "w": 164,
+    "h": 29
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 37,
+    "y": 24,
+    "w": 164,
+    "h": 29
+   },
+   "sourceSize": {
+    "w": 204,
+    "h": 72
+   },
+   "duration": 34
+  },
+  {
+   "filename": "cs_crouch_slash 4",
+   "frame": {
+    "x": 610,
+    "y": 1,
+    "w": 135,
+    "h": 27
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 65,
+    "y": 25,
+    "w": 135,
+    "h": 27
+   },
+   "sourceSize": {
+    "w": 204,
+    "h": 72
+   },
+   "duration": 34
+  },
+  {
+   "filename": "cs_crouch_slash 5",
+   "frame": {
+    "x": 746,
+    "y": 1,
+    "w": 123,
+    "h": 25
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 75,
+    "y": 25,
+    "w": 123,
+    "h": 25
+   },
+   "sourceSize": {
+    "w": 204,
+    "h": 72
+   },
+   "duration": 33
+  }
+ ],
+ "meta": {
+  "app": "scripts/build-clipsheet-vfx.py",
+  "image": "cs_crouch_slash.png",
+  "format": "RGBA8888",
+  "size": {
+   "w": 870,
+   "h": 45
+  },
+  "scale": "1",
+  "frameTags": [
+   {
+    "name": "cs_crouch_slash",
+    "from": 0,
+    "to": 5,
+    "direction": "forward"
+   }
+  ],
+  "slices": [
+   {
+    "name": "pivot",
+    "color": "#0000ffff",
+    "keys": [
+     {
+      "frame": 0,
+      "bounds": {
+       "x": 12,
+       "y": 36,
+       "w": 1,
+       "h": 1
+      },
+      "pivot": {
+       "x": 0,
+       "y": 0
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

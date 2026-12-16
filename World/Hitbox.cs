@@ -40,6 +40,9 @@ public enum HitTargets { All, TilesOnly, EntitiesOnly }
 // cue: two blades ring metallic, anything blunt in the pair booms.
 public enum ClankKind : byte { None, Blade, Blunt }
 
+// Hitbox.Stick: whether a hit carries what it touched, and whether this frame lets go.
+public enum StickPhase : byte { None, Hold, Release }
+
 // Value-typed, single-frame OFFENSIVE region. Renamed from the old `Hurtbox` to
 // match fighting-game conventions: the attacker broadcasts hitboxes; the target
 // broadcasts hurtboxes; intersection of the two triggers damage.
@@ -203,6 +206,24 @@ public readonly struct Hitbox
     // for sensors.
     public readonly Vector2     Sweep;
     public readonly bool        Sensor;
+    // Sweet-spot / PerfectCharge flag: promotes hitstop to the top sweet-spot tier and
+    // stamps CombatState.LastHitWasSweet so presentation can trigger sweet-spot VFX/audio.
+    public readonly bool        SweetSpot;
+
+    // ── Sticky contact ──────────────────────────────────────────────────────────
+    // A sticky hit does not end at the contact. Hold: the first contact lands as any hit
+    // does (damage, hitstun, hitstop, armor and guard all read the collision fields above
+    // as usual), but instead of being knocked away the victim is driven toward
+    // CarryVelocity - and again on every later frame this HitId still covers it, although
+    // the dedupe table has already seen it (IHittable.OnStuck). Release: published on the
+    // attack's last frame under the same HitId; a victim still stuck to it is let go with
+    // this frame's collision fields (the throw) and no second helping of damage. A target
+    // that was never stuck (guarded, armored, or first touched on the release frame)
+    // takes a Release box as a plain hit. The pull is a perfectly inelastic collision
+    // against StrikeMass, both ways and on both axes (HitResolver.Stick), so it wants a
+    // Collision-mode box: with StrikeMass 0 nothing is carried.
+    public readonly StickPhase  Stick;
+    public readonly Vector2     CarryVelocity;     // world velocity of the thing the victim is stuck to
 
     // Input cheat-sheet (details on the fields above):
     //   Identity   region (broad AABB) · hitId (dedupe key) · owner/source · targets
@@ -225,6 +246,8 @@ public readonly struct Hitbox
     //   Tile impact tileImpact (0 = off; one crater's worth of HP per attack, on contact)
     //   Clank      clank (None = passes through other attacks; Blade/Blunt = melee)
     //   Sensor     sensor (report first contact to Source, no effects) · sweep (this frame's travel)
+    //   Sticky     stick (None / Hold = carry what it hit / Release = let go, as a throw)
+    //              · carryVelocity (what a stuck victim is driven toward)
     public Hitbox(BoundingBox region, int hitId, float damage,
                   Vector2 knockbackImpulse, Faction owner, EntityId source,
                   Color? debugColor = null, HitTargets targets = HitTargets.All,
@@ -249,8 +272,14 @@ public readonly struct Hitbox
                   float tileMaxMaterialHP = 0f,
                   float tileImpact = 0f,
                   Vector2 sweep = default,
-                  bool sensor = false)
+                  bool sensor = false,
+                  bool sweetSpot = false,
+                  StickPhase stick = StickPhase.None,
+                  Vector2 carryVelocity = default)
     {
+        Stick                = stick;
+        CarryVelocity        = carryVelocity;
+        SweetSpot            = sweetSpot;
         Sweep                = sweep;
         Sensor               = sensor;
         TileImpact           = tileImpact;

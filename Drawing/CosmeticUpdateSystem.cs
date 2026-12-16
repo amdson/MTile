@@ -34,6 +34,10 @@ public sealed class CosmeticUpdateSystem
     // air→ground transition.
     private bool _wasGroundedLastFrame;
 
+    // Render-only per-body submersion tracker for water entry/exit splashes & swim bubbles.
+    private readonly Dictionary<EntityId, float> _prevSubmersion = new();
+    private float _swimBubbleAccum;
+
     // Reused scratch for terrain no-penetration half-planes (TerrainSurfaces.Extract).
     // Safe to share across characters: each sample is built and consumed by its
     // animator's Update before the next extraction overwrites it.
@@ -170,9 +174,48 @@ public sealed class CosmeticUpdateSystem
             _wasGroundedLastFrame = grounded;
         }
 
+        if (simDt > 0f) EmitWaterSplashes(sim, simDt);
+
         _particles.Update(dt);
 
         _camera.TrackTarget(CameraTarget?.Invoke() ?? localPlayer.Body.Position, screenCenter, dt);
+    }
+
+    // Render-only water entry/exit splashes and swim bubbles for players. Reads live
+    // sim state without modifying it, so rollback stays unaffected.
+    private void EmitWaterSplashes(Simulation sim, float simDt)
+    {
+        _swimBubbleAccum += simDt;
+        bool emitBubble = _swimBubbleAccum >= 0.14f;
+        if (emitBubble) _swimBubbleAccum -= 0.14f;
+
+        EmitPlayerWaterFx(sim.Player, sim.Chunks, emitBubble);
+        foreach (var (p, _) in sim.SecondaryPlayers)
+            EmitPlayerWaterFx(p, sim.Chunks, emitBubble);
+    }
+
+    private void EmitPlayerWaterFx(PlayerCharacter p, ChunkMap chunks, bool emitBubble)
+    {
+        if (p == null) return;
+        var sample = FluidForces.Sample(p.Body, chunks);
+        float prev = _prevSubmersion.TryGetValue(p.Id, out float s) ? s : 0f;
+        _prevSubmersion[p.Id] = sample.Submersion;
+
+        float speed = p.Body.Velocity.Length();
+        if (prev < 0.18f && sample.Submersion >= 0.18f && speed > 28f)
+        {
+            float surfaceY = float.IsFinite(sample.SurfaceY) ? sample.SurfaceY : p.Body.Position.Y;
+            Effects.WaterSplash(_particles, new Vector2(p.Body.Position.X, surfaceY), speed, entering: true);
+        }
+        else if (prev >= 0.25f && sample.Submersion < 0.10f && p.Body.Velocity.Y < -35f)
+        {
+            Effects.WaterSplash(_particles, new Vector2(p.Body.Position.X, p.Body.Bounds.Bottom),
+                                MathF.Abs(p.Body.Velocity.Y), entering: false);
+        }
+        else if (emitBubble && sample.Submersion >= 0.35f && speed > 28f)
+        {
+            Effects.SwimBubble(_particles, p.Body.Position, p.Body.Velocity);
+        }
     }
 
     // Optional camera subject. Null (the default) follows the local player; the fight

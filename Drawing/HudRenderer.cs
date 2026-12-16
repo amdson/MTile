@@ -1,8 +1,179 @@
 using System;
+using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 
 namespace MTile;
+
+// Render-only per-player health-bar visual snapshot produced by HudHealthBarTracker.
+public readonly struct HealthBarVisual
+{
+    public readonly float   LiveFrac;
+    public readonly float   GhostFrac;
+    public readonly float   FlashAlpha;
+    public readonly Vector2 ShakeOffset;
+
+    public HealthBarVisual(float liveFrac, float ghostFrac, float flashAlpha, Vector2 shakeOffset)
+    {
+        LiveFrac    = liveFrac;
+        GhostFrac   = ghostFrac;
+        FlashAlpha  = flashAlpha;
+        ShakeOffset = shakeOffset;
+    }
+}
+
+// Render-only per-player HUD health-bar state (delayed ghost damage chunk, border hit
+// flash, and damage-scaled micro-shake). Keyed by EntityId and pruned when unseen; never
+// mutates sim state. Safe under rollback: if a rewind restores HP upward, the ghost bar
+// snaps cleanly to match.
+public sealed class HudHealthBarTracker
+{
+    public const float HoldSeconds        = 0.22f; // beat before the ghost chunk starts draining
+    public const float GhostDrainHpPerSec = 1.8f;  // minimum linear drain speed (HP/s)
+    public const float GhostEaseRate      = 6.0f;  // exponential ease rate for large chunks
+    public const float FlashSeconds       = 0.14f; // crisp hit border/fill flash duration
+    public const float MinShakeSeconds    = 0.12f;
+    public const float MaxShakeSeconds    = 0.20f;
+    public const float MinShakePx         = 0.8f;  // tiny tap on a 0.25 HP poke
+    public const float MaxShakePx         = 3.2f;  // unmistakable rattle on a 2.34 HP Perfect Stab
+    public const float HeavyChunkHp       = 2.25f;
+
+    private sealed class BarState
+    {
+        public float LastFrac;
+        public float GhostFrac;
+        public float HoldRemaining;
+        public float FlashRemaining;
+        public float ShakeRemaining;
+        public float ShakeDuration;
+        public float ShakeAmp;
+        public float ShakePhase;
+        public int   HitCount;
+    }
+
+    private readonly Dictionary<EntityId, BarState> _bars  = new();
+    private readonly HashSet<EntityId>              _seen  = new();
+    private readonly List<EntityId>                 _stale = new();
+
+    public int Count => _bars.Count;
+
+    public void Clear()
+    {
+        _bars.Clear();
+        _seen.Clear();
+        _stale.Clear();
+    }
+
+    public void BeginFrame() => _seen.Clear();
+
+    public void EndFrame()
+    {
+        if (_bars.Count <= _seen.Count) return;
+        _stale.Clear();
+        foreach (var id in _bars.Keys)
+            if (!_seen.Contains(id)) _stale.Add(id);
+        for (int i = 0; i < _stale.Count; i++)
+            _bars.Remove(_stale[i]);
+    }
+
+    public HealthBarVisual Sample(EntityId id, float health, float maxHealth, float dt)
+    {
+        _seen.Add(id);
+        float frac = maxHealth > 0f ? MathHelper.Clamp(health / maxHealth, 0f, 1f) : 0f;
+
+        if (!_bars.TryGetValue(id, out var st))
+        {
+            st = new BarState { LastFrac = frac, GhostFrac = frac };
+            _bars[id] = st;
+            return new HealthBarVisual(frac, frac, 0f, Vector2.Zero);
+        }
+
+        float drop = st.LastFrac - frac;
+        bool dropped = drop > 0.0005f;
+        if (dropped)
+        {
+            float dropHp = drop * (maxHealth > 0f ? maxHealth : 5f);
+            float weight = MathHelper.Clamp(dropHp / HeavyChunkHp, 0f, 1f);
+
+            // Preserve any already-held ghost chunk across rapid multi-hit strings.
+            st.GhostFrac      = MathF.Max(st.GhostFrac, st.LastFrac);
+            st.HoldRemaining  = HoldSeconds;
+            st.FlashRemaining = FlashSeconds;
+
+            float amp = MathHelper.Lerp(MinShakePx, MaxShakePx, weight);
+            float dur = MathHelper.Lerp(MinShakeSeconds, MaxShakeSeconds, weight);
+            st.ShakeAmp       = MathF.Max(st.ShakeAmp * 0.65f, amp);
+            st.ShakeDuration  = MathF.Max(st.ShakeDuration, dur);
+            st.ShakeRemaining = dur;
+            st.ShakePhase     = 0f;
+            st.HitCount++;
+        }
+        else if (frac > st.LastFrac + 0.0005f)
+        {
+            // Heal or respawn upward: snap the ghost bar up cleanly.
+            if (frac >= st.GhostFrac || (frac - st.LastFrac) > 0.25f)
+            {
+                st.GhostFrac     = frac;
+                st.HoldRemaining = 0f;
+            }
+        }
+        st.LastFrac = frac;
+
+        // Tick timers on non-trigger frames so frame 0 of a hit displays peak flash & kick.
+        if (!dropped && dt > 0f)
+        {
+            if (st.GhostFrac > frac)
+            {
+                if (st.HoldRemaining > 0f)
+                {
+                    st.HoldRemaining = MathF.Max(0f, st.HoldRemaining - dt);
+                }
+                else
+                {
+                    float minFracRate = maxHealth > 0f ? (GhostDrainHpPerSec / maxHealth) : 0.36f;
+                    float expStep     = (st.GhostFrac - frac) * (1f - MathF.Exp(-GhostEaseRate * dt));
+                    float step        = MathF.Max(minFracRate * dt, expStep);
+                    st.GhostFrac      = MathF.Max(frac, st.GhostFrac - step);
+                }
+            }
+            else
+            {
+                st.GhostFrac     = frac;
+                st.HoldRemaining = 0f;
+            }
+
+            if (st.FlashRemaining > 0f)
+                st.FlashRemaining = MathF.Max(0f, st.FlashRemaining - dt);
+
+            if (st.ShakeRemaining > 0f)
+            {
+                st.ShakePhase    += dt;
+                st.ShakeRemaining = MathF.Max(0f, st.ShakeRemaining - dt);
+                if (st.ShakeRemaining <= 0f) st.ShakeAmp = 0f;
+            }
+            else
+            {
+                st.ShakeAmp = 0f;
+            }
+        }
+
+        float flashAlpha = FlashSeconds > 0f
+            ? MathHelper.Clamp(st.FlashRemaining / FlashSeconds, 0f, 1f) : 0f;
+
+        Vector2 shake = Vector2.Zero;
+        if (st.ShakeRemaining > 0f && st.ShakeDuration > 0f && st.ShakeAmp > 0f)
+        {
+            float decay = MathHelper.Clamp(st.ShakeRemaining / st.ShakeDuration, 0f, 1f);
+            float seed  = MathF.PI * 0.5f + st.HitCount * 2.1f;
+            float ox    = MathF.Sin(st.ShakePhase * 85f + seed) * st.ShakeAmp * decay;
+            float oy    = MathF.Cos(st.ShakePhase * 110f + seed * 1.7f) * (st.ShakeAmp * 0.65f) * decay;
+            shake       = new Vector2(ox, oy);
+        }
+
+        float ghost = MathHelper.Clamp(MathF.Max(st.GhostFrac, frac), 0f, 1f);
+        return new HealthBarVisual(frac, ghost, flashAlpha, shake);
+    }
+}
 
 // Screen-space HUD: the always-on player panel (health / blocks) bottom-left,
 // plus the cursor marker, state/action/anim debug text, the block-picker swatches and
@@ -13,10 +184,14 @@ public sealed class HudRenderer
     private static readonly SeedKind[] AllSeeds = (SeedKind[])Enum.GetValues(typeof(SeedKind));
     private static readonly string[]   SlotDigits = { "1", "2", "3", "4", "5", "6", "7", "8", "9" };
 
-    private readonly DrawContext     _draw;
-    private readonly SpriteBatch     _spriteBatch;
-    private readonly Texture2D       _pixel;
-    private readonly SpriteFont      _debugFont;
+    private readonly DrawContext         _draw;
+    private readonly SpriteBatch         _spriteBatch;
+    private readonly Texture2D           _pixel;
+    private readonly SpriteFont          _debugFont;
+    private readonly HudHealthBarTracker _healthBars = new();
+    private float _pendingDt;
+
+    public HudHealthBarTracker HealthBars => _healthBars;
 
     public HudRenderer(DrawContext draw, SpriteFont debugFont)
     {
@@ -26,15 +201,34 @@ public sealed class HudRenderer
         _debugFont   = debugFont;
     }
 
-    public void Draw(Viewport vp, PlayerCharacter player, CharacterAnimator animator, Point mouseScreen,
-                     System.Collections.Generic.IReadOnlyList<(string Label, PlayerCharacter Player)> others = null,
-                     bool debugText = true)
+    public void Clear()
     {
+        _healthBars.Clear();
+        _pendingDt = 0f;
+    }
+
+    // Accumulates wall-clock dt from Game1.Update so Draw can advance HUD health-bar
+    // animations (delayed ghost chunk drain, flash, hit jiggle) without mutating sim.
+    public void Update(float dt)
+    {
+        if (dt > 0f) _pendingDt = MathF.Min(_pendingDt + dt, 0.1f);
+    }
+
+    public void Draw(Viewport vp, PlayerCharacter player, CharacterAnimator animator, Point mouseScreen,
+                     IReadOnlyList<(string Label, PlayerCharacter Player)> others = null,
+                     bool debugText = true, float dt = 0f)
+    {
+        float stepDt = dt > 0f ? MathF.Min(dt, 0.1f) : _pendingDt;
+        _pendingDt = 0f;
+
+        _healthBars.BeginFrame();
         _spriteBatch.Draw(_pixel, new Rectangle(mouseScreen.X - 2, mouseScreen.Y - 2, 5, 5), Color.Red);
         DrawAvalancheCharge(player, mouseScreen);
         DrawCrystalCooldown(player, mouseScreen);
-        DrawPlayerHud(vp, player);
-        int top = DrawOtherPlayers(others);
+        DrawPlayerHud(vp, player, stepDt);
+        int top = DrawOtherPlayers(others, stepDt);
+        _healthBars.EndFrame();
+
         if (debugText)
         {
             _spriteBatch.DrawString(_debugFont, player.CurrentStateName,  new Vector2(8, top +  8), Color.White);
@@ -113,7 +307,7 @@ public sealed class HudRenderer
                 selected ? Color.White : new Color(160, 160, 160));
         }
 
-        _spriteBatch.DrawString(_debugFont, spikes ? "Spikes" : activeBlockType.ToString(),
+        _spriteBatch.DrawString(_debugFont, spikes ? "Thorns" : activeBlockType.ToString(),
             new Vector2(x0, y0 + LabelOffset + 16), Color.White);
     }
 
@@ -326,7 +520,7 @@ public sealed class HudRenderer
     private const int   HealthBarH   = 12;
     private const int   SwatchS      = 14;
 
-    private void DrawPlayerHud(Viewport vp, PlayerCharacter player)
+    private void DrawPlayerHud(Viewport vp, PlayerCharacter player, float dt)
     {
         int blocksH  = Math.Max(SwatchS, _debugFont.LineSpacing);
 
@@ -334,14 +528,14 @@ public sealed class HudRenderer
         DrawBlocksRow(player, PanelX, y, blocksH);
 
         y -= RowGap + HealthBarH;
-        DrawHealthRow(player, PanelX, y);
+        DrawHealthRow(player, PanelX, y, dt);
     }
 
     // The other players' health, one labelled row each, stacked down from the top-left
     // corner — the opponent's bar in a duel, every other player in a bigger match.
     // Returns the height used, so the debug readouts below it start underneath.
     private const int OthersTop = 12, LabelW = 28;
-    private int DrawOtherPlayers(System.Collections.Generic.IReadOnlyList<(string Label, PlayerCharacter Player)> others)
+    private int DrawOtherPlayers(IReadOnlyList<(string Label, PlayerCharacter Player)> others, float dt)
     {
         if (others == null || others.Count == 0) return 0;
         int rowH = Math.Max(HealthBarH, _debugFont.LineSpacing) + RowGap;
@@ -350,7 +544,7 @@ public sealed class HudRenderer
         {
             int barY = y + (rowH - RowGap - HealthBarH) / 2;
             _spriteBatch.DrawString(_debugFont, label, new Vector2(PanelX, barY - 2), new Color(200, 200, 210));
-            DrawHealthRow(p, PanelX + LabelW, barY);
+            DrawHealthRow(p, PanelX + LabelW, barY, dt);
             y += rowH;
         }
         return y;
@@ -361,15 +555,31 @@ public sealed class HudRenderer
     // enough of it that a smooth bar reads as noise, so it is segmented at 1 HP — a
     // lost point is a visibly lost chunk — and the slow out-of-combat regen is what
     // makes the leading segment partial.
-    private void DrawHealthRow(PlayerCharacter p, int x, int y)
+    private void DrawHealthRow(PlayerCharacter p, int x, int y, float dt)
     {
-        float frac = MathHelper.Clamp(p.Health / p.MaxHealth, 0f, 1f);
+        var vis = _healthBars.Sample(p.Id, p.Health, p.MaxHealth, dt);
 
-        _spriteBatch.Draw(_pixel, new Rectangle(x, y, PanelW, HealthBarH), new Color(24, 24, 28));
-        int w = (int)(PanelW * frac);
-        if (w > 0)
-            _spriteBatch.Draw(_pixel, new Rectangle(x, y, w, HealthBarH),
-                Color.Lerp(new Color(200, 60, 55), new Color(95, 205, 110), frac));
+        int bx = x + (int)MathF.Round(vis.ShakeOffset.X);
+        int by = y + (int)MathF.Round(vis.ShakeOffset.Y);
+
+        _spriteBatch.Draw(_pixel, new Rectangle(bx, by, PanelW, HealthBarH), new Color(24, 24, 28));
+
+        int ghostW = (int)MathF.Round(PanelW * vis.GhostFrac);
+        int liveW  = (int)(PanelW * vis.LiveFrac);
+        if (ghostW > liveW)
+        {
+            // Delayed ghost damage chunk: bright warm-white on impact, settling to warm crimson as it drains.
+            var ghostColor = Color.Lerp(new Color(235, 78, 68), new Color(255, 244, 224), vis.FlashAlpha);
+            _spriteBatch.Draw(_pixel, new Rectangle(bx + liveW, by, ghostW - liveW, HealthBarH), ghostColor);
+        }
+
+        if (liveW > 0)
+        {
+            var liveColor = Color.Lerp(new Color(200, 60, 55), new Color(95, 205, 110), vis.LiveFrac);
+            if (vis.FlashAlpha > 0f)
+                liveColor = Color.Lerp(liveColor, new Color(255, 240, 235), vis.FlashAlpha * 0.45f);
+            _spriteBatch.Draw(_pixel, new Rectangle(bx, by, liveW, HealthBarH), liveColor);
+        }
 
         // Separators at each whole HP. Guarded on segment count so a future MaxHealth of
         // 100 degrades to a plain bar instead of a solid wall of ticks.
@@ -377,13 +587,22 @@ public sealed class HudRenderer
         if (segments > 1 && segments <= 12)
             for (int i = 1; i < segments; i++)
             {
-                int sx = x + (int)(PanelW * (i / (float)segments));
-                _spriteBatch.Draw(_pixel, new Rectangle(sx, y, 1, HealthBarH), new Color(24, 24, 28));
+                int sx = bx + (int)(PanelW * (i / (float)segments));
+                _spriteBatch.Draw(_pixel, new Rectangle(sx, by, 1, HealthBarH), new Color(24, 24, 28));
             }
 
-        Frame(x, y, PanelW, HealthBarH);
+        var frameColor = vis.FlashAlpha > 0f
+            ? Color.Lerp(new Color(245, 85, 75), Color.White, vis.FlashAlpha)
+            : new Color(70, 70, 78);
+        Frame(bx, by, PanelW, HealthBarH, frameColor);
+        if (vis.FlashAlpha > 0.35f)
+            Frame(bx - 1, by - 1, PanelW + 2, HealthBarH + 2, Color.White * ((vis.FlashAlpha - 0.35f) * 0.85f));
+
+        var textColor = vis.FlashAlpha > 0f
+            ? Color.Lerp(new Color(200, 200, 210), new Color(255, 190, 175), vis.FlashAlpha)
+            : new Color(200, 200, 210);
         _spriteBatch.DrawString(_debugFont, $"HP {p.Health:0.#}/{p.MaxHealth:0.#}",
-            new Vector2(x + PanelW + 8, y - 2), new Color(200, 200, 210));
+            new Vector2(x + PanelW + 8, y - 2), textColor);
     }
 
     // Blocks in hand: the reservoir converted into placeable tiles of the CURRENTLY

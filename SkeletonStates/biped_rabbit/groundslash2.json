@@ -725,5 +725,6 @@
         }
       ]
     }
-  ]
+  ],
+  "OffRegionWeight": 0.35
 }

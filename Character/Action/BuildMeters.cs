@@ -278,10 +278,14 @@ public sealed class BuildMeters
     public bool CanAfford(TileType type)
         => BuildMove + EruptMove >= MaterialStrengths.BuildCostFor(type);
 
+    // True if the working + charge pools hold at least `cost` meter units right now.
+    public bool CanAffordUnits(float cost)
+        => cost <= 0f || BuildMove + EruptMove >= cost;
+
     // All-or-nothing spend of a raw meter-unit cost from the same pools placement
     // draws on (working pool first, then charge). For purchases that aren't a tile of a
-    // material — the spike overlay (MaterialStrengths.SpikeBuildCost). Returns false and
-    // spends nothing if the pools can't cover it.
+    // material — the spike overlay (MaterialStrengths.SpikeBuildCost), plants, and TNT.
+    // Returns false and spends nothing if the pools can't cover it.
     public bool TrySpendUnits(float cost)
     {
         if (cost <= 0f) return true;
@@ -290,6 +294,20 @@ public sealed class BuildMeters
         BuildMove -= fromMove;
         EruptMove -= cost - fromMove;
         return true;
+    }
+
+    // Spend up to `want` raw meter units from BuildMove then EruptMove, returning the
+    // amount actually funded (0..want). Used for continuous charging drains (TNT charge)
+    // so power scales with what the player's meter can actually afford.
+    public float SpendUpToUnits(float want)
+    {
+        if (want <= 0f) return 0f;
+        float paid = MathF.Min(want, BuildMove + EruptMove);
+        if (paid <= 0f) return 0f;
+        float fromMove = MathF.Min(paid, BuildMove);
+        BuildMove -= fromMove;
+        EruptMove -= paid - fromMove;
+        return paid;
     }
 
     // Convert the banked eruption charge into ball mass (tile-equivalents) and clear it.
@@ -350,7 +368,7 @@ public sealed class BuildMeters
     // Ceiling on a single ball's mass. Without it a full charge spent on foam would ask
     // the cascade for ~960 tiles, almost all of which would be wasted flowing into
     // unsupported air — expensive to simulate and invisible in the result.
-    public const float MaxBallMass = 400f;
+    public const float MaxBallMass = 240f;
 
     public BuildMeters Clone() => (BuildMeters)MemberwiseClone();
 

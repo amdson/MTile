@@ -185,9 +185,14 @@ public static class GaitTiming
         // ── Stopping policy (§5) ───────────────────────────────────────────────────────
         var state = inp.State;
         float remaining = inp.SettleRemaining, timeLeft = inp.SettleTimeLeft;
-        bool restart = inp.Speed > inp.SettleExitSpeed;
+        // Safety valve on SupportedIdle: if the body is actively traveling above the driver's
+        // idle band along the clip's authored direction, never stay locked in SupportedIdle
+        // even if a caller configured a high SettleExitSpeed.
+        bool restart = inp.Speed > inp.SettleExitSpeed
+            || (state == TimingState.SupportedIdle
+                && inp.IdleSpeed > 0f && inp.Speed > inp.IdleSpeed + 2f && r.Travel > 0.1f);
         if (state != TimingState.Traveling && restart) state = TimingState.Traveling;
-        if (state == TimingState.Traveling && WantsSettle(inp.Grounded, inp.Speed, inp.PrevSpeed, inp.SettleSpeed))
+        else if (state == TimingState.Traveling && WantsSettle(inp.Grounded, inp.Speed, inp.PrevSpeed, inp.SettleSpeed))
         {
             state = TimingState.Settling;
             remaining = NearestLanding(inp.Gait, inp.Phase);

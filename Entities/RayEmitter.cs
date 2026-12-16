@@ -200,7 +200,8 @@ public sealed class RayEmitter : Projectile, ITelegraphSource
             hitboxes.Publish(new Hitbox(
                 new BoundingBox(gtx * ts + 1f, gty * ts + 1f, (gtx + 1) * ts - 1f, (gty + 1) * ts - 1f),
                 _hitId, TileDamagePerSecond * dt, Vector2.Zero,
-                Faction.Enemy, Id, Core, targets: HitTargets.TilesOnly));
+                Faction.Enemy, Id, Core, targets: HitTargets.TilesOnly,
+                strikeDir: Dir(ac)));
         }
     }
 

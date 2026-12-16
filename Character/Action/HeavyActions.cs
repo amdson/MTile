@@ -75,6 +75,11 @@ public class StabAction : ActionState
     private const float MaxCombinedBoost      = RecoveryAction.MaxBodyDamageBoost;
     // Safe on hit (todo H): past the stab's own ~25f remaining + 24f tail.
     private const float HitstunSeconds        = 0.85f;
+    // Sticky stab freezes (see Update): catch + throw = the heavy tier's 12f, and the
+    // sweet spot's 15f at x1.25.
+    private const float StickCatchHitstop    = 0f;        // experiment 2026-12-10: no freeze on the catch (was 8f / 60f)
+    private const float StickReleaseHitstop  = 4f / 60f;
+    private const float StickSweetSpotScale  = 1.25f;
     // Collision-mode striker (HitResolver.Resolve): the stab is a virtual body
     // flying at StrikeSpeed along the thrust, on top of the attacker's real
     // velocity — so a dive stab genuinely hits (and pogos) harder than a
@@ -185,7 +190,11 @@ public class StabAction : ActionState
     public override void Enter(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
         vars.TimeInState = 0f;
-        vars.IsGrounded  = ctx.GroundedForActions;
+        // Grounded latch with passive step-off coyote grace (ArmorCoyoteSeconds): stepping
+        // off a 1-tile lip into FallingState within the window still commits a grounded stab
+        // (superarmor, grounded lunge, Goldenrod cue, Boost = 1x so a step-off never
+        // double-dips dive boost and ground armor). Jumps/dashes/knockback invalidate it.
+        vars.IsGrounded  = ctx.GroundedWithPassiveCoyote(ArmorCoyoteSeconds);
         vars.HitId       = ctx.HitIds.Next();
         _tipTrail.Clear();
 
@@ -237,8 +246,14 @@ public class StabAction : ActionState
     // finisher (Slash3, now u 300) would silently have started beating it.
     // 190 → 143 (2026-11-02): ×0.75 with the move to comparing the victim's dv.
     // Grounded only (todo K6): plant your feet to not get interrupted; the dive stab is
-    // its own reward and can be knocked out of the air.
-    private const float ArmorStrength = 143f;
+    // its own reward and can be knocked out of the air. Passive step-offs across a 1-tile
+    // lip get ArmorCoyoteSeconds of grace on entry; jumps, dashes, and knockback do not.
+    // 143 → 320 after PokeStrikeSpeed rose to 310: tanks S1/S2 pokes both stationary
+    // (232.5 px/s dv) and head-on during Stab's 101 px/s lunge (308.25 px/s dv), while
+    // still losing to GroundSlash3 (337.5), AirHammer (340), GuardRetaliate (360),
+    // Stab (372), and DashSlash (400).
+    public  const float ArmorCoyoteSeconds = 5f / 60f;
+    private const float ArmorStrength      = 320f;
     public override float ArmorProfile(in ActionVars vars)
         => vars.IsGrounded && vars.TimeInState < HurtboxStartTime + HurtboxActiveDuration ? ArmorStrength : 0f;
 
@@ -350,6 +365,7 @@ public class StabAction : ActionState
 
         // Sample the visible tip into the trail so Draw can render a fading ribbon
         // chasing the strike. Cache the extension so Draw doesn't recompute it.
+        float prevTipExt = vars.TipExt;
         vars.TipExt = TipExtension(vars.TimeInState / Duration);
         _tipTrail.Push(ctx.Body.Position + vars.StabDir * vars.TipExt);
 
@@ -366,6 +382,24 @@ public class StabAction : ActionState
             float bodyDmg = BodyDamageBase * MathF.Min(vars.Boost * vars.ChargeBoost, MaxCombinedBoost)
                           * RecoveryAction.PerfectBody(vars);
             float perfectKb = RecoveryAction.PerfectKnockback(vars);
+
+            // Sticky stab (MovementConfig.StabSticky; Hitbox.Stick): the thrust catches
+            // what it hits and carries it at the tip's REAL velocity - the body's plus
+            // the extension rate along the thrust - for the rest of the window, then the
+            // window's last frame throws it. Two freezes share the heavy tier's budget:
+            // the larger on the catch, a short one on the throw. The throw's hitstun is
+            // the stab's less the window, so a caught victim is free on the frame an
+            // earliest-contact victim of the plain stab was.
+            var   mc       = MovementConfig.Current;
+            bool  sticky   = mc.StabSticky;
+            bool  release  = sticky && vars.TimeInState + ctx.Dt > HurtboxStartTime + HurtboxActiveDuration;
+            var   stick    = !sticky ? StickPhase.None : release ? StickPhase.Release : StickPhase.Hold;
+            var   carryVel = ctx.Body.Velocity + vars.StabDir * ((vars.TipExt - prevTipExt) / ctx.Dt);
+            float strikeSpeed = release ? mc.StabThrowSpeed : mc.StabStrikeSpeed;
+            float hitstun  = release ? HitstunSeconds - HurtboxActiveDuration : HitstunSeconds;
+            float hitstop  = !sticky ? -1f
+                           : (release ? StickReleaseHitstop : StickCatchHitstop)
+                             * (vars.PerfectCharge ? StickSweetSpotScale : 1f);
 
             // Each box grows from the body out to the LIVE tip (vars.TipExt, the same
             // curve that drives the visible thrust + glow), floored so a point-blank
@@ -387,13 +421,15 @@ public class StabAction : ActionState
                 vars.StabDir * KnockbackMagnitude,
                 ctx.Faction, ctx.SelfId, ColorFor(vars.IsGrounded),
                 bodyDamage: bodyDmg,
-                hitstunSecondsOverride: HitstunSeconds,
+                hitstunSecondsOverride: hitstun,
+                hitstopSecondsOverride: hitstop,
+                stick: stick, carryVelocity: carryVel,
                 shape: primaryPoly, shapePos: primaryCenter, shapeRotation: rotation,
                 recoilScale: RecoilScale, recoilBreakProtected: true,
                 recoilMinMaterialHP: RecoilMinMaterialHP,
                 mode: KnockbackMode.Collision,
                 strikeDir: vars.StabDir,
-                strikeVelocity: ctx.Body.Velocity + vars.StabDir * (MovementConfig.Current.StabStrikeSpeed * perfectKb),
+                strikeVelocity: ctx.Body.Velocity + vars.StabDir * (strikeSpeed * perfectKb),
                 strikeMass: ctx.Mass * MovementConfig.Current.StabStrikeMassScale,
                 restitution: MovementConfig.Current.StabRestitution,
                 minLaunch: MovementConfig.Current.StabMinLaunch * perfectKb,
@@ -404,7 +440,8 @@ public class StabAction : ActionState
                 launchImpactMass: MovementConfig.Current.StabLaunchImpactMass,
                 launchBounce: MovementConfig.Current.StabLaunchBounce,
                 clank: ClankKind.Blade,
-                tileImpact: RecoveryAction.PerfectImpact(vars)));
+                tileImpact: RecoveryAction.PerfectImpact(vars),
+                sweetSpot: vars.PerfectCharge));
 
             // Block-shockwave — same HitId so entities that overlap both count once. No
             // knockback (knockback comes from the primary box). Tiles only — passes
@@ -499,7 +536,7 @@ public class StabAction : ActionState
 //   • one rotated rectangle ~1.3× the stab's reach and about a third of its width,
 //     full length for the whole active window (a whip lands at the tip, it doesn't
 //     sweep out from the body the way a thrust does);
-//   • a sweet spot at the tip (the last SweetLength), 2× damage and 3× launch. Both
+//   • a sweet spot at the tip (the last SweetLength), 2× damage and 1.5× launch. Both
 //     boxes share one HitId and the sweet spot is published FIRST: CombatSystem
 //     resolves boxes in publish order and dedupes entities per (HitId, target), so a
 //     victim at the tip takes the sweet hit alone, never tip + line stacked (the same
@@ -540,12 +577,16 @@ public class AirWhipKick : ActionState
     private const float Restitution           = 0.5f;
     private const float MinLaunch             = 100f;
     // Sweet spot: the last SweetLength of the line (the foot), a little fatter than the
-    // shin so it's hittable, 2× damage (body AND tile) and 3× launch. 3 × 340 out-launches
-    // the stab's 650 — the reward for spacing a fast poke perfectly.
+    // shin so it's hittable, 2× damage (body AND tile) and 1.5× launch. Launch was 3×
+    // (2026-12-15, designer: "not instadeath on stages"): 3 × 340 put ~574 px/s on the
+    // victim, which at WhipKickLaunchDecay × LaunchDecayScale = 200 px/s² carries ~820 px
+    // from launch alone - a ring-out from mid-island on the ~600 px `island`. 1.5× is
+    // ~287 px/s, ~200 px of carry from rest: a big shove toward the edge, survivable from
+    // the middle. The damage bonus stays the tipper's reward.
     private const float SweetLength           = PlayerCharacter.Radius * 1.04f;   // ×0.8 with Reach
     private const float SweetHalfWidth        = PlayerCharacter.Radius * 0.35f;
     private const float SweetDamageMult       = 2f;
-    private const float SweetKnockbackMult    = 3f;
+    private const float SweetKnockbackMult    = 1.5f;   // was 3 (2026-12-15)
     // Endlag matches the stab it replaced: the same tail after the active window
     // (≈0.3 s) and the same recovery stamp, with the stab's cheap wind-up cancel.
     private const float RecoverySeconds       = FrameData.AirWhipKick.EndLag;
@@ -646,15 +687,16 @@ public class AirWhipKick : ActionState
 
         // Sweet spot first — see the class comment on publish order.
         PublishLine(ctx, vars, Reach - SweetLength, SweetLength, SweetHalfWidth,
-                    SweetDamageMult, SweetKnockbackMult, Color.White);
-        PublishLine(ctx, vars, 0f, Reach, HalfWidth, 1f, 1f, KickColor);
+                    SweetDamageMult, SweetKnockbackMult, Color.White, sweetSpot: true);
+        PublishLine(ctx, vars, 0f, Reach, HalfWidth, 1f, 1f, KickColor, sweetSpot: vars.PerfectCharge);
     }
 
     // One rotated rectangle along StabDir, spanning [start, start + length] px from the
     // hip (LineOrigin). Damage and launch scale by the given multipliers.
     private static void PublishLine(EnvironmentContext ctx, in ActionVars vars,
                                     float start, float length, float halfWidth,
-                                    float damageMult, float knockbackMult, Color color)
+                                    float damageMult, float knockbackMult, Color color,
+                                    bool sweetSpot = false)
     {
         float rotation = MathF.Atan2(vars.StabDir.Y, vars.StabDir.X);
         var poly   = Polygon.CreateRectangle(length, halfWidth * 2f);
@@ -679,7 +721,8 @@ public class AirWhipKick : ActionState
             origin: origin,
             launchDecay: MovementConfig.Current.WhipKickLaunchDecay,
             clank: ClankKind.Blunt,
-            tileImpact: RecoveryAction.PerfectImpact(vars)));
+            tileImpact: RecoveryAction.PerfectImpact(vars),
+            sweetSpot: sweetSpot));
     }
 
     // Tip extension along StabDir at normalized time t, in px: a short chamber at the
@@ -696,7 +739,21 @@ public class AirWhipKick : ActionState
         return Bezier.Cubic(Reach, Reach, 0f, 0f, (t - HoldEnd) / (1f - HoldEnd));
     }
 
-    public override void Telegraph(TelegraphList t, PhysicsBody body, in ActionVars vars) { }
+    public const string KickEffect = "back_kick";
+    private const float KickFxSeconds = 10f / 60f;   // 1f snap-out + 4f peak burst + 3f follow-through + 2f remnant
+    public override string SwingEffect => KickEffect;
+
+    // Linear speed-lines from the hip (LineOrigin) detonating at the foot sweet spot.
+    // Mirror horizontally when kicking left so the burst stays right-side-up.
+    public override void Telegraph(TelegraphList t, PhysicsBody body, in ActionVars vars)
+    {
+        if (!SwingFxProgress(vars.TimeInState, HurtboxStartTime, KickFxSeconds, out float progress)) return;
+        if (vars.StabDir.LengthSquared() < 1e-6f) return;
+        bool  flipX = vars.StabDir.X < 0f;
+        float rot   = flipX ? MathF.Atan2(-vars.StabDir.Y, -vars.StabDir.X)
+                            : MathF.Atan2(vars.StabDir.Y, vars.StabDir.X);
+        t.Sprite(KickEffect, null, progress, LineOrigin(body.Position), rot, Color.White, mirror: flipX);
+    }
 }
 
 // ---------- Air hammer — the down-swipe stab, airborne ---------------------------
@@ -746,10 +803,10 @@ public class AirHammerAction : ActionState
     private const float SweetDamageMult = 2f;
 
     // Collision-mode striker. Launch on an equal-mass target is (1+e)·μ/m_t·u, linear
-    // in u, so the sweet spot's 4× is 4× the strike speed. Outer: ≈300 px/s on a
-    // standing player (between GroundSlash3 and the stab's ≈488); sweet spot ≈1200,
-    // a spike that out-launches everything else in the kit, by request.
-    private const float StrikeSpeed           = 300f;
+    // in u, so the sweet spot's 4× is 4× the strike speed. Outer: ≈340 px/s on a
+    // standing player (breaks 320 superarmor, between GroundSlash3 and Stab's ≈372);
+    // sweet spot ≈1360, a spike that out-launches everything else in the kit, by request.
+    private const float StrikeSpeed           = 340f;
     private const float SweetKnockbackMult    = 4f;
     private const float StrikeMassScale       = 2f;       // × attacker mass
     private const float StrikeBodyVelocityShare = 0.3f;   // dive adds a little, as DownAirSlash
@@ -770,7 +827,7 @@ public class AirHammerAction : ActionState
     private const float SlamSpeed             = 180f;
 
     // Armor through wind-up + strike, same threshold and reasoning as the stab.
-    private const float ArmorStrength         = 143f;   // dv units, as StabAction's
+    private const float ArmorStrength         = 320f;   // dv units, as StabAction's
     private const float RecoverySeconds       = FrameData.AirHammerAction.EndLag;
     private const float WindupEvictSeconds    = FrameData.AirHammerAction.Evict;
 
@@ -866,18 +923,34 @@ public class AirHammerAction : ActionState
                    tile * SweetDamageMult, OuterBodyDamage * sweetBody,
                    strikeDir, bodyVel + strikeDir * (StrikeSpeed * SweetKnockbackMult * pKb),
                    mass, MinLaunch * SweetKnockbackMult * pKb, Color.White, impact,
-                   stunSeconds: CombatState.DefaultStunSeconds);   // the spike stuns; the outer box only launches
+                   stunSeconds: CombatState.PlayerStunSeconds,    // the spike stuns (0.36 s; was DefaultStunSeconds 0.6 s); the outer box only launches
+                   sweetSpot: true);
 
         PublishBox(ctx, vars.HitId, center, OuterSide, OuterSide * 1.5f, 
                    tile, OuterBodyDamage * charge * pBody,
                    strikeDir, bodyVel + strikeDir * (StrikeSpeed * pKb),
-                   mass, MinLaunch * pKb, HammerColor, impact);
+                   mass, MinLaunch * pKb, HammerColor, impact,
+                   sweetSpot: vars.PerfectCharge);
+    }
+
+    public const string HammerEffect = "air_hammer";
+    private const float HammerFxSeconds = 10f / 60f;   // 1f plunge + 4f peak slam + 3f split + 2f remnant
+    public override string SwingEffect => HammerEffect;
+
+    // Twin downward plunge ribbons into a bottom impact shock-crescent, anchored at the
+    // impact floor of the hammer box.
+    public override void Telegraph(TelegraphList t, PhysicsBody body, in ActionVars vars)
+    {
+        if (!SwingFxProgress(vars.TimeInState, HurtboxStartTime, HammerFxSeconds, out float progress)) return;
+        var impactPos = body.Position + new Vector2(vars.Facing * ForwardOffset, DownOffset + OuterSide * 1.15f);
+        t.Sprite(HammerEffect, null, progress, impactPos, 0f, Color.White, mirror: vars.Facing < 0);
     }
 
     private static void PublishBox(EnvironmentContext ctx, int hitId, Vector2 center, float side, float height, 
                                    float tileDamage, float bodyDamage,
                                    Vector2 strikeDir, Vector2 strikeVelocity, float strikeMass,
-                                   float minLaunch, Color color, float tileImpact, float stunSeconds = 0f)
+                                   float minLaunch, Color color, float tileImpact, float stunSeconds = 0f,
+                                   bool sweetSpot = false)
     {
         float hw = side * 0.5f;
         float hh = height;
@@ -901,7 +974,8 @@ public class AirHammerAction : ActionState
             hitstunSecondsOverride: HitstunSeconds,
             launchDecay: LaunchDecay,
             launchImpactMass: LaunchMass,
-            tileImpact: tileImpact));
+            tileImpact: tileImpact,
+            sweetSpot: sweetSpot));
     }
 }
 
@@ -918,11 +992,11 @@ public class PulseAction : ActionState
     // Retime (2026-09-01): startup 9f → 12f (usmash-tier wind-up) and the ring sweep
     // tightened 24f → 18f — an AoE wave earns a wider window than a strike, but the
     // old 0.4s smear had no moment of contact in it at all.
-    private const float HitboxStartTime      = FrameData.PulseAction.Startup;
-    private const float HitboxActiveDuration = FrameData.PulseAction.Active;
+    public const float HitboxStartTime       = FrameData.PulseAction.Startup;
+    public const float HitboxActiveDuration  = FrameData.PulseAction.Active;
     private const int   Segments             = 12;
-    private const float StartRadius          = PlayerCharacter.Radius * 1.2f;
-    private const float EndRadius            = PlayerCharacter.Radius * 5.0f;
+    public const float StartRadius           = PlayerCharacter.Radius * 1.2f;
+    public const float EndRadius             = PlayerCharacter.Radius * 5.0f;
     // Segment AABB half-size. Larger → fewer gaps between segments at full radius,
     // but more tile overlap per frame. ~70% of body radius is a clean balance.
     private const float SegmentHalfSize      = PlayerCharacter.Radius * 0.7f;
@@ -941,7 +1015,7 @@ public class PulseAction : ActionState
 
     public override float AnimationProgress(in ActionVars vars) => vars.TimeInState / Duration;
 
-    private static Color PulseColorFor(bool grounded) => grounded ? Color.Gold : Color.Cyan;
+    public static Color PulseColorFor(bool grounded) => grounded ? Color.Gold : Color.Cyan;
 
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState ab)
         => ctx.Intents.Peek(IntentType.Circle, ctx.CurrentFrame, out _)
@@ -1023,24 +1097,28 @@ public class PulseAction : ActionState
                 ctx.Faction, ctx.SelfId, color,
                 bodyDamage: BodyDamage,
                 hitstunSecondsOverride: HitstunSeconds,
+                hitstopSecondsOverride: CombatState.HeavyHitstopSeconds,
                 origin: anchor));
         }
     }
 
+    public const string WaveEffect = "pulse_wave";
+    // 1f lead-in + 18f active expansion + 3f shattering dissipation (22f = 366 ms, matches cs_pulse_wave / fx_pulse_wave).
+    public const float WaveFxSeconds = HitboxActiveDuration + 4f / 60f;
+    public override string SwingEffect => WaveEffect;
+
     public override void Telegraph(TelegraphList t, PhysicsBody body, in ActionVars vars)
     {
-        if (vars.TimeInState < HitboxStartTime ||
-            vars.TimeInState > HitboxStartTime + HitboxActiveDuration) return;
-        float u = (vars.TimeInState - HitboxStartTime) / HitboxActiveDuration;
-        if (u < 0f) u = 0f; else if (u > 1f) u = 1f;
-        float r = MathHelper.Lerp(StartRadius, EndRadius, u);
-        var color = PulseColorFor(vars.IsGrounded);
-        for (int i = 0; i < Segments; i++)
+        if (!SwingFxProgress(vars.TimeInState, HitboxStartTime, WaveFxSeconds, out float progress)) return;
+        int mark = t.Sprite(WaveEffect, null, progress, body.Position, 0f, Color.White);
+        // Fallback when art is absent: clean concentric ring matching the active hitbox radius.
+        if (vars.TimeInState >= HitboxStartTime && vars.TimeInState <= HitboxStartTime + HitboxActiveDuration)
         {
-            float angle = i * MathHelper.TwoPi / Segments;
-            var pos = body.Position + new Vector2(MathF.Cos(angle), MathF.Sin(angle)) * r;
-            t.Rect(pos, 4f, color);
+            float u = MathHelper.Clamp((vars.TimeInState - HitboxStartTime) / HitboxActiveDuration, 0f, 1f);
+            float r = MathHelper.Lerp(StartRadius, EndRadius, u);
+            t.Ring(body.Position, r, PulseColorFor(vars.IsGrounded), segments: 24, thickness: 2f);
         }
+        t.EndFallback(mark);
     }
 }
 
@@ -1066,41 +1144,47 @@ public class BurstAction : ActionState
     private const float Duration             = FrameData.BurstAction.Total;
     // Fast detonation, but readable (retime 2026-09-01): 4f → 6f of arming, and the
     // shell's sweep cut 13f → 8f so the shove is a bang, not a wash.
-    private const float HitboxStartTime      = FrameData.BurstAction.Startup;
-    private const float HitboxActiveDuration = FrameData.BurstAction.Active;
+    public const float HitboxStartTime       = FrameData.BurstAction.Startup;
+    public const float HitboxActiveDuration  = FrameData.BurstAction.Active;
     // Point-blank stage: one box hugging the front of the body for the first frames
     // of the active window, THEN the fan goes out. The fan starts 1.5R past the
     // anchor, so without this a body already touching you sat inside the shell's
     // hole and never got hit. It shares the fan's HitId, so a body is hit once either way.
-    private const float NearDuration         = 2f / 60f;
-    private const float FanStartTime         = HitboxStartTime + NearDuration;
+    public const float NearDuration          = 2f / 60f;
+    public const float FanStartTime          = HitboxStartTime + NearDuration;
     // A fan of segments toward the cursor (FanHalfAngle either side of AttackDir),
     // not a full ring: the shell breaks terrain where you aim, not all around you.
-    private const int   Segments             = 5;
-    private const float FanHalfAngle         = 0.07f * MathHelper.TwoPi;   // ≈25°
-    private const float StartDist          = PlayerCharacter.Radius * 1.15f;
-    private const float EndDist            = PlayerCharacter.Radius * 2.5f;
-    private const float SegmentHalfSize      = PlayerCharacter.Radius * 1.0f;
+    private const int  Segments              = 5;
+    public const float FanHalfAngle          = 0.07f * MathHelper.TwoPi;   // ≈25°
+    public const float StartDist             = PlayerCharacter.Radius * 1.15f;
+    public const float EndDist               = PlayerCharacter.Radius * 2.5f;
+    public const float SegmentHalfSize       = PlayerCharacter.Radius * 1.0f;
     // Hard shove — kept above GroundSlash3, since knockback is the whole point of
     // the move. Came down 700 → 430 with the rest of the kit, holding that ratio.
     private const float KnockbackMagnitude   = 930f;
     // Full tile HP per frame ⇒ dirt (1.0) breaks on one shell contact, stone (2.0)
     // needs the two frames the shell dwells over a cell.
     private const float TileDamagePerFrame   = TileDamage.TileMaxHP;
-    // ~30% of a slash's damage: enough to register a hit, not enough to build a
-    // kill. Bodies are HitId-deduped, so this lands exactly once.
-    private const float EntityDamage         = 0.15f;
+    // Body damage, lerped by charge (2026-12-15, designer: "increase the strength of
+    // burst, especially charged burst, until it's about 50% the strength of a kick").
+    // AirWhipKick's ordinary hit is 0.6 HP / 0.80 s hitstun, so a full-charge burst lands
+    // half of both (0.3 HP / 0.40 s) and a tap a little under (0.2 HP / 0.25 s). Was a flat
+    // 0.15 HP / 0.20 s at any charge - the shove landed, but the victim had control back
+    // before it carried them anywhere. Bodies are HitId-deduped, so this lands once.
+    private const float EntityDamage         = 0.20f;   // tap; was 0.15 at any charge
+    private const float MaxChargeEntityDamage = 0.30f;  // full charge
     // Declared rather than derived: the impulse is huge but the hit is meant to
     // displace, not to lock the victim down for a follow-up.
-    private const float HitstunSeconds       = 0.20f;
+    private const float HitstunSeconds       = 0.25f;   // tap; was 0.20 at any charge
+    private const float MaxChargeHitstunSeconds = 0.40f; // full charge
 
     // Charge scaling (RecoveryAction's wind-up curve → vars.StabCharge → vars.ChargeBoost,
     // the same handoff StabAction reads). A burst fired straight out of the press is 1×;
     // a sweet-spot charge throws harder and reaches further, an overheld one settles at
-    // SettleFraction of that. Knockback and reach only — the shell already breaks dirt
-    // in one pass, and the damage is meant to stay a tickle at any charge.
+    // SettleFraction of that. Knockback, reach, and (since 2026-12-15) body damage and
+    // hitstun - see EntityDamage. The shell already breaks dirt in one pass.
     private const float MaxChargeKnockback   = 1.8f;
-    private const float MaxChargeReach       = 1.6f;
+    public const float MaxChargeReach        = 1.6f;
 
     // Pogo: an AIR burst aimed into DownAirSlash's bottom sextant bounces you off
     // whatever body it connects with, exactly as the down-air does — same aim wedge,
@@ -1120,7 +1204,7 @@ public class BurstAction : ActionState
 
     public override float AnimationProgress(in ActionVars vars) => vars.TimeInState / Duration;
 
-    private static Color BurstColorFor(bool grounded) => grounded ? Color.Orange : Color.MediumTurquoise;
+    public static Color BurstColorFor(bool grounded) => grounded ? Color.Orange : Color.MediumTurquoise;
 
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState ab)
     {
@@ -1222,12 +1306,13 @@ public class BurstAction : ActionState
         // mode (not Collision): this is an AoE field, so every target in the
         // shell should get the same push regardless of closing speed.
         ctx.Hitboxes.Publish(new Hitbox(
-            region, vars.HitId, EntityDamage,
+            region, vars.HitId, MathHelper.Lerp(EntityDamage, MaxChargeEntityDamage, vars.ChargeBoost),
             dir * knockback + ctx.Body.Velocity,
             ctx.Faction, ctx.SelfId, color,
             HitTargets.EntitiesOnly,
             recoilScale: IsPogo(in vars) ? DownAirSlash.PogoRecoilScale : 0f,
-            hitstunSecondsOverride: HitstunSeconds,
+            hitstunSecondsOverride: MathHelper.Lerp(HitstunSeconds, MaxChargeHitstunSeconds, vars.ChargeBoost),
+            hitstopSecondsOverride: CombatState.HeavyHitstopSeconds,
             origin: ctx.Body.Position));
     }
 
@@ -1240,19 +1325,41 @@ public class BurstAction : ActionState
         DownAirSlash.ApplyEntityPogo(ctx, ctx.CombatSystem.PeekRecoil(vars.HitId), PogoScale);
     }
 
+    public const string BurstEffect = "burst_wave";
+    // 1f lead-in + 2f near detonation + 8f fan expansion + 3f shattering wisps (14f = 233 ms, matches cs_burst_wave / fx_burst_wave).
+    public const float BurstFxSeconds = NearDuration + HitboxActiveDuration + 4f / 60f;
+    public override string SwingEffect => BurstEffect;
+
+    // Visual scale matching how ChargeBoost expands the outer hitbox edge from NearCenter
+    // (uncharged EndDist + SegmentHalfSize = 42 px → full charge EndDist*1.6 + SegmentHalfSize = 60 px).
+    public static float VisualReachScale(float charge)
+        => MathHelper.Lerp(1f, (EndDist * MaxChargeReach + SegmentHalfSize) / (EndDist + SegmentHalfSize),
+                           MathHelper.Clamp(charge, 0f, 1f));
+
     public override void Telegraph(TelegraphList t, PhysicsBody body, in ActionVars vars)
     {
-        if (vars.TimeInState < HitboxStartTime ||
-            vars.TimeInState > FanStartTime + HitboxActiveDuration) return;
-        var color = BurstColorFor(vars.IsGrounded);
-        if (vars.TimeInState < FanStartTime)
+        if (!SwingFxProgress(vars.TimeInState, HitboxStartTime, BurstFxSeconds, out float progress)) return;
+        var aim    = vars.AttackDir.LengthSquared() > 1e-6f ? vars.AttackDir : Vector2.UnitX;
+        var origin = NearCenter(body.Position, aim);
+        bool  flipX = aim.X < 0f;
+        float rot   = flipX ? MathF.Atan2(-aim.Y, -aim.X) : MathF.Atan2(aim.Y, aim.X);
+        float scale = VisualReachScale(vars.ChargeBoost);
+        int mark = t.Sprite(BurstEffect, null, progress, origin, rot, Color.White, mirror: flipX, scale: scale);
+        // Fallback when art is absent: near ring or expanding fan arc matching the live hitbox envelope.
+        if (vars.TimeInState >= HitboxStartTime && vars.TimeInState <= FanStartTime + HitboxActiveDuration)
         {
-            t.Rect(NearCenter(body.Position, vars.AttackDir), 5f, color);
-            return;
+            var color = BurstColorFor(vars.IsGrounded);
+            if (vars.TimeInState < FanStartTime)
+            {
+                t.Ring(origin, SegmentHalfSize, color, segments: 12, thickness: 2f);
+            }
+            else
+            {
+                float r = BurstDist(vars.TimeInState, vars.ChargeBoost);
+                t.Arc(origin, r, MathF.Atan2(aim.Y, aim.X), FanHalfAngle, color, segments: 10, thickness: 2f);
+            }
         }
-        float r = BurstDist(vars.TimeInState, vars.ChargeBoost);
-        for (int i = 0; i < Segments; i++)
-            t.Rect(SegmentCenter(body.Position, vars.AttackDir, r, i, out _), 5f, color);
+        t.EndFallback(mark);
     }
 
     // Center of fan segment `i` at shell radius `r` — shared by the hitboxes and the
@@ -1262,7 +1369,7 @@ public class BurstAction : ActionState
     // the detonation point — and pushed one radius out along the aim.
     // The point-blank box: one radius out along the aim, so its 2R square runs from
     // the body's center to just past its front edge.
-    private static Vector2 NearCenter(Vector2 bodyPos, Vector2 aim)
+    public static Vector2 NearCenter(Vector2 bodyPos, Vector2 aim)
         => bodyPos + PlayerCharacter.Radius * aim;
 
     private static Vector2 SegmentCenter(Vector2 bodyPos, Vector2 aim, float r, int i, out Vector2 dir)
@@ -1275,7 +1382,7 @@ public class BurstAction : ActionState
     // Shell radius at state-time `t`. Eased out (1-(1-u)²) so the burst leaves the
     // body fast and decelerates at the rim — reads as a detonation rather than the
     // linear ring sweep Pulse uses. `charge` (vars.ChargeBoost, 0..1) pushes the rim out.
-    private static float BurstDist(float t, float charge)
+    public static float BurstDist(float t, float charge)
     {
         float u = MathHelper.Clamp((t - FanStartTime) / HitboxActiveDuration, 0f, 1f);
         float eased = 1f - (1f - u) * (1f - u);

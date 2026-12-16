@@ -29,11 +29,10 @@ public sealed class RangerBlockThrowManeuver : BotManeuver
 
     private const int   PaintFrames = 14;
     private const int   PullFrames  = 50;
-    private const int   CarryFrames = 4;
-    private const int   SwipeFrames = 5;
-    private const float SwipeStep   = 14f;
-    private const float LobFraction = 0.8f;  // measured: full drop compensation overshoots (ball already rises from the tracker)
-    private const float SwipeSpeed  = 650f;   // effective ball speed assumed for the lob/lead solve
+    private const int   CarryFrames = 5;
+    private const int   SwipeFrames = 4;
+    private const float WindupDist  = 16f;
+    private const float SwipeStep   = 11f;
     private const float PullDist    = 48f;
 
     private enum Phase { Paint, Pull, Carry, Swipe }
@@ -96,8 +95,10 @@ public sealed class RangerBlockThrowManeuver : BotManeuver
             case Phase.Carry:
                 Hold(ref input);
                 _dir = AimDir(v);
-                input.MouseWorldPosition = v.Me + _dir * 30f;
-                if (_t >= CarryFrames) { _phase = Phase.Swipe; _t = 0; _swipeFrom = input.MouseWorldPosition; }
+                var windup = v.Me - _dir * WindupDist;
+                windup.Y = MathF.Min(windup.Y, v.Me.Y - 6f);
+                input.MouseWorldPosition = windup;
+                if (_t >= CarryFrames) { _phase = Phase.Swipe; _t = 0; _swipeFrom = windup; }
                 return true;
 
             default:
@@ -108,14 +109,18 @@ public sealed class RangerBlockThrowManeuver : BotManeuver
         }
     }
 
-    // Aim at where the target will be after the flight time, raised to cancel gravity drop.
+    // Aim at where the target will be after the flight time, solving the ballistic lob
+    // under the held clod's mass-scaled speed and airborne gravity.
     private static Vector2 AimDir(BotView v)
     {
-        float t = Vector2.Distance(v.Me, v.TargetPos) / SwipeSpeed;
-        var aim = v.TargetPos + new Vector2(v.TargetVel.X * (t + 0.1f), 0f);   // + gesture delay
-        aim.Y -= 0.5f * 600f * t * t * LobFraction;
-        var d = aim - v.Me;
-        return d.LengthSquared() < 1f ? new Vector2(v.Toward, 0f) : Vector2.Normalize(d);
+        var   cfg   = MovementConfig.Current;
+        float speed = BlockThrowManeuver.TryGetHeldBall(v, out var ball)
+            ? ball.MaxThrowSpeed
+            : cfg.GrabBallBaseSpeed;
+        float grav  = Simulation.WorldGravityY * cfg.GrabClodGravityScale;
+        float t     = Vector2.Distance(v.Me, v.TargetPos) / MathF.Max(120f, speed);
+        var   lead  = v.TargetPos + new Vector2(v.TargetVel.X * (t + 0.1f), 0f);   // + gesture delay
+        return BlockThrowManeuver.SolveBallisticDir(v.Me, lead, speed, grav);
     }
 
     private static void Hold(ref PlayerInput input) { input.Shift = true; input.LeftClick = true; }

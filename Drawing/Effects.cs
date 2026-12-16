@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 
 namespace MTile;
@@ -10,32 +11,451 @@ public static class Effects
 {
     private static readonly Random _rng = new();
 
+    // Minimum break intensity that triggers big-hit shockwave VFX (finishers, heavies,
+    // bursts, pulses, craters, explosions). Light slashes stay below this for snappy feedback.
+    public const float BigHitThreshold = 0.68f;
+
     // Tile shatter: chunky squares burst outward and arc down under gravity. Color
     // is the tile's material color so a sand break reads sandy, stone reads gray.
+    // Backwards-compatible default overload: omnidirectional gentle crumble.
     public static void TileBreak(ParticleSystem ps, Vector2 pos, Color color, int count = 8)
+        => TileBreak(ps, pos, color, Vector2.Zero, 0f, count, emitShockwave: false);
+
+    // Directional tile shatter: biases debris velocity along `dir` (normalized attack/blast
+    // vector, or Zero for omnidirectional breaks) and scales launch speed, scatter, dust,
+    // streaks, and big-hit shockwaves with `intensity`.
+    public static void TileBreak(ParticleSystem ps, Vector2 pos, Color color,
+                                 Vector2 dir, float intensity, int count = 8,
+                                 bool emitShockwave = true)
     {
+        float dirLenSq = dir.LengthSquared();
+        bool hasDir = float.IsFinite(dirLenSq) && dirLenSq > 1e-4f;
+        if (hasDir) dir /= MathF.Sqrt(dirLenSq);
+        else dir = Vector2.Zero;
+
+        float s = float.IsFinite(intensity) ? MathHelper.Clamp(intensity, 0f, 1.35f) : 0f;
+
+        // Gentle / non-directional breaks (decay, rot, harvest, default 4-arg call):
+        // preserve the classic omnidirectional crumble.
+        if (!hasDir && s < 0.05f)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                ref var p = ref ps.Spawn();
+                float ang = (float)(_rng.NextDouble() * MathHelper.TwoPi);
+                float spd = 30f + (float)_rng.NextDouble() * 60f;
+                p.Position        = pos;
+                p.Velocity        = new Vector2(MathF.Cos(ang), MathF.Sin(ang)) * spd;
+                p.Acceleration    = new Vector2(0f, 200f);
+                p.MaxLife         = 0.4f + (float)_rng.NextDouble() * 0.3f;
+                p.Life            = p.MaxLife;
+                p.StartColor      = color;
+                p.EndColor        = color * 0f;
+                p.StartSize       = 3f;
+                p.EndSize         = 1f;
+                p.AngularVelocity = (float)(_rng.NextDouble() - 0.5) * 8f;
+                p.Kind            = ParticleKind.Square;
+            }
+            return;
+        }
+
+        float normS = MathHelper.Clamp(s, 0f, 1f);
+        int chunkCount = count + (emitShockwave && s >= BigHitThreshold ? 3 : 0);
+        int coreCount = Math.Max(1, (int)MathF.Ceiling(chunkCount * 0.75f));
+        var perp = hasDir ? new Vector2(-dir.Y, dir.X) : Vector2.Zero;
+
+        for (int i = 0; i < chunkCount; i++)
+        {
+            ref var p = ref ps.Spawn();
+            Vector2 vDir;
+            float spd;
+            if (hasDir)
+            {
+                if (i < coreCount)
+                {
+                    // Main directional blast cone along the strike/blast axis.
+                    float spread = MathHelper.Lerp(0.82f, 0.44f, normS);
+                    vDir = Rotate(dir, Rs() * spread);
+                    spd  = MathHelper.Lerp(75f, 240f, normS) * (0.68f + R() * 0.68f);
+                }
+                else
+                {
+                    // Wider spall chunks kicking off the sides of the broken block.
+                    float side = (i & 1) == 0 ? 1f : -1f;
+                    vDir = Rotate(dir, side * (0.52f + R() * 0.62f));
+                    spd  = MathHelper.Lerp(48f, 155f, normS) * (0.60f + R() * 0.60f);
+                }
+                p.Position = pos + perp * (Rs() * 3.5f) + dir * (Rs() * 2f);
+            }
+            else
+            {
+                float ang = R() * MathHelper.TwoPi;
+                vDir = new Vector2(MathF.Cos(ang), MathF.Sin(ang));
+                spd  = MathHelper.Lerp(65f, 210f, normS) * (0.65f + R() * 0.70f);
+                p.Position = pos + vDir * (R() * 2.5f);
+            }
+
+            var v = vDir * spd;
+            Color shade = R() < 0.5f
+                ? Color.Lerp(color, Color.White, R() * (0.12f + 0.18f * normS))
+                : Color.Lerp(color, Color.Black, R() * 0.18f);
+
+            p.Velocity        = v;
+            p.Acceleration    = -v * (0.55f + 0.85f * normS) + new Vector2(0f, 235f);
+            p.MaxLife         = MathHelper.Lerp(0.38f, 0.56f, normS) + R() * 0.28f;
+            p.Life            = p.MaxLife;
+            p.StartColor      = shade;
+            p.EndColor        = shade * 0f;
+            p.StartSize       = 2.6f + R() * (1.1f + 1.4f * normS);
+            p.EndSize         = 0.9f;
+            p.AngularVelocity = Rs() * (7f + 10f * normS);
+            p.Kind            = ParticleKind.Square;
+        }
+
+        // High-speed motion streaks for medium/heavy strikes.
+        if (s >= 0.35f)
+        {
+            int streaks = s >= BigHitThreshold ? 2 : 1;
+            var streakCol = Color.Lerp(color, Color.White, 0.58f);
+            for (int i = 0; i < streaks; i++)
+            {
+                ref var p = ref ps.Spawn();
+                Vector2 vDir;
+                if (hasDir)
+                {
+                    vDir = Rotate(dir, Rs() * 0.36f);
+                    p.Position = pos + perp * (Rs() * 3.5f);
+                }
+                else
+                {
+                    float a = R() * MathHelper.TwoPi;
+                    vDir = new Vector2(MathF.Cos(a), MathF.Sin(a));
+                    p.Position = pos;
+                }
+                float spd = MathHelper.Lerp(145f, 325f, normS) * (0.78f + R() * 0.44f);
+                p.Velocity     = vDir * spd;
+                p.Acceleration = -p.Velocity * 4.4f;
+                p.MaxLife      = p.Life = 0.09f + R() * 0.06f;
+                p.StartColor   = Add(streakCol) * (0.65f + 0.35f * normS);
+                p.EndColor     = Color.Transparent;
+                p.StartSize    = 6.5f + 6.5f * normS + R() * 3f;
+                p.EndSize      = 1.5f;
+                p.Thickness    = 1.2f + 0.6f * normS;
+                p.Kind         = ParticleKind.Line;
+            }
+        }
+
+        // Pulverized rock/earth dust kicked forward on harder breaks.
+        if (s >= 0.50f)
+        {
+            Vector2 dustDir;
+            if (hasDir) dustDir = Rotate(dir, Rs() * 0.55f);
+            else
+            {
+                float a = R() * MathHelper.TwoPi;
+                dustDir = new Vector2(MathF.Cos(a), MathF.Sin(a));
+            }
+            Cloud(ps, pos + (hasDir ? perp * (Rs() * 3f) : Vector2.Zero),
+                  dustDir * (55f + 75f * normS),
+                  Color.Lerp(DustColor, color, 0.45f),
+                  4.8f + 2.8f * normS, 0.30f + 0.14f * normS, drag: 3.8f);
+        }
+
+        if (emitShockwave && s >= BigHitThreshold)
+            TileBreakShockwave(ps, pos, dir, color, s, clusterRadius: Chunk.TileSize * 0.6f, radial: !hasDir);
+    }
+
+    // Big-hit terrain destruction shockwave: expanding pressure ring(s), core flash,
+    // fast directional shock cone (or radial wave for explosions), and dust plume.
+    public static void TileBreakShockwave(ParticleSystem ps, Vector2 pos, Vector2 dir, Color tint,
+                                          float intensity, float clusterRadius = 8f, bool radial = false)
+    {
+        float s = float.IsFinite(intensity) ? MathHelper.Clamp(intensity, BigHitThreshold, 1.35f) : BigHitThreshold;
+        float t = MathHelper.Clamp((s - BigHitThreshold) / (1.20f - BigHitThreshold), 0f, 1f);
+
+        float dirLenSq = dir.LengthSquared();
+        bool hasDir = !radial && float.IsFinite(dirLenSq) && dirLenSq > 1e-4f;
+        if (hasDir) dir /= MathF.Sqrt(dirLenSq);
+        else dir = Vector2.Zero;
+
+        var warmCore = Color.Lerp(tint, new Color(255, 245, 220), 0.72f);
+        var waveTint = Color.Lerp(tint, AirColor, 0.68f);
+        float baseRadius = MathHelper.Clamp(16f + clusterRadius * 0.85f + 22f * t, 18f, 64f);
+
+        // 1. Primary crisp shockwave ring (drifts forward along `dir` on directional smashes).
+        {
+            ref var r = ref ps.Spawn();
+            r.Position     = hasDir ? pos + dir * 3f : pos;
+            r.Velocity     = hasDir ? dir * (55f + 75f * t) : Vector2.Zero;
+            r.Acceleration = -r.Velocity * 5.0f;
+            r.MaxLife      = r.Life = 0.16f + 0.10f * t;
+            r.StartColor   = Add(waveTint) * (0.85f + 0.15f * t);
+            r.EndColor     = Color.Transparent;
+            r.StartSize    = MathF.Max(8f, baseRadius * 0.35f);
+            r.EndSize      = baseRadius * 2.2f;
+            r.Thickness    = 2.2f + 1.6f * t;
+            r.Kind         = ParticleKind.Ring;
+        }
+
+        // 2. Secondary pressure-dust ring for heavy craters / sweet spots / explosions.
+        if (t >= 0.25f)
+        {
+            ref var r2 = ref ps.Spawn();
+            r2.Position     = hasDir ? pos + dir * 5f : pos;
+            r2.Velocity     = hasDir ? dir * (95f + 90f * t) : Vector2.Zero;
+            r2.Acceleration = -r2.Velocity * 4.5f;
+            r2.MaxLife      = r2.Life = 0.22f + 0.10f * t;
+            r2.StartColor   = Color.Lerp(tint, AirColor, 0.50f) * 0.58f;
+            r2.EndColor     = Color.Transparent;
+            r2.StartSize    = MathF.Max(6f, baseRadius * 0.22f);
+            r2.EndSize      = baseRadius * 2.75f;
+            r2.Thickness    = 1.4f + 0.8f * t;
+            r2.Kind         = ParticleKind.Ring;
+        }
+
+        // 3. Hot core flash at the break focal point.
+        Flash(ps, hasDir ? pos - dir * 3f : pos,
+              24f + 24f * t + MathF.Min(clusterRadius * 0.4f, 14f),
+              warmCore, 0.08f + 0.04f * t);
+
+        // 4. Structured pressure streaks: directional V-cone or full radial blast front.
+        int streakCount = (hasDir ? 7 : 10) + (int)(6f * t);
+        if (hasDir)
+        {
+            const float ConeHalf = 1.02f; // ≈ ±58° shockwave fan
+            for (int i = 0; i < streakCount; i++)
+            {
+                ref var p = ref ps.Spawn();
+                float frac = streakCount > 1 ? (2f * i / (streakCount - 1) - 1f) : 0f;
+                float off  = frac * ConeHalf + Rs() * 0.12f;
+                var vDir   = Rotate(dir, off);
+                float axisWeight = 0.65f + 0.35f * MathF.Cos(off);
+                float spd  = (210f + 190f * t) * axisWeight * (0.85f + 0.30f * R());
+                p.Position     = pos + vDir * (3f + R() * 5f);
+                p.Velocity     = vDir * spd;
+                p.Acceleration = -p.Velocity * 4.2f;
+                p.MaxLife      = p.Life = 0.13f + 0.07f * t + R() * 0.05f;
+                p.StartColor   = Add(warmCore);
+                p.EndColor     = Color.Transparent;
+                p.StartSize    = 10f + 10f * t + R() * 4f;
+                p.EndSize      = 1.5f;
+                p.Thickness    = 1.5f + 0.7f * t;
+                p.Kind         = ParticleKind.Line;
+            }
+        }
+        else
+        {
+            for (int i = 0; i < streakCount; i++)
+            {
+                ref var p = ref ps.Spawn();
+                float a   = (i / (float)streakCount) * MathHelper.TwoPi + Rs() * 0.16f;
+                var vDir  = new Vector2(MathF.Cos(a), MathF.Sin(a));
+                float spd = (190f + 180f * t) * (0.80f + 0.40f * R());
+                p.Position     = pos + vDir * (3f + R() * 5f);
+                p.Velocity     = vDir * spd;
+                p.Acceleration = -p.Velocity * 4.0f;
+                p.MaxLife      = p.Life = 0.14f + 0.07f * t + R() * 0.05f;
+                p.StartColor   = Add(warmCore);
+                p.EndColor     = Color.Transparent;
+                p.StartSize    = 9f + 9f * t + R() * 4f;
+                p.EndSize      = 1.5f;
+                p.Thickness    = 1.5f + 0.6f * t;
+                p.Kind         = ParticleKind.Line;
+            }
+        }
+
+        // 5. Shockwave dust plume grounding the flash in pulverized material.
+        int dustCount = 4 + (int)(3f * t);
+        var dustCol = Color.Lerp(DustColor, tint, 0.45f);
+        for (int i = 0; i < dustCount; i++)
+        {
+            Vector2 vDir;
+            if (hasDir)
+            {
+                float frac = dustCount > 1 ? (2f * i / (dustCount - 1) - 1f) : 0f;
+                vDir = Rotate(dir, frac * 0.95f + Rs() * 0.18f);
+            }
+            else
+            {
+                float a = (i / (float)dustCount) * MathHelper.TwoPi + Rs() * 0.3f;
+                vDir = new Vector2(MathF.Cos(a), MathF.Sin(a));
+            }
+            Cloud(ps, pos + vDir * (3f + R() * 4f),
+                  vDir * (85f + 105f * t) * (0.7f + R() * 0.5f),
+                  dustCol, 6.0f + 4.0f * t, 0.34f + 0.14f * t, drag: 4.2f);
+        }
+    }
+
+    private struct BreakCluster
+    {
+        public Vector2 WeightedPos;
+        public Vector2 DirSum;
+        public Vector2 MinPos;
+        public Vector2 MaxPos;
+        public float   WeightSum;
+        public float   MaxIntensity;
+        public int     Count;
+        public int     DirectedCount;
+        public float   R, G, B;
+    }
+
+    // Batch-present all TileBreak events from a rendered frame: scales per-tile debris
+    // cleanly so multi-tile explosions don't flood the particle pool, and aggregates
+    // nearby big-hit breaks into crisp directional or radial shockwave effects.
+    public static void PresentTileBreaks(ParticleSystem ps, IReadOnlyList<PresentationEvent> events)
+    {
+        int tileBreakCount = 0;
+        for (int i = 0; i < events.Count; i++)
+            if (events[i].Id.Kind == PresentationKind.TileBreak) tileBreakCount++;
+        if (tileBreakCount == 0) return;
+
+        // Throttle per-tile chunks and long-lived decals gracefully when an explosion
+        // or crater breaks many cells on the same frame.
+        int chunksPerTile = tileBreakCount <= 8 ? 8 : Math.Clamp(72 / tileBreakCount, 3, 7);
+        int decalsPerTile = tileBreakCount <= 4 ? 3 : tileBreakCount <= 10 ? 2 : 1;
+        int decalStride   = tileBreakCount <= 16 ? 1 : (tileBreakCount + 15) / 16;
+
+        const int MaxClusters = 8;
+        const float ClusterMergeRadiusSq = 72f * 72f;
+        Span<BreakCluster> clusters = stackalloc BreakCluster[MaxClusters];
+        int clusterCount = 0;
+        int seenTile = 0;
+
+        for (int i = 0; i < events.Count; i++)
+        {
+            var e = events[i];
+            if (e.Id.Kind != PresentationKind.TileBreak) continue;
+
+            var color = TilePalette.BaseColor((TileType)e.Payload);
+            TileBreak(ps, e.Position, color, e.Direction, e.Intensity, chunksPerTile, emitShockwave: false);
+
+            if ((seenTile % decalStride) == 0)
+                Decal(ps, e.Position, color, decalsPerTile);
+            seenTile++;
+
+            if (e.Intensity < BigHitThreshold) continue;
+
+            // Merge into the nearest spatially adjacent big-hit cluster so a 20-tile
+            // crater or blast emits one crisp shockwave instead of 20 overlapping rings.
+            int target = -1;
+            float bestDistSq = ClusterMergeRadiusSq;
+            for (int c = 0; c < clusterCount; c++)
+            {
+                var center = clusters[c].WeightedPos / clusters[c].WeightSum;
+                float d2 = Vector2.DistanceSquared(center, e.Position);
+                if (d2 < bestDistSq) { bestDistSq = d2; target = c; }
+            }
+
+            float w = MathF.Max(e.Intensity, 0.5f);
+            bool hasDir = e.Direction.LengthSquared() > 1e-4f;
+            var uDir = hasDir ? Vector2.Normalize(e.Direction) : Vector2.Zero;
+
+            if (target < 0)
+            {
+                if (clusterCount >= MaxClusters) continue;
+                target = clusterCount++;
+                clusters[target] = new BreakCluster
+                {
+                    WeightedPos   = e.Position * w,
+                    DirSum        = uDir,
+                    MinPos        = e.Position,
+                    MaxPos        = e.Position,
+                    WeightSum     = w,
+                    MaxIntensity  = e.Intensity,
+                    Count         = 1,
+                    DirectedCount = hasDir ? 1 : 0,
+                    R             = color.R,
+                    G             = color.G,
+                    B             = color.B,
+                };
+            }
+            else
+            {
+                ref var cl = ref clusters[target];
+                cl.WeightedPos += e.Position * w;
+                cl.WeightSum   += w;
+                cl.DirSum      += uDir;
+                cl.MinPos       = Vector2.Min(cl.MinPos, e.Position);
+                cl.MaxPos       = Vector2.Max(cl.MaxPos, e.Position);
+                if (e.Intensity > cl.MaxIntensity) cl.MaxIntensity = e.Intensity;
+                cl.Count++;
+                if (hasDir) cl.DirectedCount++;
+                cl.R += color.R;
+                cl.G += color.G;
+                cl.B += color.B;
+            }
+        }
+
+        for (int c = 0; c < clusterCount; c++)
+        {
+            ref var cl = ref clusters[c];
+            var centroid = cl.WeightedPos / cl.WeightSum;
+            float extent = MathF.Max(Chunk.TileSize * 0.6f, 0.5f * Vector2.Distance(cl.MinPos, cl.MaxPos));
+            var tint = new Color((byte)(cl.R / cl.Count), (byte)(cl.G / cl.Count), (byte)(cl.B / cl.Count));
+
+            // If many tiles broke pointing outward in opposing directions, their mean
+            // direction cancels out -> treat as a radial explosion shockwave.
+            var avgDir = cl.DirectedCount > 0 ? cl.DirSum / cl.DirectedCount : Vector2.Zero;
+            float coherence = avgDir.Length();
+            bool radial = cl.DirectedCount == 0 || (cl.Count >= 4 && coherence < 0.45f);
+            var shockDir = !radial && coherence > 1e-4f ? avgDir / coherence : Vector2.Zero;
+
+            float effectiveIntensity = MathF.Min(1.35f, cl.MaxIntensity + MathF.Min(cl.Count - 1, 12) * 0.015f);
+            TileBreakShockwave(ps, centroid, shockDir, tint, effectiveIntensity, extent, radial);
+        }
+    }
+
+    // Water entry/exit splash: pale-blue & white droplets arcing upward and falling back.
+    // Count and launch height scale with impact speed so a dive throws a dramatic plume
+    // while stepping in throws a small ripple.
+    public static void WaterSplash(ParticleSystem ps, Vector2 pos, float speed, bool entering)
+    {
+        float intensity = Math.Clamp(speed / 260f, 0.25f, 1.4f);
+        int count = Math.Clamp((int)MathF.Round((entering ? 10 : 6) * intensity), 4, 18);
         for (int i = 0; i < count; i++)
         {
             ref var p = ref ps.Spawn();
-            float ang = (float)(_rng.NextDouble() * MathHelper.TwoPi);
-            float spd = 30f + (float)_rng.NextDouble() * 60f;
-            p.Position        = pos;
-            p.Velocity        = new Vector2(MathF.Cos(ang), MathF.Sin(ang)) * spd;
-            p.Acceleration    = new Vector2(0f, 200f);
-            p.MaxLife         = 0.4f + (float)_rng.NextDouble() * 0.3f;
-            p.Life            = p.MaxLife;
-            p.StartColor      = color;
-            p.EndColor        = color * 0f;
-            p.StartSize       = 3f;
-            p.EndSize         = 1f;
-            p.AngularVelocity = (float)(_rng.NextDouble() - 0.5) * 8f;
-            p.Kind            = ParticleKind.Square;
+            float spread = ((float)_rng.NextDouble() - 0.5f) * 1.4f;
+            float up     = (45f + (float)_rng.NextDouble() * 85f) * intensity;
+            float side   = spread * (45f + (float)_rng.NextDouble() * 55f) * intensity;
+            p.Position     = pos + new Vector2(((float)_rng.NextDouble() - 0.5f) * 8f, 0f);
+            p.Velocity     = new Vector2(side, -up);
+            p.Acceleration = new Vector2(0f, 360f);
+            p.MaxLife      = 0.24f + (float)_rng.NextDouble() * 0.24f;
+            p.Life         = p.MaxLife;
+            bool foam      = (i & 1) == 0;
+            p.StartColor   = foam ? new Color(220, 244, 255, 225) : new Color(96, 172, 238, 210);
+            p.EndColor     = new Color(180, 226, 255, 0);
+            p.StartSize    = foam ? 2.6f : 3.2f;
+            p.EndSize      = 0.8f;
+            p.Kind         = ParticleKind.Disc;
         }
+    }
+
+    // Small rising bubble/ripple droplet emitted while actively swimming.
+    public static void SwimBubble(ParticleSystem ps, Vector2 pos, Vector2 vel)
+    {
+        ref var p = ref ps.Spawn();
+        p.Position     = pos + new Vector2(((float)_rng.NextDouble() - 0.5f) * 6f, ((float)_rng.NextDouble() - 0.5f) * 6f);
+        p.Velocity     = new Vector2(-vel.X * 0.2f + ((float)_rng.NextDouble() - 0.5f) * 14f,
+                                     -22f - (float)_rng.NextDouble() * 18f);
+        p.Acceleration = new Vector2(0f, -20f);
+        p.MaxLife      = 0.28f + (float)_rng.NextDouble() * 0.24f;
+        p.Life         = p.MaxLife;
+        p.StartColor   = new Color(210, 240, 255, 180);
+        p.EndColor     = new Color(210, 240, 255, 0);
+        p.StartSize    = 2.6f;
+        p.EndSize      = 1.0f;
+        p.Kind         = ParticleKind.Glow;
     }
 
     // Short bright streaks at the contact point, biased along `dir`. Used when a
     // slash/stab hitbox lands on a tile or an entity.
     public static void HitSpark(ParticleSystem ps, Vector2 pos, Vector2 dir, int count = 4)
+        => HitSpark(ps, pos, dir, count, Color.LightYellow, new Color(255, 80, 20, 0));
+
+    public static void HitSpark(ParticleSystem ps, Vector2 pos, Vector2 dir, int count,
+                                Color startColor, Color endColor)
     {
         if (dir.LengthSquared() > 1e-4f) dir.Normalize(); else dir = new Vector2(1f, 0f);
         for (int i = 0; i < count; i++)
@@ -48,8 +468,8 @@ public static class Effects
             p.Acceleration = -v * 4f;
             p.MaxLife      = 0.12f + (float)_rng.NextDouble() * 0.08f;
             p.Life         = p.MaxLife;
-            p.StartColor   = Color.LightYellow;
-            p.EndColor     = new Color(255, 80, 20, 0);
+            p.StartColor   = startColor;
+            p.EndColor     = endColor;
             p.StartSize    = 6f;
             p.EndSize      = 1f;
             p.Kind         = ParticleKind.Line;
@@ -385,6 +805,36 @@ public static class Effects
         if (R() < 0.35f) Debris(ps, feet, DustColor, 1);
     }
 
+    // Ground brace / shove-back gravel spray: player movement digging heels in against
+    // a significant force without going flying. Kicks chunky ground-tinted gravel and a
+    // low dust plume forward along `slideDir` (the direction the shove pushes the feet).
+    public static void BraceGravel(ParticleSystem ps, Vector2 feet, float slideDir,
+                                   float intensity, Color tileColor, int chunks = 3)
+    {
+        float dir = slideDir >= 0f ? 1f : -1f;
+        float s   = MathHelper.Clamp(intensity, 0f, 1f);
+        Cloud(ps, feet + new Vector2(dir * (2f + R() * 4f), -1f),
+              new Vector2(dir * (35f + 65f * s + R() * 30f), -12f - R() * 20f),
+              Color.Lerp(DustColor, tileColor, 0.35f), 5.5f + 3f * s, 0.32f + 0.14f * s);
+
+        for (int i = 0; i < chunks; i++)
+        {
+            ref var p = ref ps.Spawn();
+            float speedX = dir * (55f + 115f * s) * (0.65f + R() * 0.7f);
+            float speedY = -(35f + 75f * s) * (0.6f + R() * 0.8f);
+            p.Position        = feet + new Vector2(Rs() * 4f + dir * 2f, -1f);
+            p.Velocity        = new Vector2(speedX, speedY);
+            p.Acceleration    = new Vector2(-speedX * 0.6f, 480f);
+            p.MaxLife         = p.Life = 0.26f + R() * 0.22f;
+            p.StartColor      = Color.Lerp(tileColor, DustColor, R() * 0.45f);
+            p.EndColor        = p.StartColor * 0f;
+            p.StartSize       = 2.2f + R() * (1.4f + s);
+            p.EndSize         = 0.8f;
+            p.AngularVelocity = Rs() * 14f;
+            p.Kind            = ParticleKind.Square;
+        }
+    }
+
     // Friction dust while sliding down a wall. `contact` sits on the wall face.
     public static void WallSlideDust(ParticleSystem ps, Vector2 contact, int wallDir, float vy)
     {
@@ -620,6 +1070,135 @@ public static class Effects
         p.StartSize  = 2f + 2f * f;
         p.EndSize    = 1.5f;
         p.Kind       = ParticleKind.Glow;
+    }
+
+    // PulseAction startup: compressed air streaks + luminous motes sucked rapidly inward
+    // toward the caster's core before the wave explodes outward. `u` is startup progress 0..1.
+    public static void PulseGather(ParticleSystem ps, Vector2 center, Color color, float u)
+    {
+        float life = 0.14f;
+        float r    = MathHelper.Lerp(46f, 22f, u) + Rs() * 6f;
+        float a    = R() * MathHelper.TwoPi;
+        var   dir  = new Vector2(MathF.Cos(a), MathF.Sin(a));
+        ref var p = ref ps.Spawn();
+        p.Position     = center + dir * r;
+        p.Velocity     = -dir * (r / life);
+        p.MaxLife      = p.Life = life;
+        p.StartColor   = Add(color) * 0.25f;
+        p.EndColor     = new Color(255, 255, 255, 0) * 0.9f;
+        p.StartSize    = 6f + 5f * u;
+        p.EndSize      = 2f;
+        p.Thickness    = 1.2f;
+        p.Kind         = ParticleKind.Line;
+    }
+
+    // PulseAction detonation burst: bright core flash, fast outward radial air streaks,
+    // a crisp secondary ripple ring, and sideways ground dust when cast on the floor.
+    public static void PulseRelease(ParticleSystem ps, Vector2 center, Vector2 feet, bool grounded, Color color)
+    {
+        Flash(ps, center, 44f, Color.Lerp(color, Color.White, 0.5f), 0.12f);
+        Shockwave(ps, center, PulseAction.EndRadius * 0.92f, Color.Lerp(color, Color.White, 0.35f),
+                  life: 0.24f, thickness: 2.0f);
+
+        const int RadialCount = 16;
+        for (int i = 0; i < RadialCount; i++)
+        {
+            ref var p = ref ps.Spawn();
+            float a = i / (float)RadialCount * MathHelper.TwoPi + Rs() * 0.16f;
+            var dir = new Vector2(MathF.Cos(a), MathF.Sin(a));
+            float spd = 210f + R() * 140f;
+            p.Position     = center + dir * (PulseAction.StartRadius * 0.8f);
+            p.Velocity     = dir * spd;
+            p.Acceleration = -dir * (spd * 3.2f);
+            p.MaxLife      = p.Life = 0.18f + R() * 0.10f;
+            p.StartColor   = new Color(255, 255, 255, 0);
+            p.EndColor     = Add(color) * 0f;
+            p.StartSize    = 9f + R() * 6f;
+            p.EndSize      = 2f;
+            p.Thickness    = 1.5f;
+            p.Kind         = ParticleKind.Line;
+        }
+
+        if (grounded)
+        {
+            // Force wave scours dust outward along the floor in both directions.
+            for (int i = 0; i < 10; i++)
+            {
+                float side = (i & 1) == 0 ? 1f : -1f;
+                float spd  = 85f + R() * 120f;
+                Cloud(ps, feet + new Vector2(side * (6f + R() * 8f), -2f),
+                      new Vector2(side * spd, -8f - R() * 22f),
+                      DustColor, 6f + R() * 3f, 0.38f, drag: 3.5f);
+            }
+        }
+    }
+
+    // BurstAction startup: tight compressed air streaks sucked into the detonation point
+    // ahead of the player before the directional shove fires. `u` is startup progress 0..1.
+    public static void BurstGather(ParticleSystem ps, Vector2 origin, Vector2 aim, Color color,
+                                   float u, float charge)
+    {
+        float life = 0.09f;
+        float r    = MathHelper.Lerp(28f, 12f, u) * MathHelper.Lerp(1f, 1.25f, charge) + Rs() * 4f;
+        float baseA = MathF.Atan2(aim.Y, aim.X);
+        float a    = baseA + Rs() * 1.45f;
+        var   dir  = new Vector2(MathF.Cos(a), MathF.Sin(a));
+        ref var p = ref ps.Spawn();
+        p.Position     = origin + dir * r;
+        p.Velocity     = -dir * (r / life);
+        p.MaxLife      = p.Life = life;
+        p.StartColor   = Add(color) * 0.30f;
+        p.EndColor     = new Color(255, 255, 255, 0) * 0.95f;
+        p.StartSize    = 5f + 4f * u;
+        p.EndSize      = 1.8f;
+        p.Thickness    = 1.2f;
+        p.Kind         = ParticleKind.Line;
+    }
+
+    // BurstAction detonation: bright point-blank flash, high-velocity directional fan of
+    // air/force streaks along `aim`, and ground dust scoured forward when grounded.
+    public static void BurstRelease(ParticleSystem ps, Vector2 origin, Vector2 aim, Vector2 feet,
+                                    bool grounded, Color color, float charge)
+    {
+        float scale = BurstAction.VisualReachScale(charge);
+        Flash(ps, origin, 38f * scale, Color.Lerp(color, Color.White, 0.55f), 0.10f);
+
+        int count = 12 + (int)(5 * charge);
+        float baseA = MathF.Atan2(aim.Y, aim.X);
+        float spread = BurstAction.FanHalfAngle * 1.55f;
+        for (int i = 0; i < count; i++)
+        {
+            ref var p = ref ps.Spawn();
+            float frac = count > 1 ? (2f * i / (count - 1) - 1f) : 0f;
+            float a = baseA + frac * spread + Rs() * 0.12f;
+            var dir = new Vector2(MathF.Cos(a), MathF.Sin(a));
+            float spd = (240f + R() * 165f) * scale;
+            p.Position     = origin + dir * (4f + R() * 6f);
+            p.Velocity     = dir * spd;
+            p.Acceleration = -dir * (spd * 4.2f);
+            p.MaxLife      = p.Life = 0.14f + R() * 0.08f;
+            p.StartColor   = new Color(255, 255, 255, 0);
+            p.EndColor     = Add(color) * 0f;
+            p.StartSize    = (8f + R() * 6f) * MathHelper.Lerp(1f, 1.2f, charge);
+            p.EndSize      = 2f;
+            p.Thickness    = 1.5f;
+            p.Kind         = ParticleKind.Line;
+        }
+
+        if (grounded)
+        {
+            // Shove blasts dust along the floor in the aim direction (or both sides if aimed vertically).
+            float horiz = MathF.Abs(aim.X) > 0.25f ? MathF.Sign(aim.X) : 0f;
+            int clouds = 7 + (int)(3 * charge);
+            for (int i = 0; i < clouds; i++)
+            {
+                float side = horiz != 0f ? horiz : ((i & 1) == 0 ? 1f : -1f);
+                float spd  = (95f + R() * 130f) * scale;
+                Cloud(ps, feet + new Vector2(side * (4f + R() * 10f), -2f),
+                      new Vector2(side * spd, -10f - R() * 24f),
+                      DustColor, 5.5f + R() * 3f, 0.34f, drag: 3.8f);
+            }
+        }
     }
 
     // Premultiplied color with alpha 0: drawn through the AlphaBlend batch it adds light.

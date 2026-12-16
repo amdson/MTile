@@ -83,14 +83,26 @@ public sealed partial class ChunkRenderer
         return flags;
     }
 
-    // Palette (desaturated) × variation × light. Damage and charge go on in the fill.
+    // The biome's painted materials (Drawing/TerrainBiome.cs). Null → every material is
+    // the neutral wash tinted by its palette colour, with forest turf on dirt.
+    public BiomeSkin Skin;
+
+    private bool Painted(TileType type) => Skin != null && Skin.IsPainted(type);
+    private Color? CapWash => Skin != null ? Skin.Biome.CapWash : TurfWash;
+    private Color CapInk => Skin != null ? Skin.Biome.CapInk : TurfInk;
+
+    // The tile's flat colour × variation × light: palette (desaturated), or a painted
+    // material's mean. Seams and pooled pigment are shades of this; an unpainted tile
+    // is also filled with it. Damage and charge go on in the fill.
     private Color InkTileColor(TileType type, int gtx, int gty)
-        => Scale(Desaturate(TilePalette.BaseColor(type), InkDesaturate),
+        => Scale(Painted(type) ? Skin.Average(type) : Desaturate(TilePalette.BaseColor(type), InkDesaturate),
                  TileVariation.Brightness(type, gtx, gty) * _light.ShadeAt(gtx, gty));
 
-    // Grass on this tile's top, 0..1 (0 unless it is exposed, uncharged dirt).
+    // What grows or settles on this tile's top (turf, snow), 0..1: 0 unless it is
+    // exposed, uncharged dirt in a biome that has a cap.
     private float InkGrass(TileType type, int gtx, int gty, int flags)
-        => type == TileType.Dirt && (flags & (EdgeTop | TileCharged)) == EdgeTop ? _grass.GrowthAt(gtx, gty) : 0f;
+        => type == TileType.Dirt && CapWash != null && (flags & (EdgeTop | TileCharged)) == EdgeTop
+            ? _grass.GrowthAt(gtx, gty) : 0f;
 
     private bool InkWindow(Chunk chunk, out int baseX, out int baseY, out int tx0, out int tx1, out int ty0, out int ty1)
     {
@@ -113,49 +125,61 @@ public sealed partial class ChunkRenderer
                 int gtx = baseX + tx, gty = baseY + ty;
                 var type = chunk.Tiles[tx, ty].Type;
                 int flags = InkFlags(chunks, gtx, gty);
-                var color = InkTileColor(type, gtx, gty);
-                float dmgFrac = MathF.Min(chunks.Damage.Get(gtx, gty) / TileDamage.MaxHPFor(type), 1f);
+                // A painted material carries its own colour, so its tint is just the
+                // brightness; everything else is the neutral wash tinted to its colour.
+                bool painted = Painted(type);
+                float bright = TileVariation.Brightness(type, gtx, gty) * _light.ShadeAt(gtx, gty);
+                var color = painted ? Scale(Color.White, bright) : InkTileColor(type, gtx, gty);
+                float dmgFrac = MathF.Min(chunks.Damage.Get(gtx, gty) / chunks.MaxHPFor(gtx, gty, type), 1f);
                 if (dmgFrac > 0f) color = Color.Lerp(color, Color.Black, dmgFrac * DamageDarkness);
-                if ((flags & TileCharged) != 0) color = Color.Lerp(color, Color.White, ChargeTint);
+                bool charged = (flags & TileCharged) != 0;
+                if (charged && !painted) color = Color.Lerp(color, Color.White, ChargeTint);
 
                 float grass = InkGrass(type, gtx, gty, flags);
-                var turf = grass > 0f
-                    ? Scale(TurfWash, TileVariation.Brightness(type, gtx, gty) * _light.ShadeAt(gtx, gty))
-                    : default;
+                var turf = grass > 0f ? Scale(CapWash.Value, bright) : default;
 
                 bool tl = Rounded(flags, 0), tr = Rounded(flags, 1), br = Rounded(flags, 2), bl = Rounded(flags, 3);
                 int top = tl || tr ? R : 0, bot = bl || br ? R : 0;
                 if (grass > 0f) top = TurfRows + TurfFadeRows;
-                var src = TerrainInk.WashSource(gtx, gty);
+                // With a skin the whole pass stays on its atlas; `wash` is the neutral
+                // slot the cap and the charge veil are cut from.
+                var tex  = Skin != null ? Skin.Texture : Ink.Texture;
+                var src  = Skin != null ? Skin.Source(type, gtx, gty) : TerrainInk.WashSource(gtx, gty);
+                var wash = Skin != null ? Skin.NeutralSource(gtx, gty) : src;
                 float x = gtx * Chunk.TileSize, y = gty * Chunk.TileSize;
 
                 for (int r = 0; r < top; r++)
                 {
                     int l  = tl && r < R ? CornerInset[r] : 0;
                     int rr = tr && r < R ? CornerInset[r] : 0;
-                    var c = color;
-                    if (grass > 0f)
+                    float w = grass <= 0f ? 0f
+                            : (r < TurfRows ? 1f : 1f - (r - TurfRows + 1) / (float)(TurfFadeRows + 1)) * grass;
+                    if (painted)
                     {
-                        float w = r < TurfRows ? 1f : 1f - (r - TurfRows + 1) / (float)(TurfFadeRows + 1);
-                        c = Color.Lerp(color, turf, w * grass);
+                        // The cap is laid over the painted row, not mixed into its tint.
+                        WashStrip(tex, src, x, y, l, r, W - l - rr, 1, color);
+                        if (w > 0f) WashStrip(tex, wash, x, y, l, r, W - l - rr, 1, turf * w);
                     }
-                    WashStrip(src, x, y, l, r, W - l - rr, 1, c);
+                    else
+                        WashStrip(tex, src, x, y, l, r, W - l - rr, 1, w > 0f ? Color.Lerp(color, turf, w) : color);
                 }
-                WashStrip(src, x, y, 0, top, W, W - top - bot, color);
+                WashStrip(tex, src, x, y, 0, top, W, W - top - bot, color);
                 for (int r = 0; r < bot; r++)
                 {
                     int l = bl ? CornerInset[r] : 0, rr = br ? CornerInset[r] : 0;
-                    WashStrip(src, x, y, l, W - 1 - r, W - l - rr, 1, color);
+                    WashStrip(tex, src, x, y, l, W - 1 - r, W - l - rr, 1, color);
                 }
+                // A tint can only darken a painted tile, so its charge is a white veil.
+                if (charged && painted) WashStrip(tex, wash, x, y, 0, 0, W, W, Color.White * ChargeTint);
             }
     }
 
     // A sub-rect of a tile's wash, in wash texels from the tile's top-left. Positions
     // are exact multiples of WashScale, so neighbouring strips share their edges.
-    private void WashStrip(Rectangle src, float x, float y, int tx, int ty, int w, int h, Color color)
+    private void WashStrip(Texture2D tex, Rectangle src, float x, float y, int tx, int ty, int w, int h, Color color)
     {
         if (w <= 0 || h <= 0) return;
-        _spriteBatch.Draw(Ink.Texture, new Vector2(x + tx * WashScale, y + ty * WashScale),
+        _spriteBatch.Draw(tex, new Vector2(x + tx * WashScale, y + ty * WashScale),
             new Rectangle(src.X + tx, src.Y + ty, w, h), color, 0f, Vector2.Zero, WashScale, SpriteEffects.None, 0f);
     }
 
@@ -220,7 +244,7 @@ public sealed partial class ChunkRenderer
                     }
                     var es = TerrainInk.Edge((int)((h >> (8 + 2 * s)) & 3));
                     es.X += clipS; es.Width -= clipS + clipE;
-                    _spriteBatch.Draw(Ink.Texture, centre, es, turfTop ? Scale(TurfInk, shade) * InkLineAlpha : ink, rot,
+                    _spriteBatch.Draw(Ink.Texture, centre, es, turfTop ? Scale(CapInk, shade) * InkLineAlpha : ink, rot,
                         new Vector2(K * 0.5f - clipS, TerrainInk.EdgeRow + K * 0.5f), InkScale, SpriteEffects.None, 0f);
                 }
                 for (int c = 0; c < 4; c++)
@@ -238,6 +262,7 @@ public sealed partial class ChunkRenderer
     public void DrawGrassFront(ChunkMap chunks)
     {
         if (Ink == null || GrassTufts == null) return;
-        _grass.DrawTufts(_spriteBatch, GrassTufts, chunks, _light, _visMinX, _visMinY, _visMaxX, _visMaxY, front: true);
+        _grass.DrawTufts(_spriteBatch, GrassTufts, chunks, _light, _visMinX, _visMinY, _visMaxX, _visMaxY, front: true,
+            Skin?.Biome.TuftTint, Skin?.Biome.TuftDensity ?? 1f);
     }
 }

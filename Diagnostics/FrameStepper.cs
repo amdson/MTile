@@ -87,6 +87,9 @@ public sealed class FrameStepper
         _prev = keys;
     }
 
+    // Unpause and drop any owed steps (Game1.BeginMatch swaps in a fresh sim).
+    public void Reset() => SetPaused(false);
+
     private void SetPaused(bool paused)
     {
         Paused = paused;

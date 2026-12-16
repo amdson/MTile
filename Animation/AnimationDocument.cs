@@ -56,6 +56,21 @@ public sealed class ClipFront
     public float  End   { get; set; } = 1f;
 }
 
+// A windowed runtime-parameter aim binding on a clip: over normalized clip time [Start, End],
+// re-aims the vector(s) From → To[k] onto the runtime parameter `Param` (default "aim").
+// Declarative replacement for the legacy whole-clip AimFrom/AimTo/AimTo2 fields.
+public sealed class AimSpan
+{
+    public string Param { get; set; } = "aim";
+    public string From { get; set; }
+    public List<string> To { get; set; } = new();
+    public float Start { get; set; } = 0f;
+    public float End { get; set; } = 1f;
+    public float Weight { get; set; } = 1f;
+    public AimSpan Clone() => new() { Param = Param, From = From, To = To == null ? new() : new List<string>(To), Start = Start, End = End, Weight = Weight };
+    public bool IsActiveAt(float t) => t >= Start && t <= End + 1e-6f && Weight > 0f;
+}
+
 // A named animation: a Type-tagged time series of keyframes, serialized as one JSON
 // file. Sampling between keyframes (in the editor / a future runtime player) lerps
 // the per-bone transforms. This is the unit a sidebar entry represents.
@@ -129,6 +144,10 @@ public sealed class AnimationDocument
     // both hands at the carried victim).
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string                  AimTo2 { get; set; }
+    // Windowed multi-node runtime aim bindings (AimSpan). Supersedes legacy AimFrom/AimTo/AimTo2
+    // when non-empty; null/omitted on clips that don't declare windowed aim spans.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<AimSpan>           Aims { get; set; }
     // EXPLICIT motion intent (ClipMotion): Track when the clip authors its own body_path,
     // InPlace for a deliberately stationary clip. Null (legacy) resolves to whichever the
     // clip's data implies — a track if one is authored, else stationary.

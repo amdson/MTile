@@ -25,9 +25,8 @@ public class GrabbedState : MovementState
     public override int ActivePriority  => MovementPriorities.GrabbedActive;
     public override int PassivePriority => MovementPriorities.GrabbedPassive;
 
-    // Held off the ground and flailing — the tumble clip reads right; a dedicated
-    // grabbed clip would need its own tag.
-    public override AnimTag AnimationTag => AnimTag.Tumble;
+    // Held off the ground and struggling in a dedicated grabbed silhouette.
+    public override AnimTag AnimationTag => AnimTag.Grabbed;
 
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState abilities)
         => ctx.Combat?.GrabbedActive == true;

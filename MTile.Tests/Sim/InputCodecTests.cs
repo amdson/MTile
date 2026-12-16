@@ -29,6 +29,7 @@ public class InputCodecTests
         R          = (seed & 16384) != 0,
         Num5       = (seed & 32768) != 0,
         MouseWorldPosition = new Vector2(12.5f + seed, -7.25f - seed),
+        MouseGesturePosition = new Vector2(3.25f - seed, 9.5f + seed),
         MousePosition      = new Point(seed, seed * 2),   // must be dropped on the wire
     };
 

@@ -285,6 +285,170 @@ public class CharacterAnimatorTests
         Assert.Equal(AnimClip.Run, anim.State.Clip);
     }
 
+    // ─── combat hit recoil (HitRecoilDriver) ────────────────────────────────────────────
+    [Fact]
+    public void CombatHitRecoil_GroundHitstopAndPostThaw_PlaysHitstunThenTransitionsToSkid()
+    {
+        var anim = RealAnimator();
+        for (int i = 0; i < 4; i++) Ground(anim, 0f);
+        Assert.Equal(AnimClip.Idle, anim.State.Clip);
+
+        // During hitstop freeze, body velocity is zeroed by PreStep — victim must still
+        // recoil in Hitstun rather than freezing bolt upright in Idle.
+        for (int f = 0; f < 8; f++)
+        {
+            anim.Update(new CharacterAnimSample(
+                Vector2.Zero, Vector2.Zero, 1, true, "StandingState", "", 1f / 60f,
+                knockback: true, hitRecoil: true, lastHitFrame: 10, hitstopFrozen: true));
+            Assert.Equal(AnimClip.Hitstun, anim.State.Clip);
+        }
+
+        // Immediately after hitstop thaws into a fast ground shove, Hitstun holds through
+        // GroundSlideRecoilWindow before handing off to Skid.
+        int recoilFrames = (int)(HitRecoilDriver.GroundSlideRecoilWindow * 60f);
+        for (int f = 0; f < recoilFrames - 1; f++)
+        {
+            anim.Update(new CharacterAnimSample(
+                Vector2.Zero, new Vector2(-180f, 0f), 1, true, "StandingState", "", 1f / 60f,
+                knockback: true, hitRecoil: true, lastHitFrame: 10, hitstopFrozen: false));
+            Assert.Equal(AnimClip.Hitstun, anim.State.Clip);
+        }
+
+        // Past the recoil window while still sliding fast -> transitions smoothly into Skid.
+        for (int f = 0; f < 4; f++)
+            anim.Update(new CharacterAnimSample(
+                Vector2.Zero, new Vector2(-180f, 0f), 1, true, "StandingState", "", 1f / 60f,
+                knockback: true, hitRecoil: true, lastHitFrame: 10, hitstopFrozen: false));
+        Assert.Equal(AnimClip.Skid, anim.State.Clip);
+    }
+
+    [Fact]
+    public void CombatHitRecoil_AirborneNonTumbleHit_PlaysHitstunInsteadOfFall()
+    {
+        var anim = RealAnimator();
+        Fall(anim, 4);
+        Assert.Equal(AnimClip.Fall, anim.State.Clip);
+
+        // Airborne hit during hitstop and post-thaw (non-tumble juggle) must play Hitstun.
+        for (int f = 0; f < 5; f++)
+        {
+            anim.Update(new CharacterAnimSample(
+                Vector2.Zero, Vector2.Zero, 1, false, "FallingState", "", 1f / 60f,
+                knockback: true, hitRecoil: true, lastHitFrame: 20, hitstopFrozen: true));
+            Assert.Equal(AnimClip.Hitstun, anim.State.Clip);
+        }
+        for (int f = 0; f < 10; f++)
+        {
+            anim.Update(new CharacterAnimSample(
+                Vector2.Zero, new Vector2(-90f, 60f), 1, false, "FallingState", "", 1f / 60f,
+                knockback: true, hitRecoil: true, lastHitFrame: 20, hitstopFrozen: false));
+            Assert.Equal(AnimClip.Hitstun, anim.State.Clip);
+        }
+    }
+
+    [Fact]
+    public void CombatHitRecoil_LauncherTumble_PlaysHitstunDuringHitstopThenYieldsToTumble()
+    {
+        var anim = RealAnimator();
+        for (int f = 0; f < 6; f++)
+        {
+            anim.Update(new CharacterAnimSample(
+                Vector2.Zero, Vector2.Zero, 1, false, "TumbleState", "", 1f / 60f,
+                tag: AnimTag.Tumble, knockback: true, hitRecoil: true, lastHitFrame: 30, hitstopFrozen: true));
+            Assert.Equal(AnimClip.Hitstun, anim.State.Clip);
+        }
+
+        // The moment hitstop thaws, launched victims yield to Tumble.
+        anim.Update(new CharacterAnimSample(
+            Vector2.Zero, new Vector2(-240f, -160f), 1, false, "TumbleState", "", 1f / 60f,
+            tag: AnimTag.Tumble, knockback: true, hitRecoil: true, lastHitFrame: 30, hitstopFrozen: false));
+        Assert.Equal(AnimClip.Tumble, anim.State.Clip);
+    }
+
+    [Fact]
+    public void CombatHitRecoil_ComboRehit_RestartsHitstunClipTime()
+    {
+        var anim = RealAnimator();
+        for (int f = 0; f < 8; f++)
+            anim.Update(new CharacterAnimSample(
+                Vector2.Zero, Vector2.Zero, 1, true, "StandingState", "", 1f / 60f,
+                knockback: true, hitRecoil: true, lastHitFrame: 100, hitstopFrozen: false));
+        Assert.Equal(AnimClip.Hitstun, anim.State.Clip);
+        Assert.True(anim.State.ClipTime > 0.08f);
+
+        // Second hit lands (new LastHitFrame) -> ClipTime resets to 0 to snap recoil again.
+        anim.Update(new CharacterAnimSample(
+            Vector2.Zero, Vector2.Zero, 1, true, "StandingState", "", 1f / 60f,
+            knockback: true, hitRecoil: true, lastHitFrame: 108, hitstopFrozen: true));
+        Assert.Equal(AnimClip.Hitstun, anim.State.Clip);
+        Assert.Equal(0f, anim.State.ClipTime, 4);
+    }
+
+    [Fact]
+    public void CombatHitRecoil_SnapsToPeakRecoilOnFrame0_AndHoldsDuringHitstopFreeze()
+    {
+        var anim = RealAnimator();
+        // Prime in Idle so the prior emitted pose is upright.
+        for (int f = 0; f < 5; f++)
+            anim.Update(new CharacterAnimSample(Vector2.Zero, Vector2.Zero, 1, true, "StandingState", "", 1f / 60f));
+
+        int chestIdx = anim.Skeleton.IndexOf("chest");
+        int headIdx  = anim.Skeleton.IndexOf("head");
+        Assert.True(chestIdx >= 0 && headIdx >= 0);
+
+        // Impact frame (hitstop freeze): must snap immediately to peak backward recoil on frame 0
+        // (no multi-frame ease lag, no upright t=0).
+        anim.Update(new CharacterAnimSample(
+            Vector2.Zero, Vector2.Zero, 1, true, "StandingState", "", 1f / 60f,
+            knockback: true, hitRecoil: true, lastHitFrame: 200, hitstopFrozen: true));
+        Assert.Equal(AnimClip.Hitstun, anim.State.Clip);
+        Assert.Equal(0f, anim.State.ClipTime, 4);
+        Assert.True(anim.Pose.Local[chestIdx].Rotation < -2.10f,
+                    $"frame-0 impact should snap torso back (< -2.10), got {anim.Pose.Local[chestIdx].Rotation:F3}");
+        Assert.True(anim.Pose.Local[headIdx].Rotation < -0.45f,
+                    $"frame-0 impact should whip head back (< -0.45), got {anim.Pose.Local[headIdx].Rotation:F3}");
+
+        // While hitstop remains frozen, ClipTime holds at 0 so the impact pose freezes on screen.
+        for (int f = 0; f < 4; f++)
+            anim.Update(new CharacterAnimSample(
+                Vector2.Zero, Vector2.Zero, 1, true, "StandingState", "", 1f / 60f,
+                knockback: true, hitRecoil: true, lastHitFrame: 200, hitstopFrozen: true));
+        Assert.Equal(0f, anim.State.ClipTime, 4);
+
+        // Once hitstop thaws, ClipTime advances through recovery.
+        for (int f = 0; f < 6; f++)
+            anim.Update(new CharacterAnimSample(
+                Vector2.Zero, Vector2.Zero, 1, true, "StandingState", "", 1f / 60f,
+                knockback: true, hitRecoil: true, lastHitFrame: 200, hitstopFrozen: false));
+        Assert.True(anim.State.ClipTime > 0.08f, $"ClipTime should advance after hitstop thaws, got {anim.State.ClipTime:F3}");
+    }
+
+    [Theory]
+    [InlineData(AnimTag.Parkour,  AnimClip.Parkour)]
+    [InlineData(AnimTag.Mantle,   AnimClip.Mantle)]
+    [InlineData(AnimTag.ArcJump,  AnimClip.ArcJump)]
+    [InlineData(AnimTag.Dropdown, AnimClip.Dropdown)]
+    public void ProgressDrivenMoves_SampleFromMovementProgress_NotElapsedClock(AnimTag tag, AnimClip expectedClip)
+    {
+        var anim = RealAnimator();
+        int chestIdx = anim.Skeleton.IndexOf("chest");
+        // Hold MovementProgress at 0.1 for several frames -> pose settles to t=0.1
+        for (int f = 0; f < 20; f++)
+            anim.Update(new CharacterAnimSample(
+                Vector2.Zero, Vector2.Zero, 1, false, "ClimbState", "", 1f / 60f,
+                movementProgress: 0.1f, tag: tag));
+        Assert.Equal(expectedClip, anim.State.Clip);
+        float rotEarly = anim.Pose.Local[chestIdx].Rotation;
+
+        // Advance MovementProgress to 0.85 -> pose tracks the new spatial progress
+        for (int f = 0; f < 20; f++)
+            anim.Update(new CharacterAnimSample(
+                Vector2.Zero, Vector2.Zero, 1, false, "ClimbState", "", 1f / 60f,
+                movementProgress: 0.85f, tag: tag));
+        Assert.Equal(expectedClip, anim.State.Clip);
+        Assert.NotEqual(rotEarly, anim.Pose.Local[chestIdx].Rotation);
+    }
+
     private static void Shoved(CharacterAnimator anim, float vx, AnimTag tag, bool knockback)
     {
         for (int i = 0; i < 3; i++)

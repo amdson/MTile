@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 using Microsoft.Xna.Framework;
 
 namespace MTile;
@@ -19,6 +20,12 @@ public sealed class AnimAttachment
     public float End { get; set; } = 1f;
     public float Scale { get; set; } = 1f;
     public float Rotation { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public float OffsetX { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public float OffsetY { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Mirror { get; set; }
     public float[] FrameTimes { get; set; } // optional clip times at which strip frames begin
     public float? TrailStart { get; set; }
     public float? TrailEnd { get; set; }
@@ -139,7 +146,8 @@ public static class AttachmentSampling
         {
             if (a == null || string.IsNullOrWhiteSpace(a.Point) || string.IsNullOrWhiteSpace(a.Effect)) continue;
             if (!EndpointResolver.TryResolvePoint(rig, clip, a.Point, out var rp)) continue;
-            float w = boneWeights == null ? weight : boneWeights[rp.Bone];
+            float w = (boneWeights == null || !string.IsNullOrEmpty(rig.Bones[rp.Bone].Driver))
+                ? weight : boneWeights[rp.Bone];
             if (w <= 0) continue;
             output.RemoveAll(s => s.Attachment.Point == a.Point && s.Attachment.Effect == a.Effect);
             output.Add(new AttachmentSample(clip, a, time, w, rp));
@@ -147,10 +155,9 @@ public static class AttachmentSampling
     }
 
     // The frame an attachment hangs in: the point's world POSITION carrying its bone's
-    // orientation, facing and stretch, then the attachment's own rotation and scale. For an
-    // exact tip — every attachment authored so far — this is the bone's world transform
-    // unchanged, so offset and Start-end points are a strict addition here rather than a
-    // reinterpretation. (Contacts still refuse them; the solver pins tips only.)
+    // orientation, facing and stretch, then the attachment's own offset, rotation, scale and
+    // vertical mirror (across local +X). For an exact tip with default offset/mirror this is
+    // identical to the legacy bone * TRS(0, Rotation, Scale).
     public static Affine2 Transform(Affine2[] world, in Affine2 root, Skeleton rig,
                                     in ResolvedPoint p, AnimAttachment a)
     {
@@ -160,6 +167,55 @@ public static class AttachmentSampling
             Vector2 at = EndpointResolver.World(world, root, rig, p);
             bone = new Affine2(bone.M11, bone.M12, bone.M21, bone.M22, at.X, at.Y);
         }
-        return bone * Affine2.FromTRS(Vector2.Zero, a.Rotation, new Vector2(a.Scale));
+        return bone * Affine2.FromTRS(
+            new Vector2(a.OffsetX, a.OffsetY),
+            a.Rotation,
+            new Vector2(a.Scale, a.Mirror ? -a.Scale : a.Scale));
+    }
+}
+
+// Applies declarative runtime parameter drivers (Bone.Driver) onto a SkeletonPose.
+// Pure and render-only: both CharacterAnimator (runtime) and MTile.Demo (editor preview)
+// call this so driven frames ("aim", "upright") behave identically in both hosts.
+public static class ClipParameterDriver
+{
+    // Drives every bone with Driver == "aim" or "upright":
+    //   "aim"     — aligns bone local +X with `aimDir` in world space under
+    //               Affine2.FromTRS(pos, 0, (facing*s, s)) for both facing=+1 and -1
+    //               (falls back to horizontal forward 0 when aimDir is null/zero).
+    //   "upright" — aligns bone local +X horizontally forward (0 in facing-mirrored space),
+    //               cancelling any parent bone tilt.
+    public static void ApplyDrivenBones(SkeletonPose pose, Vector2? aimDir, int facing)
+    {
+        if (pose == null) return;
+        var bones = pose.Skeleton.Bones;
+        bool anyDriven = false;
+        for (int i = 0; i < bones.Length; i++)
+            if (!string.IsNullOrEmpty(bones[i].Driver)) { anyDriven = true; break; }
+        if (!anyDriven) return;
+
+        int dir = facing < 0 ? -1 : 1;
+        float aimLocalRot = aimDir.HasValue && aimDir.Value.LengthSquared() > 1e-6f
+            ? MathF.Atan2(aimDir.Value.Y, dir * aimDir.Value.X)
+            : 0f;
+
+        for (int i = 0; i < bones.Length; i++)
+        {
+            string drv = bones[i].Driver;
+            if (string.IsNullOrEmpty(drv)) continue;
+            float targetLocalRot;
+            if (string.Equals(drv, "aim", StringComparison.OrdinalIgnoreCase))
+                targetLocalRot = aimLocalRot;
+            else if (string.Equals(drv, "upright", StringComparison.OrdinalIgnoreCase))
+                targetLocalRot = 0f;
+            else
+                continue;
+
+            float parentRot = 0f;
+            for (int p = bones[i].Parent; p >= 0; p = bones[p].Parent)
+                parentRot += pose.Local[p].Rotation;
+            var cur = pose.Local[i];
+            pose.SetLocal(i, new BoneTransform(cur.Translation, MathHelper.WrapAngle(targetLocalRot - parentRot), cur.Scale));
+        }
     }
 }

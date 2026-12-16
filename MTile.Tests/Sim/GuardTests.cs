@@ -496,10 +496,10 @@ public class GuardTests(ITestOutputHelper output)
         SimRunner.RunMulti(new SimConfigMulti
         {
             Terrain = terrain,
-            Frames  = 40,
+            Frames  = 70,
             Dt      = SimDt,
             Gravity = new Vector2(0f, 600f),
-            Players = new[] { new SimPlayer { StartPosition = new Vector2(60f, 20f), Script = script } },
+            Players = new[] { new SimPlayer { StartPosition = new Vector2(60f, 2f * Chunk.TileSize - PlayerCharacter.Radius), Script = script } },
         },
         onFrame: (f, ps) => guarded.Add(ps[0].CurrentActionName == "GuardAction"));
 
@@ -514,5 +514,200 @@ public class GuardTests(ITestOutputHelper output)
         Assert.True(back > 0, "Guard should come back after the cooldown.");
         Assert.True(back - lastOfFirstRun > cooldown,
             $"Re-press must wait out the cooldown (gap {back - lastOfFirstRun}, cooldown {cooldown}).");
+    }
+
+    // ── Movement & locked facing while guarding ─────────────────────────────────
+
+    [Fact]
+    public void GuardAllowsWalkingBackwardsWithLockedFacingAndFrontHemisphereAim()
+    {
+        const float SimDt = 1f / 60f;
+        var terrain = SimTerrain.FromAscii(@"
+            OOOOOOOOOOOOOOOOOOOOOOOO
+            OOOOOOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXXXXXXXXXXXXXXX", originTileX: 0, originTileY: 0);
+
+        // Settle onto the floor facing right, raise guard, walk left (backwards) with
+        // cursor in front, then move cursor behind the player while still backpedalling,
+        // then release Shift while still holding Left so facing unlocks.
+        var cursorRight = new Vector2(300f, 20f);
+        var cursorLeft  = new Vector2(-100f, 20f);
+        var script = new InputScript()
+            .For(20, new PlayerInput { Right = true, MouseWorldPosition = cursorRight })
+            .For( 4, new PlayerInput { Shift = true, MouseWorldPosition = cursorRight })
+            .For(20, new PlayerInput { Shift = true, Left = true, MouseWorldPosition = cursorRight })
+            .For(15, new PlayerInput { Shift = true, Left = true, MouseWorldPosition = cursorLeft })
+            .For( 5, new PlayerInput { Left = true, MouseWorldPosition = cursorLeft });
+
+        float xAtBackpedalStart = 0f, xAtBackpedalEnd = 0f;
+        int   facingAfterRelease = 0;
+        bool  sawWalkBackSample = false;
+
+        SimRunner.RunMulti(new SimConfigMulti
+        {
+            Terrain = terrain,
+            Frames  = 64,
+            Dt      = SimDt,
+            Gravity = new Vector2(0f, 600f),
+            Players = new[] { new SimPlayer { StartPosition = new Vector2(160f, 20f), Script = script } },
+        },
+        onFrame: (f, ps) =>
+        {
+            var p = ps[0];
+            if (f == 24) xAtBackpedalStart = p.Body.Position.X;
+            if (f >= 24 && f < 59)
+            {
+                Assert.Equal("GuardAction", p.CurrentActionName);
+                Assert.Equal(1, p.Facing);
+                Assert.True(p.Combat.GuardDir.X >= -1e-4f,
+                    $"frame {f}: shield aim must stay in the locked front hemisphere (got {p.Combat.GuardDir})");
+                if (f >= 34 && p.Body.Velocity.X < -GroundLocomotionDriver.WalkSpeedThreshold
+                    && System.MathF.Abs(p.Body.Velocity.X) <= GroundLocomotionDriver.RunSpeedThreshold)
+                    sawWalkBackSample = true;
+            }
+            if (f == 58) xAtBackpedalEnd = p.Body.Position.X;
+            if (f == 59) facingAfterRelease = p.Facing;
+        });
+
+        output.WriteLine($"backpedal x: {xAtBackpedalStart:F1} -> {xAtBackpedalEnd:F1}, releaseFacing={facingAfterRelease}");
+        Assert.True(xAtBackpedalEnd < xAtBackpedalStart - 5f,
+            $"Player should move left while guarding and holding Left ({xAtBackpedalStart:F1} -> {xAtBackpedalEnd:F1}).");
+        Assert.True(sawWalkBackSample,
+            "Backpedalling speed under GuardAction should sit in GroundLocomotionDriver's WalkBack band.");
+        Assert.Equal(-1, facingAfterRelease);
+    }
+
+    [Fact]
+    public void PressingShiftAndOppositeDirectionTogether_KeepsOriginalFacing()
+    {
+        const float SimDt = 1f / 60f;
+        var terrain = SimTerrain.FromAscii(@"
+            OOOOOOOOOOOOOOOOOOOOOOOO
+            OOOOOOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXXXXXXXXXXXXXXX", originTileX: 0, originTileY: 0);
+
+        var cursorRight = new Vector2(300f, 20f);
+        var script = new InputScript()
+            .For(20, new PlayerInput { Right = true, MouseWorldPosition = cursorRight })
+            .For( 4, new PlayerInput { MouseWorldPosition = cursorRight })
+            .For(15, new PlayerInput { Shift = true, Left = true, MouseWorldPosition = cursorRight });
+
+        SimRunner.RunMulti(new SimConfigMulti
+        {
+            Terrain = terrain,
+            Frames  = 39,
+            Dt      = SimDt,
+            Gravity = new Vector2(0f, 600f),
+            Players = new[] { new SimPlayer { StartPosition = new Vector2(160f, 20f), Script = script } },
+        },
+        onFrame: (f, ps) =>
+        {
+            if (f >= 24)
+            {
+                Assert.Equal("GuardAction", ps[0].CurrentActionName);
+                Assert.Equal(1, ps[0].Facing);
+            }
+        });
+    }
+
+    [Fact]
+    public void GuardSurvivesDescendingStepsWithoutDropping()
+    {
+        const float SimDt = 1f / 60f;
+        // Two 1-tile steps descending to the right, then a 2-tile step down.
+        var terrain = SimTerrain.FromAscii(@"
+            OOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO
+            OOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO
+            OOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXXXOOOOOOOOOOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXXXXXXOOOOOOOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXXXXXXXXXOOOOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXXXXXXXXXOOOOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX", originTileX: 0, originTileY: 0);
+
+        float ts = Chunk.TileSize;
+        var cursorRight = new Vector2(400f, 3f * ts);
+        var script = new InputScript()
+            .For(20, new PlayerInput { MouseWorldPosition = cursorRight })
+            .Forever(new PlayerInput { Shift = true, Right = true, MouseWorldPosition = cursorRight });
+
+        float startY = 0f, endY = 0f;
+        bool sawFallingWhileGuarding = false;
+
+        SimRunner.RunMulti(new SimConfigMulti
+        {
+            Terrain = terrain,
+            Frames  = 240,
+            Dt      = SimDt,
+            Gravity = new Vector2(0f, 600f),
+            Players = new[] { new SimPlayer { StartPosition = new Vector2(9f * ts, 1.5f * ts), Script = script } },
+        },
+        onFrame: (f, ps) =>
+        {
+            var p = ps[0];
+            if (f == 20) startY = p.Body.Position.Y;
+            if (f >= 20)
+            {
+                Assert.Equal("GuardAction", p.CurrentActionName);
+                if (p.CurrentStateName == "FallingState") sawFallingWhileGuarding = true;
+            }
+            endY = p.Body.Position.Y;
+        });
+
+        output.WriteLine($"step descent Y: {startY:F1} -> {endY:F1}, sawFallingWhileGuarding={sawFallingWhileGuarding}");
+        Assert.True(endY > startY + 3f * ts,
+            $"Player should have descended all steps ({startY:F1} -> {endY:F1}).");
+        Assert.True(sawFallingWhileGuarding,
+            "Descending the steps should enter FallingState briefly while keeping GuardAction up.");
+    }
+
+    [Fact]
+    public void GuardStillDropsAfterFallingOffATallCliff()
+    {
+        const float SimDt = 1f / 60f;
+        var terrain = SimTerrain.FromAscii(@"
+            OOOOOOOOOOOOOOOOOOOOOOOOOOOOOO
+            OOOOOOOOOOOOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXOOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXOOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXOOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXOOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXOOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXOOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXOOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXOOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXOOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXOOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXOOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXXXXXXXXXXXXXXXXXXXXX", originTileX: 0, originTileY: 0);
+
+        float ts = Chunk.TileSize;
+        var cursorRight = new Vector2(400f, 2f * ts);
+        var script = new InputScript()
+            .For(20, new PlayerInput { MouseWorldPosition = cursorRight })
+            .Forever(new PlayerInput { Shift = true, Right = true, MouseWorldPosition = cursorRight });
+
+        int firstFall = -1, guardDropped = -1;
+        SimRunner.RunMulti(new SimConfigMulti
+        {
+            Terrain = terrain,
+            Frames  = 160,
+            Dt      = SimDt,
+            Gravity = new Vector2(0f, 600f),
+            Players = new[] { new SimPlayer { StartPosition = new Vector2(8.5f * ts, 0.5f * ts), Script = script } },
+        },
+        onFrame: (f, ps) =>
+        {
+            var p = ps[0];
+            if (f >= 20 && firstFall < 0 && p.CurrentStateName == "FallingState")
+                firstFall = f;
+            if (firstFall >= 0 && guardDropped < 0 && p.CurrentActionName != "GuardAction")
+                guardDropped = f;
+        });
+
+        output.WriteLine($"cliff firstFall@{firstFall}, guardDropped@{guardDropped}");
+        Assert.True(firstFall >= 20, "Player should walk off the cliff into FallingState.");
+        Assert.True(guardDropped > firstFall + 5,
+            $"Guard should survive the initial step-off grace before dropping (fall@{firstFall}, drop@{guardDropped}).");
     }
 }

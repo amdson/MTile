@@ -70,7 +70,7 @@ public class AnimSolverTests
         var skel = SkeletonExamples.Biped();
         var anim = new CharacterAnimator(skel, 0.6f, new[] { clip });
 
-        const int frames = 90;
+        const int frames = 150;   // 5+ run cycles so early/late windows each span ~2 full cycles without single-touchdown phase aliasing
         float dt = 1f / 60f, vx = speed * facing, x = 0f, maxAll = 0f;
         float prev = anim.State.Phase, totalPhase = 0f;
         float earlyPeak = 0f, latePeak = 0f;   // max |Δθ| over the middle third vs the last third

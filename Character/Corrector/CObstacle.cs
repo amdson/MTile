@@ -50,6 +50,34 @@ public sealed class CObstacleTemplate
         return best;
     }
 
+    // Exact maximum penetration depth (px) of a body centered at `pos` into any
+    // solid tile's uninflated C-obstacle (0 = clear or flush). Used by the clip
+    // filter (PathTracker.IsPolylineClear) to decide when an authored Hermite
+    // clip collides with terrain and needs the lattice fallback.
+    public float Penetration(ChunkMap chunks, Vector2 pos)
+    {
+        int ts = Chunk.TileSize;
+        float half = ts * 0.5f;
+        int cMin = (int)MathF.Floor((pos.X - Reach) / ts), cMax = (int)MathF.Floor((pos.X + Reach) / ts);
+        int rMin = (int)MathF.Floor((pos.Y - Reach) / ts), rMax = (int)MathF.Floor((pos.Y + Reach) / ts);
+        float maxPen = 0f;
+        for (int gtx = cMin; gtx <= cMax; gtx++)
+        for (int gty = rMin; gty <= rMax; gty++)
+        {
+            if (!chunks.IsSolidCell(gtx, gty)) continue;
+            var rel = new Vector2(pos.X - (gtx * ts + half), pos.Y - (gty * ts + half));
+            float minDepth = float.MaxValue;
+            for (int f = 0; f < Facets.Length; f++)
+            {
+                float d = Facets[f].Offset - Vector2.Dot(rel, Facets[f].Normal);
+                if (d <= 0f) { minDepth = 0f; break; }
+                if (d < minDepth) minDepth = d;
+            }
+            if (minDepth > maxPen) maxPen = minDepth;
+        }
+        return maxPen;
+    }
+
     // Small static memo keyed on the polygon instance. Determinism audit: the
     // template is a PURE function of the polygon, so a hit and a rebuild return
     // identical values — the cache can never make two runs (or a restore-replay)

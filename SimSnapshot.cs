@@ -18,6 +18,10 @@ public sealed class SimSnapshot
     public int   PlayerDeaths;          // Simulation.PlayerDeaths
     public Vector2 RespawnPoint;        // Simulation.RespawnPoint (a stage checkpoint moves it)
     public int[] StageVars;             // Simulation.StageVars (a copy)
+    // Match scoring (Simulation.Rules is fixed for the sim's life, so not captured).
+    public int   KosP1, KosP2;          // Simulation.KosScored(0/1)
+    public MatchResult MatchResult;     // Simulation.Result
+    public int   MatchEndFrame;         // raw end frame (meaningful only once MatchResult != Running)
 
     // The ECS world snapshot: slot generations + free list (EntityId bookkeeping) PLUS
     // every snapshotted value-component store — PlayerData, EntityData, and BodyStateComp.

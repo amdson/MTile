@@ -175,7 +175,7 @@ public sealed class CombatSystem
                 {
                     if (chunks.GetCellState(gtx, gty) != TileState.Solid) continue;
                     if (hit.TileMaxMaterialHP > 0f
-                        && TileDamage.MaxHPFor(chunks.GetCellType(gtx, gty)) > hit.TileMaxMaterialHP) continue;
+                        && chunks.MaxHPFor(gtx, gty) > hit.TileMaxMaterialHP) continue;
                     if (hit.Shape != null)
                     {
                         var tileAABB = new BoundingBox(
@@ -199,6 +199,7 @@ public sealed class CombatSystem
                 bool wantStrike = OnTerrainStrike != null && hit.Occluded && Factions.IsPlayer(hit.Owner);
                 var aim = new Vector2((hit.Region.Left + hit.Region.Right) * .5f,
                                       (hit.Region.Top + hit.Region.Bottom) * .5f);
+                float breakIntensity = ComputeTileBreakIntensity(in hit);
                 float bestStrike = float.MaxValue;
                 Vector2 strikeAt = default;
                 foreach (var (_, gtx, gty) in _scratchCells)
@@ -215,19 +216,21 @@ public sealed class CombatSystem
                         float d = Vector2.DistanceSquared(p, aim);
                         if (d < bestStrike) { bestStrike = d; strikeAt = p; }
                     }
-                    // Snapshot the material BEFORE DamageCell, since a break clears
-                    // the cell and we'd lose the type info for the hardness gate.
+                    // Snapshot the material & effective MaxHP BEFORE DamageCell, since a break
+                    // clears the cell (and any ThornRot entry) and we'd lose both for recoil gating.
                     var typeBefore = chunks.GetCellType(gtx, gty);
+                    float maxHpBefore = chunks.MaxHPFor(gtx, gty, typeBefore);
                     // DamageCell returns true iff the tile broke this call.
-                    bool broke = chunks.DamageCell(gtx, gty, hit.Damage);
+                    var breakDir = ResolveTileBreakDir(in hit, gtx, gty, aim);
+                    bool broke = chunks.DamageCell(gtx, gty, hit.Damage, breakDir, breakIntensity);
                     if (hit.RecoilScale > 0f)
                     {
                         // Two gates, both must allow before crediting recoil:
                         //   BreakProtected ⇒ skip cells that this hit destroyed.
-                        //   MinMaterialHP  ⇒ skip cells whose material is below the
-                        //                    hardness floor (e.g. sand under a stab).
+                        //   MinMaterialHP  ⇒ skip cells whose effective durability is below
+                        //                    the hardness floor (e.g. sand or rotted stone under a stab).
                         bool breakAllows = !hit.RecoilBreakProtected || !broke;
-                        bool hardEnough  = TileDamage.MaxHPFor(typeBefore) > hit.RecoilMinMaterialHP;
+                        bool hardEnough  = maxHpBefore > hit.RecoilMinMaterialHP;
                         if (!breakAllows || !hardEnough) continue;
                         if (hit.Mode == KnockbackMode.Collision)
                         {
@@ -282,7 +285,9 @@ public sealed class CombatSystem
                     // the other player (slashes, projectiles and thrown blocks all carry
                     // their thrower's player faction as Owner).
                     if (Coop && Factions.IsPlayer(hit.Owner) && Factions.IsPlayer(hb.Owner)) continue;
-                    if (alreadyHit.Contains(hb.Target)) continue;
+                    // Sticky boxes keep talking to targets they already hit (below).
+                    bool seen = alreadyHit.Contains(hb.Target);
+                    if (seen && hit.Stick == StickPhase.None) continue;
                     if (!HitboxWorld.Overlaps(hit.Region, hb.Region)) continue;
                     if (hit.Shape != null && !OverlapsPolyAABB(hitVerts, hitAxes, hb.Region)) continue;
                     // Terrain between the origin and the target blocks the hit. Runs
@@ -291,22 +296,41 @@ public sealed class CombatSystem
                     if (hit.Occluded && !TileReach.IsRegionReachable(chunks, hit.Origin, hb.Region)) continue;
                     var target = resolve(hb.Target);
                     if (target == null) continue;   // owner despawned this frame — skip
+                    if (seen)
+                    {
+                        // Carried, or let go. A release is a second registered hit: the
+                        // attacker freezes with the victim, as on the contact.
+                        if (target.OnStuck(in hit, in hb))
+                        {
+                            float relStop = CombatState.HitstopSecondsForHit(in hit);
+                            _hitstopByHitId.TryGetValue(hit.HitId, out var curRel);
+                            if (relStop > curRel) _hitstopByHitId[hit.HitId] = relStop;
+                        }
+                        continue;
+                    }
                     // OnHit returns the impulse actually delivered (HitResolver) —
                     // Impulse-mode targets echo back the authored KnockbackImpulse,
                     // so recoil there is unchanged; Collision-mode targets return the
                     // resolved J·n, so a heavy target that barely moved kicks the
                     // attacker back hard (Newton's third law for real this time).
+                    _hitstopHandledByTarget = false;
+                    _guardStoppedByTarget   = false;
                     var delivered = target.OnHit(hit, hb);
                     alreadyHit.Add(hb.Target);
-                    _entityHitsByHitId.TryGetValue(hit.HitId, out var prevHits);
-                    _entityHitsByHitId[hit.HitId] = prevHits + 1;
-                    if (hit.GrabStrengthDamage <= 0f)
+                    // A blocked or parried hit did not connect on the victim — don't
+                    // credit PeekHits / AttackConnected (e.g. S1's on-hit micro-step).
+                    if (!_guardStoppedByTarget)
                     {
-                        float stop = CombatState.HitstopSecondsFor(HitResolver.ImpactStrength(delivered));
+                        _entityHitsByHitId.TryGetValue(hit.HitId, out var prevHits);
+                        _entityHitsByHitId[hit.HitId] = prevHits + 1;
+                    }
+                    if (!_hitstopHandledByTarget && hit.GrabStrengthDamage <= 0f)
+                    {
+                        float stop = CombatState.HitstopSecondsForHit(in hit);
                         _hitstopByHitId.TryGetValue(hit.HitId, out var curStop);
                         if (stop > curStop) _hitstopByHitId[hit.HitId] = stop;
                     }
-                    if (hit.RecoilScale > 0f)
+                    if (hit.RecoilScale > 0f && !_guardStoppedByTarget)
                         AccumulateRecoil(in hit, -delivered * hit.RecoilScale);
                 }
             }
@@ -420,6 +444,7 @@ public sealed class CombatSystem
                 var at = c0 + d * t;
                 if (chunks.GetCellState((int)MathF.Floor(at.X / ts),
                                         (int)MathF.Floor(at.Y / ts)) == TileState.Solid) continue;   // buried
+                if (moving && IsHiddenSurfaceSeam(chunks, gx, gy, in cell, at, d)) continue;
                 found = true; bestT = t; bestN = n; bestId = EntityId.None;
             }
         }
@@ -438,6 +463,29 @@ public sealed class CombatSystem
         }
 
         if (found) sensor.OnSensorContact(in hit, new SensorContact(bestT, c0 + d * bestT, bestN, bestId));
+    }
+
+    // A sensor moving strictly AWAY from an exposed flat surface while its flank still
+    // overlaps the surface shouldn't snag on the hidden internal seam between two adjacent
+    // solid tiles (e.g., a clod rising off a flat floor touching the left vertical face of
+    // the next floor tile when the tile to its left is also solid).
+    private static bool IsHiddenSurfaceSeam(ChunkMap chunks, int gx, int gy, in BoundingBox cell, Vector2 at, Vector2 d)
+    {
+        bool leftBlocked  = at.X < cell.Left  && chunks.GetCellState(gx - 1, gy) == TileState.Solid;
+        bool rightBlocked = at.X > cell.Right && chunks.GetCellState(gx + 1, gy) == TileState.Solid;
+        if (leftBlocked || rightBlocked)
+        {
+            if (at.Y < cell.Top    && d.Y < 0f && chunks.GetCellState(gx, gy - 1) != TileState.Solid) return true;
+            if (at.Y > cell.Bottom && d.Y > 0f && chunks.GetCellState(gx, gy + 1) != TileState.Solid) return true;
+        }
+        bool topBlocked    = at.Y < cell.Top    && chunks.GetCellState(gx, gy - 1) == TileState.Solid;
+        bool bottomBlocked = at.Y > cell.Bottom && chunks.GetCellState(gx, gy + 1) == TileState.Solid;
+        if (topBlocked || bottomBlocked)
+        {
+            if (at.X < cell.Left  && d.X < 0f && chunks.GetCellState(gx - 1, gy) != TileState.Solid) return true;
+            if (at.X > cell.Right && d.X > 0f && chunks.GetCellState(gx + 1, gy) != TileState.Solid) return true;
+        }
+        return false;
     }
 
     // When does a convex shape (world vertices `verts`, edge normals `axes`) moving by `d`
@@ -686,9 +734,32 @@ public sealed class CombatSystem
     // OnHit dispatch below): hand the attacker its share - pushback, the same freeze, the
     // slide - the same frame, through IHittable.OnGuardStopped. Resolved with the Apply
     // call's own resolver; outside Apply there is no attacker to tell.
+    // _hitstopHandledByTarget is per-dispatch scratch (never crosses a frame boundary):
+    // when the target resolved hitstop itself (guard block, perfect parry, or armor tank),
+    // Apply skips writing the normal connect hitstop into _hitstopByHitId so the attacker
+    // keeps the exact symmetric freeze instead of being overwritten on the next frame.
     private Func<EntityId, IHittable> _resolveDuringApply;
-    public void NotifyAttackerGuardStopped(in Hitbox hit, Vector2 push, float hitstopSeconds, float slideSeconds)
-        => _resolveDuringApply?.Invoke(hit.Source)?.OnGuardStopped(push, hitstopSeconds, slideSeconds);
+    private bool _hitstopHandledByTarget;
+    private bool _guardStoppedByTarget;
+    public void NotifyAttackerGuardStopped(in Hitbox hit, Vector2 incomingHitDir, Vector2 shieldNormal,
+                                           float hitKnockbackDv, float hitstopSeconds, bool isParry)
+    {
+        _hitstopHandledByTarget = true;
+        _guardStoppedByTarget   = true;
+        _resolveDuringApply?.Invoke(hit.Source)?.OnGuardStopped(
+            incomingHitDir, shieldNormal, hitKnockbackDv, hitstopSeconds, isParry);
+    }
+
+    // A victim tanked this hit via superarmor (PlayerCharacter.OnHit): override the
+    // attacker's hitstop inbox with the brief armor micro-freeze instead of the normal
+    // connect freeze so both sides stay symmetric and frame-neutral.
+    public void NotifyArmorHit(in Hitbox hit, float hitstopSeconds)
+    {
+        _hitstopHandledByTarget = true;
+        if (hitstopSeconds <= 0f) return;
+        _hitstopByHitId.TryGetValue(hit.HitId, out var curStop);
+        if (hitstopSeconds > curStop) _hitstopByHitId[hit.HitId] = hitstopSeconds;
+    }
 
     // Spend hit.TileImpact as a crater. The seed is the gathered cell furthest UPSTREAM
     // along the strike (smallest projection on its direction) that the hit can reach —
@@ -716,6 +787,61 @@ public sealed class CombatSystem
         _impactSeedScratch.Add((sx, sy));
         ImpactSpringField.Apply(chunks, sx, sy, dir, hit.TileImpact, _impactSeedScratch);
         return true;
+    }
+
+    // Cosmetic break direction for a cell destroyed by `hit`: prefers authored StrikeDir
+    // (slashes, stabs, kicks, hammers, beams), then KnockbackImpulse (pulses, blasts,
+    // projectiles), then outward from Origin (Burst TilesOnly), then outward from region center.
+    internal static Vector2 ResolveTileBreakDir(in Hitbox hit, int gtx, int gty, Vector2 regionCenter)
+    {
+        if (hit.StrikeDir.LengthSquared() > 1e-6f)
+            return Vector2.Normalize(hit.StrikeDir);
+        if (hit.KnockbackImpulse.LengthSquared() > 1e-6f)
+            return Vector2.Normalize(hit.KnockbackImpulse);
+        var cellCenter = new Vector2(gtx * Chunk.TileSize + Chunk.TileSize * 0.5f,
+                                     gty * Chunk.TileSize + Chunk.TileSize * 0.5f);
+        if (hit.Occluded)
+        {
+            var fromOrigin = cellCenter - hit.Origin;
+            if (fromOrigin.LengthSquared() > 1e-6f) return Vector2.Normalize(fromOrigin);
+        }
+        var fromCenter = cellCenter - regionCenter;
+        return fromCenter.LengthSquared() > 1e-6f ? Vector2.Normalize(fromCenter) : Vector2.Zero;
+    }
+
+    // Cosmetic break strength for a hitbox destroying a tile: 0 for non-attack, ~0.2-0.45
+    // for light slashes/beams, ~0.68-0.80 for finishers/heavies/burst/pulse, >=0.95 for
+    // explosions, sweet spots, rail bolts, and TileImpact craters.
+    internal static float ComputeTileBreakIntensity(in Hitbox hit)
+    {
+        if (hit.Damage <= 0f) return 0f;
+
+        float intensity = MathHelper.Clamp(hit.Damage / 2.2f, 0f, 1.15f);
+
+        if (hit.Mode == KnockbackMode.Collision && hit.StrikeDir.LengthSquared() > 1e-6f)
+        {
+            float closing = MathF.Max(0f, Vector2.Dot(hit.StrikeVelocity, Vector2.Normalize(hit.StrikeDir)));
+            float strikeScore = MathHelper.Clamp((closing - 80f) / 520f, 0f, 1.15f);
+            if (strikeScore > intensity) intensity = strikeScore;
+        }
+        else if (hit.KnockbackImpulse.LengthSquared() > 1e-6f)
+        {
+            float kbScore = MathHelper.Clamp(hit.KnockbackImpulse.Length() / 480f, 0f, 1.15f);
+            if (kbScore > intensity) intensity = kbScore;
+        }
+
+        if (hit.BodyDamage >= 0.8f) intensity = MathF.Max(intensity, 0.78f);
+        if (hit.LaunchDecay > 0f)   intensity = MathF.Max(intensity, 0.68f);
+        if (hit.HitstopSecondsOverride >= CombatState.HeavyHitstopSeconds)
+            intensity = MathF.Max(intensity, 0.76f);
+        if (hit.Damage >= TileDamage.TileMaxHP)
+            intensity = MathF.Max(intensity, 0.74f);
+        if (hit.TileImpact > 0f || hit.SweetSpot)
+            intensity = MathF.Max(intensity, 0.98f);
+        if (hit.SweetSpot && hit.TileImpact > 0f)
+            intensity = MathF.Max(intensity, 1.20f);
+
+        return MathHelper.Clamp(MathF.Max(intensity, 0.18f), 0f, 1.25f);
     }
 
     // The cap (Hitbox.MaxRecoilSpeed) is applied to the running TALLY, not to each

@@ -13,6 +13,18 @@ namespace MTile
         public bool RightClick;
         public Point MousePosition;
         public Vector2 MouseWorldPosition;
+        // Where the cursor would be in the world if the camera were at Camera.CanonicalZoom,
+        // whatever the real zoom is. Everything that measures HAND MOVEMENT (stab swipe, circle,
+        // grab-throw velocity) reads this one, so window size and zoom cannot change how far a
+        // hand must travel. Everything that asks what the cursor POINTS AT reads
+        // MouseWorldPosition. At canonical zoom the two are the same point.
+        // Unset (bots, scripts, old replays) it is MouseWorldPosition.
+        public Vector2 MouseGesturePosition
+        {
+            readonly get => _mouseGesture ?? MouseWorldPosition;
+            set => _mouseGesture = value;
+        }
+        private Vector2? _mouseGesture;
         public bool Space;
         public bool Shift;
         // F key. Swaps the block bar and the seed bar (PlayerCharacter, press edge). Before
@@ -68,9 +80,9 @@ namespace MTile
         // Snapshot hardware into a PlayerInput. Pure (no buffer mutation) so the
         // input-gather step can build the frame's input and hand it to the sim,
         // which is the only thing that advances the buffer (via InjectInput).
-        // mouseWorldPosition is supplied by the caller because it depends on the
+        // Both mouse positions are supplied by the caller because they depend on the
         // camera, which is a render-side concern.
-        public static PlayerInput Poll(Vector2 mouseWorldPosition)
+        public static PlayerInput Poll(Vector2 mouseWorldPosition, Vector2 mouseGesturePosition)
         {
             var keyboardState = Keyboard.GetState();
             var mouseState = Mouse.GetState();
@@ -87,6 +99,7 @@ namespace MTile
                 RightClick = mouseState.RightButton == ButtonState.Pressed || keyboardState.IsKeyDown(Keys.I),
                 MousePosition = mouseState.Position,
                 MouseWorldPosition = mouseWorldPosition,
+                MouseGesturePosition = mouseGesturePosition,
                 Space = keyboardState.IsKeyDown(Keys.Space),
                 // TEMP (screenshot session): Shift is ignored so Cmd+Shift+4 doesn't raise the
                 // guard. Restore the line below and delete this one when done.
@@ -102,8 +115,6 @@ namespace MTile
                 Num5  = keyboardState.IsKeyDown(Keys.D5),
             };
         }
-
-        public void Update(Vector2 mouseWorldPosition) => InjectInput(Poll(mouseWorldPosition));
 
         // ── Snapshot/restore (roadmap goal 4 §E) ────────────────────────────────
         // The controller's state is its 32-frame input ring + the write cursor. The

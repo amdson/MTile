@@ -14,8 +14,9 @@ namespace MTile;
 // EVERY value here must have a clip file whose Type matches, or binding throws at construction.
 public enum AnimClip { Idle, Walk, WalkBack, Crouch, CrouchWalk, 
 DuckUnder, Jump, Fall, Parkour, Run, WallSlide, Hang, Hitstun, 
-Tumble, WallJumpKick, DoubleJump, RunTurn, Land, LedgeJump, 
-Dropdown, Mantle, ArcJump, LedgePull, StepUp, Stairs, Dash, Skid, CrouchSkid, Apex, LandHard, Leap, RunStop, LegTuck }
+Tumble, WallJumpKick, WallJumpInward, DoubleJump, RunTurn, Land, LedgeJump, 
+Dropdown, Mantle, ArcJump, LedgePull, StepUp, Stairs, Dash, Skid, CrouchSkid, Apex, LandHard, Leap, RunStop, LegTuck, Grabbed,
+SwimTread, SwimStroke, StairsDown, TerrainSurf, Stunned }
 
 // The animation-side state, deliberately separate from any character/sim state.
 // The animator owns and evolves this; it is the "previous state" the animator is
@@ -131,7 +132,7 @@ public sealed partial class CharacterAnimator
     public  float LastObservedResidual => _lastObservedResidual;
     // The cadence clip family the stopping policy may hold through a settle (step 1).
     private static bool IsCadenceClip(AnimClip c)
-        => c is AnimClip.Walk or AnimClip.WalkBack or AnimClip.Run or AnimClip.CrouchWalk or AnimClip.StepUp or AnimClip.Stairs;
+        => c is AnimClip.Walk or AnimClip.WalkBack or AnimClip.Run or AnimClip.CrouchWalk or AnimClip.StepUp or AnimClip.Stairs or AnimClip.StairsDown;
 
     // Authored clips keyed by category, matched from the loaded animations' Type.
     // When a clip has an authored animation it plays that; otherwise the procedural
@@ -147,13 +148,13 @@ public sealed partial class CharacterAnimator
     private readonly bool[][]     _regionMasks;   // per-AnimRegion bone masks, resolved once
     private readonly bool[]       _upperMask;     // chest subtree — bones that snap during attacks
     // In-solve smoothing state (polish item 1 — replaces the BlendToward ease):
-    //   _thetaEmitted — each bone's FINAL local rotation actually emitted last frame, captured
-    //     pre-lean/squash (lean captured in would feed back: the solver would learn the lean
-    //     into Δθ and it would be applied twice). PERSISTS across clip switches — that's what
-    //     bridges them. The smoothness target for both the LM solve and the fast path.
+    //   _thetaEmitted — each bone's FINAL local rotation actually emitted last frame.
+    //     PERSISTS across clip switches — that's what bridges them. The smoothness target
+    //     for both the LM solve and the fast path.
     //   _lambdaSmooth — per-bone λs_i = λp_i·(1−b_i)/b_i, derived each frame from Stiffness/dt.
     //   _easeB — per-bone b_i = 1−exp(−k_i·dt), the closed-form fast-path blend factor.
     private readonly float[]      _thetaEmitted;
+    private readonly float[]      _stretchEmitted;
     private readonly float[]      _lambdaSmooth;
     private readonly float[]      _easeB;
     //   (the per-solve smoothness targets t_i live in _problem.SmoothTarget — FillSmoothTargets)
@@ -176,6 +177,7 @@ public sealed partial class CharacterAnimator
     private int               _settleTotal;
     private Vector2           _settleAim;      // the swing's aim, kept so the settle doesn't un-aim
     private bool              _settleHasAim;
+    private Vector2           _settleParamAim; // last active action's parameter aim (for driven bones)
 
     // The move-driver registry (Animation/MoveDriver.cs): per-situation animation policy —
     // clip selection, time mode, entry, and per-frame contributions (overlays, pins, future
@@ -240,6 +242,7 @@ public sealed partial class CharacterAnimator
     // way the character faced before the turn. Resolved at the top of Update; the whole
     // frame (drivers, solve, aim) runs in it, and hosts draw with it (DisplayFacing).
     private int  _displayFacing = 1;
+    private int  _prevDisplayFacing = 1;
     private bool _flipHeld;        // this frame is before the current action clip's FlipAt
 
     // Action-aim state (the stab re-aim, §STAB_AIM_PLAN), resolved each frame in step 1.7 and
@@ -280,9 +283,9 @@ public sealed partial class CharacterAnimator
     // Loop-back plans per DOCUMENT REFERENCE (ClipLoopBack), tagged with the knobs they were
     // computed under so a hot-reloaded region/min-loop recomputes.
     private readonly Dictionary<AnimationDocument, (float region, float minLoop, LoopBackPlan plan)> _loopBackCache = new();
-    private LoopBackPlan LoopBackFor(AnimationDocument doc)
+    private LoopBackPlan LoopBackFor(AnimationDocument doc, AnimSolverConfig cfg = null)
     {
-        var cfg = AnimSolverConfig.Current;
+        cfg ??= _frame.Solver;
         if (_loopBackCache.TryGetValue(doc, out var e) && e.region == cfg.LoopBackRegion && e.minLoop == cfg.LoopBackMinLoop)
             return e.plan;
         var plan = ClipLoopBack.Plan(doc, _skeleton, cfg.LoopBackRegion, cfg.LoopBackMinLoop);
@@ -292,7 +295,23 @@ public sealed partial class CharacterAnimator
     // Diagnostics / tests: how many loop-back jumps this animator has taken, and the plan
     // for a bound clip (null when the clip is not bound).
     public int LoopBackJumps { get; private set; }
-    public LoopBackPlan? LoopBackPlanFor(AnimClip clip) => _clips.TryGetValue(clip, out var d) ? LoopBackFor(d) : null;
+    public LoopBackPlan? LoopBackPlanFor(AnimClip clip)
+        => _clips.TryGetValue(clip, out var d) ? LoopBackFor(d, AnimSolverConfig.Current) : null;
+
+    // Cached ordered clip-pair transition graphs (ClipTransitionGraph) for phase-matched
+    // cadence-to-cadence switches when no planted foot already spans the raw entry phase.
+    private readonly Dictionary<(AnimationDocument, AnimationDocument), ClipTransitionGraph> _transitionCache = new();
+    private ClipTransitionGraph TransitionGraphFor(AnimationDocument from, AnimationDocument to)
+    {
+        if (from == null || to == null || from.Keyframes is not { Count: > 0 } || to.Keyframes is not { Count: > 0 })
+            return null;
+        if (!_transitionCache.TryGetValue((from, to), out var g))
+        {
+            g = ClipTransitionGraph.Build(from, to, _skeleton);
+            _transitionCache[(from, to)] = g;
+        }
+        return g;
+    }
 
     // True on frames the planner ran for the active clip: every contact is then PLANNER-
     // OWNED — RefreshContacts skips its SelfPlant capture/release lifecycle and mirrors the
@@ -367,9 +386,10 @@ public sealed partial class CharacterAnimator
         foreach (AnimRegion r in Enum.GetValues<AnimRegion>())
             _regionMasks[(int)r] = BoneMask.Resolve(rig, r);
         _upperMask = _regionMasks[(int)AnimRegion.UpperBody];
-        _thetaEmitted = new float[rig.Count];
-        _lambdaSmooth = new float[rig.Count];
-        _easeB        = new float[rig.Count];
+        _thetaEmitted   = new float[rig.Count];
+        _stretchEmitted = new float[rig.Count];
+        _lambdaSmooth   = new float[rig.Count];
+        _easeB          = new float[rig.Count];
         _overlays  = new OverlayStack(rig, _regionMasks);
 
         int I(string n) => rig.IndexOf(n);
@@ -503,6 +523,7 @@ public sealed partial class CharacterAnimator
                 foreach (var w in clip.InFront)
                     if (tau >= w.Start && tau <= w.End && !string.IsNullOrEmpty(w.Bone)) _frontBones.Add(w.Bone);
         }
+        _prevDisplayFacing = _displayFacing;
         _displayFacing = _flipHeld ? -simFacing : simFacing;
         if (_displayFacing == s.Facing) UpdateCore(in s);
         else
@@ -510,6 +531,13 @@ public sealed partial class CharacterAnimator
             var shown = s.WithFacing(_displayFacing);
             UpdateCore(in shown);
         }
+        // Also honor InFront windows authored on the base movement clip (e.g., Hang /
+        // LedgePull raising the near arm in front of the helmet).
+        if (_curDoc?.InFront != null)
+            foreach (var w in _curDoc.InFront)
+                if (_curComT >= w.Start && _curComT <= w.End
+                    && !string.IsNullOrEmpty(w.Bone) && !_frontBones.Contains(w.Bone))
+                    _frontBones.Add(w.Bone);
     }
 
     private void UpdateCore(in CharacterAnimSample s)
@@ -547,7 +575,7 @@ public sealed partial class CharacterAnimator
         //     The entry test is evaluated HERE on this frame's speed (GaitTiming.WantsSettle,
         //     the same predicate the stage applies): an abrupt stop drops below the idle band
         //     in the frame the driver first picks Idle, before any Settling state exists.
-        if (clip == AnimClip.Idle && IsCadenceClip(_state.Clip) && _clips.ContainsKey(_state.Clip))
+        if (clip is AnimClip.Idle or AnimClip.RunStop && IsCadenceClip(_state.Clip) && _clips.ContainsKey(_state.Clip))
         {
             float spd = MathF.Abs(s.Velocity.X);
             float prevSpeed = _history.HasPrev ? MathF.Abs(_history.Prev.Velocity.X) : spd;
@@ -558,9 +586,34 @@ public sealed partial class CharacterAnimator
         }
 
         float speed   = MathF.Abs(s.Velocity.X);
+        if (!_clips.ContainsKey(clip))
+        {
+            if (clip == AnimClip.WallJumpInward && _clips.ContainsKey(AnimClip.WallJumpKick))
+                clip = AnimClip.WallJumpKick;
+            else if (clip == AnimClip.Grabbed && _clips.ContainsKey(AnimClip.Tumble))
+                clip = AnimClip.Tumble;
+            else if (clip == AnimClip.CrouchWalk && _clips.ContainsKey(AnimClip.Crouch))
+                clip = AnimClip.Crouch;
+            else if (clip == AnimClip.Stunned && _clips.ContainsKey(AnimClip.Hitstun))
+                clip = AnimClip.Hitstun;
+            else if (clip == AnimClip.StairsDown)
+            {
+                if (_clips.ContainsKey(AnimClip.Run)) clip = AnimClip.Run;
+                else if (_clips.ContainsKey(AnimClip.Walk)) clip = AnimClip.Walk;
+            }
+            else if (clip is AnimClip.SwimTread or AnimClip.SwimStroke or AnimClip.TerrainSurf)
+            {
+                if (_clips.ContainsKey(AnimClip.Fall)) clip = AnimClip.Fall;
+                else if (_clips.ContainsKey(AnimClip.Idle)) clip = AnimClip.Idle;
+            }
+        }
         bool hasClip  = _clips.TryGetValue(clip, out var anim);
 
-        bool entered = clip != _state.Clip;
+        AnimClip prevClip = _state.Clip;
+        ClipTimeMode prevMode = _timeMode;
+        AnimationDocument prevDoc = _curDoc;
+        bool rehit = clip == AnimClip.Hitstun && _history.FreshHit;
+        bool entered = clip != _state.Clip || rehit;
         if (entered)
         {
             _state.Clip = clip;
@@ -570,7 +623,8 @@ public sealed partial class CharacterAnimator
             // Entry override: a driver may place the new clip's start — MatchPose scans the
             // cycle for the phase closest to the pose already on screen (fall → run's flight
             // arc), StartT places it explicitly (future run→vault footing). StartT < 0 keeps
-            // the default convention — ClipTime restarts, the locomotion phase PERSISTS.
+            // the default convention — ClipTime restarts, the locomotion phase PERSISTS when a
+            // planted foot transfers cleanly, or matches via ClipTransitionGraph / BestMatchingPhase.
             bool phaseMode = mode is ClipTimeMode.CadencePhase or ClipTimeMode.IdleBob
                                   or ClipTimeMode.Hold;
             if (choice.MatchPose && hasClip && phaseMode)
@@ -582,6 +636,23 @@ public sealed partial class CharacterAnimator
                 else if (hasClip)
                     _state.ClipTime = choice.StartT * anim.Duration;
             }
+            else if (!rehit && _haveEmitted && mode == ClipTimeMode.CadencePhase && hasClip)
+            {
+                if ((prevMode == ClipTimeMode.CadencePhase
+                     || (prevMode == ClipTimeMode.Hold && IsCadenceClip(prevClip)))
+                    && prevDoc != null)
+                {
+                    if (!HasTransferablePlantedStance(anim, _state.Phase, in s))
+                    {
+                        var graph = TransitionGraphFor(prevDoc, anim);
+                        if (graph != null) _state.Phase = graph.BestEntry(_state.Phase).ToPhase;
+                    }
+                }
+                else if (!IsCadenceClip(prevClip) && prevClip != AnimClip.Idle)
+                {
+                    _state.Phase = BestMatchingPhase(anim);
+                }
+            }
             // _thetaEmitted deliberately PERSISTS across the switch — the smoothness prior
             // measures the final angle against it, which is exactly what crossfades the pose
             // gap between the old and new clip (the retired ease's snap-then-follow, in-solve).
@@ -589,7 +660,8 @@ public sealed partial class CharacterAnimator
             // phase; release the rest (ANIMATION_OWNERSHIP_CONTRACT.md §4).
             TransferContacts(hasClip && mode == ClipTimeMode.CadencePhase ? anim : null, _state.Phase, in s);
         }
-        else _state.ClipTime += dt;
+        else if (!(s.HitstopFrozen && _state.Clip == AnimClip.Hitstun))
+            _state.ClipTime += dt;
         _timeMode = mode;
         _problem.WrapPhase = mode is ClipTimeMode.CadencePhase or ClipTimeMode.IdleBob or ClipTimeMode.Hold;
         bool locomotion = mode == ClipTimeMode.CadencePhase;   // the cadence-solvable clip family
@@ -603,9 +675,9 @@ public sealed partial class CharacterAnimator
         // fires on the first frame at or past the planned exit (overshoot carried into the
         // entry), or one predicted step before the seam if the exit would be stepped over.
         bool loopedBack = false;   // this frame re-seated the phase; last frame's stance plans predate it
-        if (locomotion && hasClip && !entered && AnimSolverConfig.Current.LoopBackEnabled)
+        if (locomotion && hasClip && !entered && _frame.Solver.LoopBackEnabled)
         {
-            var plan = LoopBackFor(anim);
+            var plan = LoopBackFor(anim, _frame.Solver);
             if (plan.Jumps && (_state.Phase >= plan.Exit || _state.Phase + MathF.Max(0f, _prevPhaseStep) >= 1f))
             {
                 float entry = Math.Clamp(plan.Entry + (_state.Phase - plan.Exit), 0f, 1f - 1e-4f);
@@ -627,6 +699,16 @@ public sealed partial class CharacterAnimator
         //     other solve input.
         _frame.Clear();
         driver.Contribute(in s, hasClip ? SampleT(anim, in s) : 0f, in _history, _frame);
+        if (_turnScale == 1f)
+        {
+            for (int oi = 0; oi < _frame.Overlays.Count; oi++)
+            {
+                var req = _frame.Overlays[oi];
+                if (req.Clip?.FlipAt is float mfa && req.Clip.Duration > 1e-4f)
+                    _turnScale = MathF.Min(_turnScale,
+                        MathHelper.Clamp(MathF.Abs(req.Tau - mfa) / (TurnSeconds / req.Clip.Duration), TurnMinScale, 1f));
+            }
+        }
 
         // 1.5 Resolve the overlay compositor NOW, before the cadence solve, so the solve
         //     optimizes the POST-BLEND skeleton — the feet of the composed pose, not the bare
@@ -659,16 +741,23 @@ public sealed partial class CharacterAnimator
         //     smoothness) equal that ease exactly — the per-region λp cancels, so torso and
         //     limbs follow at the same rate unless constrained. Computed before the solves so
         //     the LM path and the fast path share identical smoothing this frame.
+        bool hitSnap = _state.Clip == AnimClip.Hitstun && (s.HitRecoil || s.Tag == AnimTag.Stunned);
+        bool hardHitSnap = hitSnap && entered;
         {
             var cfg0 = _frame.Solver;
             float bBase  = 1f - MathF.Exp(-Stiffness * dt);
             _easeBase = MathF.Max(bBase, 1e-4f);   // the root offset d eases at the base rate (see _dyEmitted)
-            float upperK = Stiffness + (UpperBodyStiffness - Stiffness) * _state.ActionWeight;
-            float bUpper = 1f - MathF.Exp(-upperK * dt);
+            float snapWeight = hitSnap ? 1f : _state.ActionWeight;
+            float upperK = Stiffness + (UpperBodyStiffness - Stiffness) * snapWeight;
+            // On the exact impact / combo-rehit frame, snap 100% into the recoil silhouette
+            // with zero lag (b=1 ⇒ λs=0); subsequent frames ease smoothly out of it.
+            float bUpper = hardHitSnap ? 1f : 1f - MathF.Exp(-upperK * dt);
             // The fast set is the bound attack clip's own region — the chest subtree for the
             // usual UpperBody slash, every bone for a FullBody one (the spin stab's legs are
-            // part of the attack and must hit its poses, notably the symmetric one at FlipAt).
-            var fast = _overlays.ActionBound ? _regionMasks[(int)_overlays.ActionRegion] : _upperMask;
+            // part of the attack and must hit its poses, notably the symmetric one at FlipAt)
+            // or a combat hit recoil (the whole body must snap into the flinch immediately).
+            var fast = hitSnap ? _regionMasks[(int)AnimRegion.FullBody]
+                     : _overlays.ActionBound ? _regionMasks[(int)_overlays.ActionRegion] : _upperMask;
             for (int i = 0; i < _skeleton.Count; i++)
             {
                 float b  = MathF.Max(fast[i] ? bUpper : bBase, 1e-4f);   // dt→0 guard
@@ -702,7 +791,7 @@ public sealed partial class CharacterAnimator
                 _surfaces.Add(s.Surfaces[i]);
         }
         _surfacesNear = s.SurfacesNear && _surfaces.Count > 0;
-        ResolveActionAim(in s);
+        ResolveActionAim(in s, actClip, actTau);
 
         // 1.8 Assemble this frame's composite objective: the geometric core head, then any
         //     driver-contributed blocks (still inside the geometric band, before the priors),
@@ -762,7 +851,7 @@ public sealed partial class CharacterAnimator
         // sample, at the phase the timing stage produced, paced by its rate. Its stance
         // plans are mirrored into the contact list by RefreshContacts.
         var planTrack = locomotion && hasClip && s.Chunks != null
-                        && AnimSolverConfig.Current.PlannerEnabled
+                        && _frame.Solver.PlannerEnabled
             ? StrideTrackFor(anim) : null;
         _plannerActive = planTrack != null && planTrack.Feet.Length > 0;
         if (_plannerActive)
@@ -773,9 +862,30 @@ public sealed partial class CharacterAnimator
                 Phase = _state.Phase,
                 NominalRate = TravelRate(dt), Dt = dt,
                 Track = planTrack, Chunks = s.Chunks, PredictAt = s.PredictAt,
-                LoopBack = AnimSolverConfig.Current.LoopBackEnabled ? LoopBackFor(anim) : null,
+                LoopBack = _frame.Solver.LoopBackEnabled ? LoopBackFor(anim, _frame.Solver) : null,
+                Config = _frame.Solver,
             });
         else if (Planner.FeetCount > 0) Planner.Reset();   // the clip self-plants this frame
+
+        // 2.1 World-root ("com" + d) datum continuity across non-cut clip switches: _dxEmitted
+        //     and _dyEmitted are relative to the active clip's com anchor (BodyPath.RootOffset).
+        //     Rebate last frame's emitted offset into the incoming clip's entry datum before any
+        //     solve freezes p.DxEmitted/p.DyEmitted or _curDoc/_curComT updates, so newBase + d
+        //     stays C0-continuous across the boundary and decays smoothly via ComOffsetConstraint
+        //     or the fast-path ease. Skipped on hardHitSnap (impact pose cut) or missing "com".
+        if (entered && !hardHitSnap && _haveEmitted && _curDoc != null && hasClip)
+        {
+            float entrySampleT = SampleT(anim, in s);
+            if (BodyPath.TrySampleAnchor(_curDoc, _curComT, out var oldCom, out _)
+                && BodyPath.TrySampleAnchor(anim, entrySampleT, out var newCom, out _))
+            {
+                Vector2 oldBase = BodyPath.RootOffset(oldCom, _prevDisplayFacing, _scale);
+                Vector2 newBase = BodyPath.RootOffset(newCom, _displayFacing, _scale);
+                var lim = _frame.Solver;
+                _dxEmitted = Math.Clamp(_dxEmitted + (oldBase.X - newBase.X), -lim.HorizOffsetLimit, lim.HorizOffsetLimit);
+                _dyEmitted = Math.Clamp(_dyEmitted + (oldBase.Y - newBase.Y), -lim.VertOffsetLimit,  lim.VertOffsetLimit);
+            }
+        }
 
         // 2.2 Contacts at the resulting phase, then the POSE solve (root offset + limbs; Δφ
         //     locked). Solve-root: the draw's placement (BodyPath.RootOffset — body minus the
@@ -803,7 +913,7 @@ public sealed partial class CharacterAnimator
         //     Gated on _surfacesNear, not raw surface presence: terrain planes exist near-
         //     permanently at margin 0 and are dormant until something is within the engage
         //     band — idle/flight frames keep the closed-form fast path.
-        if (!_haveCorr && hasClip && (_pins.Count > 0 || _surfacesNear || _aimActive))
+        if (!_haveCorr && hasClip && (_pins.Count > 0 || _surfacesNear || _aimActive || _frame.Constraints.Count > 0))
             SolveStaticPose(anim, in s);
 
         // 3. Build the target pose, sampled at the time the clip's TimeMode produces (phase
@@ -840,13 +950,21 @@ public sealed partial class CharacterAnimator
         //       (idle, flight, plain one-shots); no LM needed.
         if (_haveCorr)
             for (int i = 0; i < _skeleton.Count; i++)
-                _target.Local[i].Rotation += _solveVars[IdxTheta0 + i];
+            {
+                float rot = _target.Local[i].Rotation + _solveVars[IdxTheta0 + i];
+                if (_haveEmitted && !_skeleton.Bones[i].MinRotation.HasValue)
+                    rot = _thetaEmitted[i] + MathHelper.WrapAngle(rot - _thetaEmitted[i]);
+                _target.Local[i].Rotation = rot;
+            }
         else if (_haveEmitted)
+        {
             for (int i = 0; i < _skeleton.Count; i++)
             {
                 float g = MathHelper.WrapAngle(_target.Local[i].Rotation - _thetaEmitted[i]);
                 _target.Local[i].Rotation = _thetaEmitted[i] + _easeB[i] * g;
             }
+            EaseStretch(_target);
+        }
 
         // Apply the same anatomical interval on the unconstrained blend path. The solve
         // already fitted targets inside these bounds; this only changes fast-path blends.
@@ -855,11 +973,13 @@ public sealed partial class CharacterAnimator
                 if (_skeleton.Bones[i].RotationBounds(_target.Local[i].Rotation, out float min, out float max))
                     _target.Local[i].Rotation = Math.Clamp(_target.Local[i].Rotation, min, max);
 
-        // Capture the EMITTED angles — the smoothness target for next frame's solve/fast path.
-        // Captured BEFORE lean/squash: those are post-solve additive layers, and folding them
-        // into the target would feed back (the solver would learn the lean into Δθ and the lean
-        // would then be applied twice). Persists across clip switches (that's the crossfade).
-        for (int i = 0; i < _skeleton.Count; i++) _thetaEmitted[i] = _target.Local[i].Rotation;
+        // Capture the EMITTED angles and per-bone Stretch (Local.Translation.X) — the smoothness
+        // targets for next frame's solve/fast path. Persist across clip switches (the crossfade).
+        for (int i = 0; i < _skeleton.Count; i++)
+        {
+            _thetaEmitted[i]   = _target.Local[i].Rotation;
+            _stretchEmitted[i] = _target.Local[i].Translation.X;
+        }
         _haveEmitted = true;
         // The root offset d follows the same rule: a solve frame emits the solved d (which the
         // com block's smoothness rows already pulled toward last frame's); a no-solve frame
@@ -868,15 +988,14 @@ public sealed partial class CharacterAnimator
         if (_haveCorr) { _dyEmitted = _solveVars[IdxDy]; _dxEmitted = _solveVars[IdxDx]; }
         else           { _dyEmitted *= 1f - _easeBase;   _dxEmitted *= 1f - _easeBase; }
 
-        // (3b retired: the procedural locomotion lean is authored into the walk/run clips.)
-
-        // (3c retired: the procedural landing squash is replaced by the authored Land
-        //  one-shot selected in step 1 — pose-driven, no post-solve scale/translate hack.)
-
         // 4. Emit. The target IS the pose now — smoothing already happened inside the solve /
         //    fast path (the retired BlendToward is the closed form of that objective), so a
         //    constrained tip (pin, planted foot) is satisfied on the RENDERED skeleton.
         _pose.CopyFrom(_target);
+        // Declarative driven bones (e.g. aim_pivot with Driver="aim" or "upright"): evaluated
+        // post-emit so they track runtime parameters without smoothing lag and never leak into
+        // _thetaEmitted or solver priors.
+        ClipParameterDriver.ApplyDrivenBones(_pose, ResolveDrivenAim(in s), _displayFacing);
 
         _history.EndFrame(in s);
     }
@@ -1179,6 +1298,7 @@ public sealed partial class CharacterAnimator
         {
             AnimationSampler.SampleSmooth(clip, phase, _kfA, _kfB, _kfC, _kfD, _scratch);
             _overlays.Compose(_scratch);   // capture the target on the COMPOSED pose (= what we measure)
+            EaseStretch(_scratch);
             _scratch.ComputeWorld(root);
         }
 
@@ -1223,6 +1343,36 @@ public sealed partial class CharacterAnimator
         return -1;
     }
 
+    private bool HasTransferablePlantedStance(AnimationDocument incoming, float phase, in CharacterAnimSample s)
+    {
+        var gait = StrideTrackFor(incoming);
+        if (gait == null) return false;
+        for (int i = 0; i < _contacts.Count; i++)
+        {
+            var c = _contacts[i];
+            if (c.Weight < 0.25f) continue;
+            var ft = gait.ForBone(c.Bone);
+            if (ft != null && ft.StanceAt(phase, out float su) >= 0 && su < 0.88f
+                && (c.Target - s.Position).Length() <= ft.MaxReachRig * _scale)
+                return true;
+        }
+        return false;
+    }
+
+    private void EaseStretch(SkeletonPose pose)
+    {
+        if (!_haveEmitted) return;
+        for (int i = 0; i < _skeleton.Count; i++)
+        {
+            var local = pose.Local[i];
+            pose.Local[i] = new BoneTransform(
+                new Vector2(_stretchEmitted[i] + _easeB[i] * (local.Translation.X - _stretchEmitted[i]),
+                            local.Translation.Y),
+                local.Rotation,
+                local.Scale);
+        }
+    }
+
     // A CLIP SWITCH's contact handoff (ANIMATION_OWNERSHIP_CONTRACT.md §4; timing-stage T4).
     // A stance contact TRANSFERS to `incoming` iff the same bone has a span there, the entry
     // phase falls inside that bone's stance in the incoming clip (never into an incoming
@@ -1234,7 +1384,7 @@ public sealed partial class CharacterAnimator
     private void TransferContacts(AnimationDocument incoming, float phase, in CharacterAnimSample s)
     {
         var gait = StrideTrackFor(incoming);
-        var planTrack = s.Chunks != null && AnimSolverConfig.Current.PlannerEnabled ? gait : null;
+        var planTrack = s.Chunks != null && _frame.Solver.PlannerEnabled ? gait : null;
         Span<(int Bone, Vector2 Target, float Weight)> adopted = stackalloc (int, Vector2, float)[StepPlanner.MaxFeet];
         int nAdopted = 0;
         for (int i = _contacts.Count - 1; i >= 0; i--)
@@ -1335,16 +1485,19 @@ public sealed partial class CharacterAnimator
         // no-pen half-planes — and those are margin-0/inactive on almost every frame the
         // body merely stands NEAR terrain. One forward pass decides: solve only when some
         // masked tip actually presses past its plane; otherwise leave _haveCorr false.
-        if (_pins.Count == 0 && !_aimActive)
+        if (_pins.Count == 0 && !_aimActive && _frame.Constraints.Count == 0)
         {
             AnimationSampler.SampleSmooth(anim, _problem.TimeAt(phi), _kfA, _kfB, _kfC, _kfD, _scratch);
             _overlays.Compose(_scratch);
             if (_haveEmitted)
+            {
                 for (int i = 0; i < _skeleton.Count; i++)
                 {
                     float g = MathHelper.WrapAngle(_scratch.Local[i].Rotation - _thetaEmitted[i]);
                     _scratch.Local[i].Rotation = _thetaEmitted[i] + _easeB[i] * g;
                 }
+                EaseStretch(_scratch);
+            }
             for (int i = 0; i < _skeleton.Count; i++)
                 if (_skeleton.Bones[i].RotationBounds(_scratch.Local[i].Rotation, out float min, out float max))
                     _scratch.Local[i].Rotation = Math.Clamp(_scratch.Local[i].Rotation, min, max);
@@ -1424,6 +1577,7 @@ public sealed partial class CharacterAnimator
         p.FrozenT = p.TimeAt(phi);
         AnimationSampler.SampleSmooth(clip, p.FrozenT, _kfA, _kfB, _kfC, _kfD, p.BasePose);
         _overlays.Compose(p.BasePose);
+        EaseStretch(p.BasePose);
         p.Root = SolveForward.RootAt(p, p.FrozenT);
 
         FillSmoothTargets(clip, p.TimeAt(phiEntry));
@@ -1455,29 +1609,87 @@ public sealed partial class CharacterAnimator
     // (The overlay slot machinery — paint/bind/ease/claim — lives in OverlayStack; the
     //  vault's movement overlay + grip-pin policy lives in ParkourDriver.)
 
-    // Resolve this frame's action aim (§STAB_AIM_PLAN). The sample carries the world aim direction
-    // (a stab's StabDir); the animator owns which bones encode the aim (the L→R hand pair) and so
-    // freezes _aimActive/_aimDir/_aimFacing for the solve. The target û* is captured at solve start
-    // (CaptureAimTarget) once the reference pose is built. HasAim is only set for aimed actions.
-    private void ResolveActionAim(in CharacterAnimSample s)
+    private int ResolveAimBone(AnimationDocument clip, string id)
+    {
+        if (string.IsNullOrEmpty(id)) return -1;
+        return EndpointResolver.TryResolvePoint(_skeleton, clip, id, out var rp) ? rp.Bone : _skeleton.IndexOf(id);
+    }
+
+    private Vector2? ResolveDrivenAim(in CharacterAnimSample s)
+    {
+        if (s.ActionAimDir.LengthSquared() >= 1e-6f)
+        {
+            _settleParamAim = s.ActionAimDir;
+            return s.ActionAimDir;
+        }
+        if (s.HasAim && s.AimDir.LengthSquared() >= 1e-6f)
+        {
+            _settleParamAim = s.AimDir;
+            return s.AimDir;
+        }
+        if (SettleWanted(in s) && _settleParamAim.LengthSquared() >= 1e-6f)
+            return _settleParamAim;
+        if (!SettleWanted(in s))
+            _settleParamAim = default;
+        return null;
+    }
+
+    // Resolve this frame's action aim (§STAB_AIM_PLAN). If the active overlay clip declares
+    // windowed `AimSpan` entries (`AnimationDocument.Aims`), those govern whether aim is active
+    // at the current overlay normalized time and which bones/points are aimed. Otherwise falls
+    // back to legacy whole-clip `AimFrom`/`AimTo`/`AimTo2` (or default L→R hands) gated by `s.HasAim`.
+    private void ResolveActionAim(in CharacterAnimSample s, AnimationDocument activeClip, float activeTau)
     {
         _aimActive = false;
-        // The bound overlay clip may name its own aim pair (AnimationDocument.AimFrom/AimTo).
-        // Through a settle the swing's aim is held (below) — and so is the pair it aimed.
+        // Declarative windowed AimSpan path: takes precedence whenever the clip authors Aims.
+        if (activeClip?.Aims is { Count: > 0 })
+        {
+            AimSpan matched = null;
+            foreach (var span in activeClip.Aims)
+            {
+                if (span == null || !string.Equals(span.Param, "aim", StringComparison.OrdinalIgnoreCase)) continue;
+                if (span.IsActiveAt(activeTau)) { matched = span; break; }
+            }
+            if (matched == null)
+            {
+                _problem.AimBoneL = _aimBoneL; _problem.AimBoneR = _aimBoneR; _problem.AimBoneR2 = _aimBoneR2;
+                return;
+            }
+            int from = ResolveAimBone(activeClip, matched.From);
+            int to0 = matched.To != null && matched.To.Count > 0 ? ResolveAimBone(activeClip, matched.To[0]) : -1;
+            int to1 = matched.To != null && matched.To.Count > 1 ? ResolveAimBone(activeClip, matched.To[1]) : -1;
+            if (from < 0 || to0 < 0) return;
+            _aimBoneL = from; _aimBoneR = to0; _aimBoneR2 = to1;
+            _problem.AimBoneL = _aimBoneL; _problem.AimBoneR = _aimBoneR; _problem.AimBoneR2 = _aimBoneR2;
+            if (_flipHeld) return;
+            bool spanHasAim = false;
+            Vector2 spanAim = default;
+            if (s.HasAim && s.AimDir.LengthSquared() >= 1e-6f) { spanHasAim = true; spanAim = s.AimDir; }
+            else if (s.ActionAimDir.LengthSquared() >= 1e-6f) { spanHasAim = true; spanAim = s.ActionAimDir; }
+            else if (SettleWanted(in s) && _settleHasAim) { spanHasAim = true; spanAim = _settleAim; }
+            if (!SettleWanted(in s)) { _settleHasAim = spanHasAim; _settleAim = spanAim; }
+            if (!spanHasAim || spanAim.LengthSquared() < 1e-6f) return;
+            _aimDir = Vector2.Normalize(spanAim);
+            _aimFacing = s.Facing == 0 ? 1 : s.Facing;
+            _aimActive = true;
+            return;
+        }
+
+        // Legacy whole-clip aim path: AimFrom/AimTo/AimTo2 (or default hands), gated on s.HasAim.
         bool settleAim = !s.HasAim && SettleWanted(in s) && _settleHasAim;
         if (!settleAim) { _aimBoneL = _aimHandL; _aimBoneR = _aimHandR; _aimBoneR2 = -1; }
-        // The clip on screen: the action's phase clip when it names one ("GrabAction.Hold").
-        AnimationDocument aimClip = null;
-        if (!settleAim && !string.IsNullOrEmpty(s.Action)
+        AnimationDocument aimClip = activeClip;
+        if (aimClip == null && !settleAim && !string.IsNullOrEmpty(s.Action)
             && !(s.ActionVariant != null && _actionClips.TryGetValue(VariantKey(s.Action, s.ActionVariant), out aimClip)))
             _actionClips.TryGetValue(s.Action, out aimClip);
         if (aimClip?.AimFrom != null && aimClip.AimTo != null)
         {
-            int from = _skeleton.IndexOf(aimClip.AimFrom), to = _skeleton.IndexOf(aimClip.AimTo);
+            int from = ResolveAimBone(aimClip, aimClip.AimFrom);
+            int to = ResolveAimBone(aimClip, aimClip.AimTo);
             if (from >= 0 && to >= 0)
             {
                 _aimBoneL = from; _aimBoneR = to;
-                if (aimClip.AimTo2 != null) _aimBoneR2 = _skeleton.IndexOf(aimClip.AimTo2);
+                if (aimClip.AimTo2 != null) _aimBoneR2 = ResolveAimBone(aimClip, aimClip.AimTo2);
             }
         }
         _problem.AimBoneL = _aimBoneL; _problem.AimBoneR = _aimBoneR; _problem.AimBoneR2 = _aimBoneR2;

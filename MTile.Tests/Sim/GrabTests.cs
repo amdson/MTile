@@ -36,10 +36,10 @@ public class GrabTests(ITestOutputHelper output)
         .For(10, new PlayerInput { MouseWorldPosition = MouseRight })
         .Forever(new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = MouseRight });
 
-    private static SimConfigMulti Build(InputScript attacker, InputScript victim) => new SimConfigMulti
+    private static SimConfigMulti Build(InputScript attacker, InputScript victim, int frames = 70) => new SimConfigMulti
     {
         Terrain = FlatGround(),
-        Frames  = 70,
+        Frames  = frames,
         Dt      = Dt,
         Gravity = new Vector2(0f, Gravity),
         Players = new[]
@@ -258,28 +258,26 @@ public class GrabTests(ITestOutputHelper output)
     {
         // Victim: idle until grabbed, then repeatedly tap LMB while facing left
         // (Left held + cursor to the left) so the struggle arc sweeps over the grabber.
-        // The idle must outlast the grab's startup (press-edge frame 10 + 20f = frame 30):
+        // The idle must outlast the grab's startup (press-edge frame 10 + 6f = frame 16):
         // click during the windup and the victim isn't grabbed yet, so it throws a NORMAL
         // slash that stuns the grabber out of the grab — that's the startup's counterplay,
         // covered by Grab_HoldsNobody_DuringStartup, not the mechanic under test here.
-        var mouseLeft = new Vector2(0f, 20f);
+        var mouseLeft = new Vector2(0f, RestY);
         var click   = new PlayerInput { Left = true, LeftClick = true, MouseWorldPosition = mouseLeft };
         var noClick = new PlayerInput { Left = true, MouseWorldPosition = mouseLeft };
-        var victim = new InputScript()
-            .For(34, default(PlayerInput))
-            .For(1, click).For(3, noClick)
-            .For(1, click).For(3, noClick)
-            .For(1, click).For(3, noClick)
-            .For(1, click).For(3, noClick)
-            .For(1, click).For(3, noClick)
-            .Forever(noClick);
+        // GrabbedSlash deals 0.5 grab-strength damage per connect (3.0 / 0.5 = 6 struggles to break)
+        // with ~10f active + 9f recovery (~19f cycle) at 60 Hz; mash every 3f from frame 20 so all
+        // 6 struggles connect before GrabAction's 120f auto-throw cap (frame 136).
+        var victim = new InputScript().For(20, default(PlayerInput));
+        for (int i = 0; i < 45; i++) victim.For(1, click).For(2, noClick);
+        victim.Forever(noClick);
 
         bool sawStruggle = false;
         bool grabberHitstun = false;
         float minGrabStrength = float.MaxValue;
         bool sawGrabbed = false;
         bool victimFreedAfterGrabbed = false;
-        SimRunner.RunMulti(Build(GrabHold(), victim),
+        SimRunner.RunMulti(Build(GrabHold(), victim, frames: 180),
             onFrame: (f, ps) =>
             {
                 if (ps[1].CurrentActionName == "GrabbedSlash") sawStruggle = true;
@@ -287,8 +285,9 @@ public class GrabTests(ITestOutputHelper output)
                 // slashes, which may stun the grabber — that is the escape working.
                 if (ps[0].Combat.HitstunActive && !victimFreedAfterGrabbed) grabberHitstun = true;
                 if (ps[1].Combat.GrabbedActive) sawGrabbed = true;
-                // Only track strength while the grab is live (it's reset on grab Enter).
-                if (ps[0].CurrentActionName == "GrabAction")
+                // Track strength from the moment the grab latches (including the frame it
+                // drops to 0 and GrabAction exits to RecoveryAction).
+                if (ps[0].CurrentActionName == "GrabAction" || sawGrabbed)
                     minGrabStrength = MathF.Min(minGrabStrength, ps[0].Combat.GrabStrength);
                 // Grab dropped after the victim had been grabbed → struggle freed them.
                 if (sawGrabbed && !ps[1].Combat.GrabbedActive) victimFreedAfterGrabbed = true;
@@ -459,5 +458,66 @@ public class GrabTests(ITestOutputHelper output)
         output.WriteLine($"impact at frame {impactFrame} ({impactSpeed:F0} px/s), rebounding frames after = {reboundFrames}");
         Assert.True(impactFrame >= 0, "The thrown victim should hit the wall hard.");
         Assert.True(reboundFrames >= 4, $"The victim should keep moving away from the wall after the hit, not be pinned ({reboundFrames}/6 frames).");
+    }
+
+    // A whiffed grab runs Startup + LatchWindow (~12f) and exits into recovery even if
+    // Shift+LMB stays held — the grab hitbox can no longer be held out indefinitely.
+    [Fact]
+    public void WhiffedGrab_CannotBeHeldPastLatchWindow()
+    {
+        var cfg = new SimConfigMulti
+        {
+            Terrain = FlatGround(),
+            Frames  = 60,
+            Dt      = Dt,
+            Gravity = new Vector2(0f, Gravity),
+            Players = new[]
+            {
+                new SimPlayer { StartPosition = AttackerStart, Script = GrabHold() },
+            },
+        };
+
+        int grabFrames = 0;
+        float startX = 0f, endX = 0f;
+        SimRunner.RunMulti(cfg, onFrame: (f, ps) =>
+        {
+            if (f == 9) startX = ps[0].Body.Position.X;
+            if (ps[0].CurrentActionName == nameof(GrabAction)) grabFrames++;
+            if (f == 30) endX = ps[0].Body.Position.X;
+        });
+
+        int expectedMax = SimFrames.FromSeconds(FrameData.GrabAction.Startup + FrameData.GrabAction.LatchWindow, Dt) + 2;
+        output.WriteLine($"whiff grab frames={grabFrames} (max {expectedMax}), lunge dx={endX - startX:F1} px");
+        Assert.InRange(grabFrames, 8, expectedMax);
+        Assert.True(endX - startX >= 14f && endX - startX <= 30f,
+            $"Grab lunge should step forward cleanly (dx={endX - startX:F1} px).");
+    }
+
+    // Grounded step-forward lunge catches a target standing ~52 px away (right around
+    // Slash 1's tip reach, well outside the ~37 px static latch box).
+    [Fact]
+    public void Grab_StepsForwardToCatchJustOutsideStaticReach()
+    {
+        var cfg = new SimConfigMulti
+        {
+            Terrain = FlatGround(),
+            Frames  = 50,
+            Dt      = Dt,
+            Gravity = new Vector2(0f, Gravity),
+            Players = new[]
+            {
+                new SimPlayer { StartPosition = AttackerStart, Script = GrabHold() },
+                new SimPlayer { StartPosition = new Vector2(AttackerStart.X + 52f, RestY),
+                                Script = InputScript.Always(default), Faction = Faction.Neutral },
+            },
+        };
+
+        bool sawGrabbed = false;
+        SimRunner.RunMulti(cfg, onFrame: (f, ps) =>
+        {
+            if (ps[1].Combat.GrabbedActive) sawGrabbed = true;
+        });
+
+        Assert.True(sawGrabbed, "Grounded grab's step-forward lunge should catch a target 52 px ahead.");
     }
 }

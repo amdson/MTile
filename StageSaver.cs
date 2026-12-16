@@ -24,16 +24,26 @@ public static class StageSaver
     };
 
     // Material → ascii char for saved chunk rows; TerrainLoader.LoadChunkFromFile reads
-    // the same map back ('X' doubles as the legacy solid char). Sprouting cells are
-    // mid-growth sim state, not terrain — they save as empty.
-    public static char TileChar(in Tile t) => !t.IsSolid ? '.' : t.Type switch
+    // the same map back ('X' doubles as the legacy solid char, '~' is a water source).
+    // Flowing/falling cells and sprouts are derived sim state, so they save as empty.
+    public static char TileChar(in Tile t) => !t.IsSolid ? (Fluid.IsSource(t.Fluid) ? '~' : '.') : t.Type switch
     {
         TileType.Dirt => 'D',
         TileType.Sand => 'S',
         TileType.Foam => 'F',
-        TileType.Hardened => 'H',
-        TileType.Root => 'R',
-        _             => 'X',
+        TileType.Hardened    => 'H',
+        TileType.Root        => 'R',
+        TileType.Wood        => 'W',
+        TileType.Leaves      => 'L',
+        TileType.Planks      => 'P',
+        TileType.Cobblestone => 'C',
+        TileType.Mud         => 'M',
+        TileType.Gravel      => 'G',
+        TileType.Brick       => 'B',
+        TileType.Ore         => 'O',
+        TileType.Obsidian    => 'K',
+        TileType.Magma       => 'A',
+        _                    => 'X',
     };
 
     // Capture chunks within `chunkRadius` (Chebyshev, in chunks) of the player's chunk
@@ -60,7 +70,7 @@ public static class StageSaver
         {
             if (Math.Abs(chunk.ChunkPos.X - pcx) > chunkRadius ||
                 Math.Abs(chunk.ChunkPos.Y - pcy) > chunkRadius) continue;
-            if (!AnySolid(chunk)) continue;
+            if (!AnyContent(chunk)) continue;
             string file = $"{name}_{chunk.ChunkPos.X}_{chunk.ChunkPos.Y}.txt";
             WriteChunk(chunk, Path.Combine(saveDirAbs, file));
             cfg.ChunkFiles[$"{chunk.ChunkPos.X},{chunk.ChunkPos.Y}"] = file;
@@ -116,11 +126,11 @@ public static class StageSaver
         return $"saved_{max + 1:000}";
     }
 
-    private static bool AnySolid(Chunk c)
+    private static bool AnyContent(Chunk c)
     {
         for (int tx = 0; tx < Chunk.Size; tx++)
             for (int ty = 0; ty < Chunk.Size; ty++)
-                if (c.Tiles[tx, ty].IsSolid) return true;
+                if (c.Tiles[tx, ty].IsSolid || Fluid.IsSource(c.Tiles[tx, ty].Fluid)) return true;
         return false;
     }
 

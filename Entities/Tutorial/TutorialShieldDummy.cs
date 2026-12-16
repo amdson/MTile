@@ -20,6 +20,9 @@ public sealed class TutorialShieldDummy : Entity, ITelegraphSource, ISignalSourc
 
     private bool _defeated;
     private int  _channel;
+    // Render-only clank recoil stamp (never read by sim or snapshots).
+    private int     _clankGen;
+    private Vector2 _clankDir;
 
     public override EntityKind Kind => EntityKind.TutorialShieldDummy;
     public int  SignalChannel => _channel;
@@ -40,6 +43,13 @@ public sealed class TutorialShieldDummy : Entity, ITelegraphSource, ISignalSourc
         GravityScale = 0f;
         Mass         = 8f;
         Color        = Shielded;
+        Sprite       = new TrainingDummySprite(TrainingDummySprite.Style.Shield, BodyW, BodyH);
+    }
+
+    public override void SyncSprite()
+    {
+        if (Sprite is TrainingDummySprite d) d.SyncFrom(this, _clankGen, _clankDir);
+        else base.SyncSprite();
     }
 
     public override void PublishHurtboxes(HurtboxWorld world)
@@ -50,7 +60,13 @@ public sealed class TutorialShieldDummy : Entity, ITelegraphSource, ISignalSourc
     public override Vector2 OnHit(in Hitbox hit, in Hurtbox hurt)
     {
         if (_defeated) return Vector2.Zero;
-        if (hit.StunSeconds <= 0f) return hit.KnockbackImpulse;   // clank: decline, echo the recoil
+        if (hit.StunSeconds <= 0f)
+        {
+            _clankGen++;
+            _clankDir = hit.KnockbackImpulse.LengthSquared() > 1e-4f
+                ? Vector2.Normalize(hit.KnockbackImpulse) : new Vector2(1f, 0f);
+            return hit.KnockbackImpulse;   // clank: decline, echo the recoil
+        }
         var impulse = base.OnHit(in hit, in hurt);
         Health = MaxHealth;
         _defeated = true;

@@ -103,10 +103,10 @@ public class DirectDamageTests(ITestOutputHelper output)
         p.OnHit(MakeHit(p.Body, Vector2.Zero), hb);
         float hurt = p.Health;
 
-        Idle(60);                                     // 2 s — inside the 3 s delay
+        Idle(120);                                    // 2 s at 60 Hz — inside the 3 s delay
         Assert.Equal(hurt, p.Health, 3);
 
-        Idle(90);                                     // 3 s more ⇒ 2 s of actual regen
+        Idle(180);                                    // 3 s more at 60 Hz ⇒ 2 s of actual regen
         output.WriteLine($"hurt at {hurt}, after 5 s idle {p.Health} (max {p.MaxHealth})");
         Assert.True(p.Health > hurt, "HP should trickle back once the delay has passed.");
         Assert.True(p.Health < hurt + HitDamage,
@@ -148,7 +148,7 @@ public class DirectDamageTests(ITestOutputHelper output)
             .Forever   (new PlayerInput { MouseWorldPosition = aim });
     }
 
-    // Press at f15, hold 8 frames while the cursor swipes outward, release ⇒ Stab.
+    // Press at f15, hold 16 frames at 60 Hz (> 0.2s click cap) while swiping outward, release ⇒ Stab.
     private static InputScript StabScript()
     {
         var press   = new Vector2(120f, 28f);
@@ -156,7 +156,7 @@ public class DirectDamageTests(ITestOutputHelper output)
         return new InputScript()
             .For   (15, new PlayerInput { MouseWorldPosition = press })
             .For   ( 1, new PlayerInput { LeftClick = true, MouseWorldPosition = press })
-            .For   ( 8, new PlayerInput { LeftClick = true, MouseWorldPosition = release })
+            .For   (16, new PlayerInput { LeftClick = true, MouseWorldPosition = release })
             .Forever   (new PlayerInput { MouseWorldPosition = release });
     }
 

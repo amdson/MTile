@@ -1,0 +1,197 @@
+{
+ "frames": [
+  {
+   "filename": "fx_burst_wave 0",
+   "frame": {
+    "x": 2,
+    "y": 2,
+    "w": 80,
+    "h": 77
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 39,
+    "y": 94,
+    "w": 80,
+    "h": 77
+   },
+   "sourceSize": {
+    "w": 288,
+    "h": 264
+   },
+   "duration": 17
+  },
+  {
+   "filename": "fx_burst_wave 1",
+   "frame": {
+    "x": 84,
+    "y": 2,
+    "w": 155,
+    "h": 135
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 13,
+    "y": 65,
+    "w": 155,
+    "h": 135
+   },
+   "sourceSize": {
+    "w": 288,
+    "h": 264
+   },
+   "duration": 33
+  },
+  {
+   "filename": "fx_burst_wave 2",
+   "frame": {
+    "x": 241,
+    "y": 2,
+    "w": 174,
+    "h": 179
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 45,
+    "y": 43,
+    "w": 174,
+    "h": 179
+   },
+   "sourceSize": {
+    "w": 288,
+    "h": 264
+   },
+   "duration": 33
+  },
+  {
+   "filename": "fx_burst_wave 3",
+   "frame": {
+    "x": 417,
+    "y": 2,
+    "w": 178,
+    "h": 214
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 75,
+    "y": 26,
+    "w": 178,
+    "h": 214
+   },
+   "sourceSize": {
+    "w": 288,
+    "h": 264
+   },
+   "duration": 33
+  },
+  {
+   "filename": "fx_burst_wave 4",
+   "frame": {
+    "x": 597,
+    "y": 2,
+    "w": 148,
+    "h": 230
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 123,
+    "y": 18,
+    "w": 148,
+    "h": 230
+   },
+   "sourceSize": {
+    "w": 288,
+    "h": 264
+   },
+   "duration": 34
+  },
+  {
+   "filename": "fx_burst_wave 5",
+   "frame": {
+    "x": 747,
+    "y": 2,
+    "w": 121,
+    "h": 167
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 154,
+    "y": 49,
+    "w": 121,
+    "h": 167
+   },
+   "sourceSize": {
+    "w": 288,
+    "h": 264
+   },
+   "duration": 33
+  },
+  {
+   "filename": "fx_burst_wave 6",
+   "frame": {
+    "x": 870,
+    "y": 2,
+    "w": 108,
+    "h": 173
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 174,
+    "y": 46,
+    "w": 108,
+    "h": 173
+   },
+   "sourceSize": {
+    "w": 288,
+    "h": 264
+   },
+   "duration": 50
+  }
+ ],
+ "meta": {
+  "app": "scripts/build-burst-vfx.py",
+  "image": "fx_burst_wave.png",
+  "format": "RGBA8888",
+  "size": {
+   "w": 980,
+   "h": 234
+  },
+  "scale": "1",
+  "frameTags": [
+   {
+    "name": "fx_burst_wave",
+    "from": 0,
+    "to": 6,
+    "direction": "forward"
+   }
+  ],
+  "slices": [
+   {
+    "name": "pivot",
+    "color": "#0000ffff",
+    "keys": [
+     {
+      "frame": 0,
+      "bounds": {
+       "x": 64,
+       "y": 132,
+       "w": 1,
+       "h": 1
+      },
+      "pivot": {
+       "x": 0,
+       "y": 0
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

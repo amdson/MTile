@@ -15,18 +15,23 @@ Everything here is `namespace MTile.Net` except `NetSetup` (`namespace MTile`). 
 ## Files
 Rollback core (`Net/`)
 - `RollbackSession.cs` (359) - the per-peer loop: constants, `Receive`, `ProcessInbox`, `TryStep`, reconcile, checksum compare, `SendWindow`.
+  Match support (`MatchRules.cs` at the root): `ConfirmedFrame`, `LastVerifiedFrame` (highest frame a peer checksum matched) and `TryGetChecksum`. Session frame f = the step starting at `Simulation.Frame` f, so `MatchView.EndFrame` (a `Simulation.Frame`) is session frame EndFrame-1; `MatchTracker` latches that checksum once confirmed.
 - `InputRing.cs` / `SnapshotRing.cs` - fixed rings keyed by absolute frame mod length; each slot stores its frame so a stale slot reads absent.
 - `InputPacket.cs` - `InputPacket` (FirstFrame + Inputs[], ChecksumFrame/Checksum, AckThrough) and `InputCompare.Equal` (misprediction test).
-- `InputCodec.cs` - little-endian byte layout (22-byte header + 10 bytes/input); `TryDecode` returns false on bad length.
+- `InputCodec.cs` - little-endian byte layout (22-byte header + 18 bytes/input); `TryDecode` returns false on bad length.
 - `NetSetup.cs` - `LocalPlayerIndex`, `Send`, and a `ConcurrentQueue` filled by `Deliver` (network thread), drained by `TryReceive` (game thread).
 - `IRemoteInputSource.cs` - `Poll(Simulation, frame)`; the bot interface. `BotInputSource.cs` - seeded random walker/clicker (tests).
 
 Bot framework (`Net/Bot/`)
+- `ONBOARDING.md` - read first when the job is making a bot stronger: fairness rules, how to measure, traps.
 - `BotView.cs` - per-frame perception record handed to maneuvers (stale target fields, `Rng`, terrain probes `Solid`/`FirstSolidAlong`) + `BotInput.Move`.
 - `BotManeuver.cs` - abstract multi-frame input script: `Score`/`Begin`/`Step`/`Abort`, `Cooldown`, `OwnsLocomotion`, plus controller-facing `Category`/`Move`/`Bet`.
 - `BrawlerBotInputSource.cs` - the stock brain: argmax utility selector over `DefaultManeuvers()` (order breaks ties) + chase locomotion.
 - `BotDuel.cs` - `DuelBot` delegate, `Self`/`Opponent` by `selfIndex`, arenas (`hall_close`, `hall_far`, `plain_close`), `Run`, `RoundRobin`, `Brawler`.
+- [`MTile.Bench --duel`](../MTile.Bench/DUEL.md) runs a headless duel at 8 decisions per second for two external players or one against the roster. `scripts/duel.py` connects separate clients and logs replayable plans.
 - `BotClickRetap.cs` - struct latch re-pressing 1-frame LMB taps that did not start an action (used by Brawler and Bulldog only).
+- `VoidGuard.cs` - last-pass input filter for stages with a kill plane (`Stage.VoidY`): rim stop, dash block, off-stage recovery; used by `ApexBot.CreateIsland` (roster `ApexIsland`, which `Game1` swaps in for `Apex` on a void stage). The island Apex also plays the rim (`ApexBot.UpdateEdge`, `ApexSense.RimLeft/TargetBack/TargetOffStage`): rim throws, centre hold, edge-guard. Eval: `ZzzApexEdgeEval`.
+- Plants are off for every bot by default (`BotRoster.PlantsByDefault`; per-bot `Plants` on Apex, Vanguard and the Bulldog family). Apex's island press (walks a hanging-back opponent to the rim) is in `Duelists/Apex/README.md`.
 - `SpikeGuard.cs` - last-pass input filter for opposing spikes, plus `SpikeGuardConstraint` wrapper for `BotController`.
 - `Control/` - `BotController.cs` (424; Move/Act selectors over behaviours, see Flow b), `BotBehaviour.cs` (`Category`, `MoveClaim`,
   `Bet`, `Stance`, `Constraint`, `Situation` buckets), `ManeuverBehaviour.cs` (adapter BotManeuver -> BotBehaviour), `MoveExecutor.cs`
@@ -38,6 +43,7 @@ Bot framework (`Net/Bot/`)
   `StabManeuver.cs`'s `StabGesture` (hold 14f + 40px swipe), `AvalancheLauncher.cs` (charge/pull/release, used by Avalanche* maneuvers),
   `BarrierPlanner.cs` (`BarrierPlanner` geometry + `BarrierLayer` one-cell-per-frame Shift+RMB placer), `BotTerrainSense.cs` (clearance).
 - `Duelists/` - league bots, each with a `public static readonly DuelBot Create` field:
+  [`Pivot/`](Bot/Duelists/Pivot/README.md) (`PivotBot` extends Apex with terrain selection, adaptive spacing, dash pursuit, standing slash follow-ups and automatic `VoidGuard` on stages with a kill plane),
   `Bulldog/` (`BulldogBot` = perception + one `BotController.Step`; `BulldogManeuvers.cs` String/Grab/Stab/CrossUp/LowPoke/Breaker, plus `BulldogGuard.cs`, `BulldogPunish.cs`; `BulldogStances.cs` Chase/StepOut),
   `Harrier/` (Bulldog + `WhiffPunishManeuver`), `Ranger/` (static builder over `BulldogBot`: route planner, extra stances, `BetLedger` on),
   `Rampart/` (fort zoner, legacy selector, `RampartSense`), `Citadel/` (Rampart terrain + Bulldog melee, legacy selector),
@@ -51,7 +57,7 @@ Desktop transport (`MTile.Rtc/`, separate csproj, references Core, SIPSorcery 10
 - Plant bots (Bulldog family, `BulldogBot.cs:84,130-135,170`; `Plans/PLANT_SEEDS_PLAN.md` §8b): `Maneuvers/PlantManeuvers.cs` `PlantSpitterManeuver` (scripted F, Num1, RMB press, release, F through `PlayerInput`), `PlantStrikeManeuver` (a few swings at `BotView.OpposingPlants`), `SeedBarReturnConstraint`; `Maneuvers/SiegeDodgeManeuver.cs` (Reflex: leaves a telegraphed pod's lane/blast disc within 2 s of firing, via `BotView.SiegePods` + `SiegeBlast.Preview`).
 
 ## Flow
-(a) Rollback loop (online only; `Game1` creates it when constructed with a `NetSetup`)
+(a) Rollback loop (online only; `Game1.CreateSession` builds it when constructed with a `NetSetup`, and again on each `Game1.BeginMatch`, which swaps sim + session in place)
 1. Host wiring: `MTile.Desktop/Program.cs:41-42` sets `NetSetup.Send = rtc.Send` and `rtc.OnBytes += net.Deliver`; browser builds `NetSetup`s at `MTile.Web/Pages/Index.razor.cs:155,211,243,304` and delivers non-lobby bytes at `:376`.
 2. `Game1.cs:398-401` builds `RollbackSession(_sim, LocalPlayerIndex, _ => _localInput, pkt => _net.Send(InputCodec.Encode(pkt)))`; `OnStallTimeout`/`OnDesync` only log + HUD banner (`Game1.cs:408-433`).
 3. Per Update: sample `Controller.Poll` into `_localInput` (`Game1.cs:1055-1056`), drain `NetSetup.TryReceive` -> `InputCodec.TryDecode` -> `Receive` (queues into `_inbox`) (`Game1.cs:1057-1059`).
@@ -132,8 +138,8 @@ Desktop transport (`MTile.Rtc/`, separate csproj, references Core, SIPSorcery 10
 ## Tests
 - `simcore` group: `RollbackHarnessTests`, `RollbackNetSweepTests`, `TerrainRollbackTests` (term "Rollback"), `InputCodecTests`, `RtcConnectionTests` ("Rtc"),
   `TwoPlayerStepTests`, `LobbyHelloTests` ("Lobby"), `DepthsDeterminismTests`. Shared harness: `MTile.Tests/Sim/NetHarness.cs`.
-- `bot` group: every `BotManeuver*Tests` class under `MTile.Tests/Sim/` (32 of them, e.g. Brain, Controller, Claim, BetLedger, Duel, Duelist{Bulldog,Citadel,Rampart,Ranger,Riposte},
+- `bot` group: every `BotManeuver*Tests` class under `MTile.Tests/Sim/` (e.g. Brain, Controller, Claim, BetLedger, Duel, Duelist{Apex,Bulldog,Citadel,Pivot,Rampart,Ranger,Riposte},
   Route, RouteJumpTable, SpikeGuard, Movement, BuildClimb, CrystalWave, RangerCrystalWave, Avalanche{Charge,Crush,Ride}) plus `TwoPlayerStepTests`. Harness: `BotArena.cs`, `BotTraceReport.cs`.
-- Slow-only (`full --slow`, prefix `Zzz`): `ZzzDuelistLeague`, `ZzzLearningEffect` (regenerates `BetCalibration`), `ZzzBotControllerParity`, `ZzzRangerEval`,
+- Slow-only (`full --slow`, prefix `Zzz`): `ZzzDuelistLeague`, `ZzzRosterEval` (field results), `ZzzApexEdgeEval` (Apex and Pivot diagnostics), `ZzzLearningEffect` (regenerates `BetCalibration`), `ZzzBotControllerParity`, `ZzzRangerEval`,
   `ZzzHarrierEval`, `ZzzCamperEval`, `ZzzSpikeGuardEval`, `ZzzHitAndRunProbe`, `ZzzRouteCalibration` (generates `JumpTable.g.cs`), `ZzzRouteWallClimbCalibration` (NavGrid climb costs).
 Plant bots: `BotManeuverPlantTests` (bot group via "BotManeuver"; also `Sim.Plant`).

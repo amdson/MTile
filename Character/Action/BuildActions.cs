@@ -315,7 +315,13 @@ public class BlockPlaceAction : ActionState
     // Same as BlockPaintAction: an interruptible hold, transparent to entrants.
     public override bool NeutralForEntry => true;
 
-    public override float AnimationProgress(in ActionVars vars) => -1f;
+    public override float AnimationProgress(in ActionVars vars)
+        => vars.SeedMode && vars.SeedArmed && vars.SeedStarted
+            ? Math.Clamp(vars.SeedChannelFrames / (float)Math.Max(1, PlantTuning.SeedChannelFrames), 0f, 1f)
+            : -1f;
+
+    public override string AnimationVariant(in ActionVars vars)
+        => vars.SeedMode && vars.SeedArmed && vars.SeedStarted ? "Seed" : null;
 
     // Shift+RMB places one block per cell — spikes included: Spike is just the selected
     // material, placed as a spike tile on an empty cell touching solid on any face.
@@ -395,7 +401,7 @@ public class BlockPlaceAction : ActionState
 
             if (!ab.Meters.CanAfford(ctx.ActiveBlockType)) return;
             bool placed = ctx.ActiveBlockType == TileType.Spike
-                ? ctx.Chunks.TryRequestSpike(gtx, gty, ctx.Team)
+                ? ctx.Chunks.TryRequestSpike(gtx, gty, ctx.Team, rooting: true)
                 : ctx.Chunks.TryRequestTile(gtx, gty, ctx.ActiveBlockType,
                                             owner: BlockOwnership.OwnerFor(ctx.Faction),
                                             source: SproutSource.Place) != null;
@@ -797,7 +803,7 @@ public class LobbedAreaAction : ActionState
     // target right on top of the player doesn't divide by zero.
     private static Vector2 ComputeBallisticLaunch(Vector2 from, Vector2 to)
     {
-        float g = Simulation.WorldGravityY;
+        float g = Simulation.WorldGravityY * MovementConfig.Current.GrabClodGravityScale;
         if (g <= 0f) g = 1f;
         Vector2 d = to - from;
         // Solve d.y = vy * t + 0.5 * g * t^2  with vy = -LaunchApexBoost.

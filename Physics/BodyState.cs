@@ -37,6 +37,7 @@ public struct BodyState
     public int     SproutCrushCount;
     public bool    WavePinned;
     public float   FrictionScale;
+    public Vector2 PrevNormalDv;
     public Launch  Launch;          // value struct — copies free
     public PhysicsContact[] Contacts;
 
@@ -57,6 +58,7 @@ public struct BodyState
             SproutCrushCount     = b.SproutCrushCount,
             WavePinned           = b.WavePinned,
             FrictionScale        = b.FrictionScale,
+            PrevNormalDv         = b.PrevNormalDv,
             Launch               = b.Launch,
             Contacts             = kept?.ToArray() ?? System.Array.Empty<PhysicsContact>(),
         };
@@ -73,6 +75,7 @@ public struct BodyState
         b.SproutCrushCount     = SproutCrushCount;
         b.WavePinned           = WavePinned;
         b.FrictionScale        = FrictionScale;
+        b.PrevNormalDv         = PrevNormalDv;
         b.Launch               = Launch;
 
         // Drop everything, re-add fresh clones of every contact in captured order.

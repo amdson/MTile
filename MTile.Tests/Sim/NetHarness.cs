@@ -170,7 +170,9 @@ internal sealed class NetHarness
     // Drive both peers to frame n, sampling per-tick cost, then flush the link so every
     // in-flight input is delivered and any outstanding rollback settles. Without the flush
     // the peers would be compared mid-correction and could differ legitimately.
-    public NetRunStats RunTo(int n, string profileName)
+    // onTick (optional) runs after every driver tick and every flush pass — e.g. a
+    // MatchTracker.Update, which must see each step while the checksum ring holds it.
+    public NetRunStats RunTo(int n, string profileName, Action onTick = null)
     {
         var st = new NetRunStats { Profile = profileName, Frames = n };
         long prevResim = 0;
@@ -190,6 +192,7 @@ internal sealed class NetHarness
             stepsThisTick += (int)(resimNow - prevResim);
             prevResim = resimNow;
             st.StepsPerFrame.Add(stepsThisTick);
+            onTick?.Invoke();
 
             _tick++;
         }
@@ -206,6 +209,7 @@ internal sealed class NetHarness
             foreach (var p in _toB) B.Receive(p);
             A.ProcessInbox();
             B.ProcessInbox();
+            onTick?.Invoke();
         }
         while ((!_aToB.Idle || !_bToA.Idle || !A.InboxEmpty || !B.InboxEmpty) && guard++ < 10000);
 

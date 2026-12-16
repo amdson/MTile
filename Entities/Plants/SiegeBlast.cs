@@ -136,7 +136,11 @@ public static class SiegeBlast
     // Returns where everything went, for the pod's own end-of-life visuals and for tests.
     public static SiegeReach Fire(ChunkMap chunks, HitboxWorld hitboxes, HitIdAllocator hitIds,
                                   Vector2 muzzle, Vector2 aim, EntityId source)
-        => Fire(chunks, hitboxes, hitIds, muzzle, aim, source, chunks != null ? chunks.DamageCell : null);
+    {
+        var unitAim = Unit(aim);
+        return Fire(chunks, hitboxes, hitIds, muzzle, unitAim, source,
+                    chunks != null ? (gx, gy, dmg) => chunks.DamageCell(gx, gy, dmg, unitAim, 1.1f) : null);
+    }
 
     // Test seam: `damageCell` stands in for ChunkMap.DamageCell in the LANCE's spend, so a
     // test can model a system that scales a cell's incoming damage (the planned thorn
@@ -283,14 +287,15 @@ public static class SiegeBlast
     private static bool Spend(ChunkMap chunks, Func<int, int, float, bool> damageCell,
                               int gtx, int gty, ref float units)
     {
-        var   type    = chunks.GetCellType(gtx, gty);
-        float maxHp   = TileDamage.MaxHPFor(type);
-        float perUnit = maxHp / LanceCostFor(type);       // tile damage one budget unit buys here
-        float rate    = 1f;                               // observed: damage that LANDS per damage offered
+        var   type           = chunks.GetCellType(gtx, gty);
+        float maxHp          = TileDamage.MaxHPFor(type);
+        float effectiveMaxHp = chunks.MaxHPFor(gtx, gty, type);
+        float perUnit        = maxHp / LanceCostFor(type);          // tile damage one budget unit buys here
+        float rate           = 1f;                                  // observed: damage that LANDS per damage offered
         for (int k = 0; k < MaxOffers && units > MinUnits; k++)
         {
             float before = chunks.Damage.Get(gtx, gty);
-            float want   = (maxHp - before) / rate;       // offer needed to break at the observed rate
+            float want   = MathF.Max(1e-4f, effectiveMaxHp - before) / rate;  // offer needed to break at observed rate
             float avail  = units * perUnit;
             float offer  = MathF.Min(want, avail);
             units -= offer / perUnit;
@@ -307,10 +312,11 @@ public static class SiegeBlast
     // The preview's counterpart of Spend: the same arithmetic at rate 1, terrain untouched.
     private static bool Afford(ChunkMap chunks, int gtx, int gty, ref float units)
     {
-        var   type    = chunks.GetCellType(gtx, gty);
-        float maxHp   = TileDamage.MaxHPFor(type);
-        float perUnit = maxHp / LanceCostFor(type);
-        float need    = (maxHp - chunks.Damage.Get(gtx, gty)) / perUnit;
+        var   type           = chunks.GetCellType(gtx, gty);
+        float maxHp          = TileDamage.MaxHPFor(type);
+        float effectiveMaxHp = chunks.MaxHPFor(gtx, gty, type);
+        float perUnit        = maxHp / LanceCostFor(type);
+        float need           = MathF.Max(0f, effectiveMaxHp - chunks.Damage.Get(gtx, gty)) / perUnit;
         if (units > MinUnits && units >= need) { units -= need; return true; }
         units = 0f;
         return false;

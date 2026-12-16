@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Xna.Framework;
 
 namespace MTile;
@@ -21,6 +22,10 @@ public sealed class SkeletonBoneRecord
     public float  Length   { get; set; }
     public float? MinRotation { get; set; }
     public float? MaxRotation { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string Driver   { get; set; }        // optional runtime driver (e.g. "aim", "upright")
+
+    public SkeletonBoneRecord Clone() => (SkeletonBoneRecord)MemberwiseClone();
 }
 
 // A serializable rig: bone proportions live here, NOT in the per-keyframe pose. The
@@ -108,6 +113,7 @@ public static class SkeletonStore
                 Length   = b.Length,
                 MinRotation = b.MinRotation,
                 MaxRotation = b.MaxRotation,
+                Driver   = b.Driver,
             });
         }
         return doc;
@@ -142,8 +148,8 @@ public static class SkeletonStore
         foreach (var r in ordered)
         {
             int idx = r.Parent == null
-                ? b.AddRoot(r.Name, r.Rotation, r.Length, r.MinRotation, r.MaxRotation)
-                : b.Add(r.Name, indexByName[r.Parent], r.Rotation, r.Length, r.MinRotation, r.MaxRotation);
+                ? b.AddRoot(r.Name, r.Rotation, r.Length, r.MinRotation, r.MaxRotation, r.Driver)
+                : b.Add(r.Name, indexByName[r.Parent], r.Rotation, r.Length, r.MinRotation, r.MaxRotation, r.Driver);
             indexByName[r.Name] = idx;
         }
         if (doc.Points != null)

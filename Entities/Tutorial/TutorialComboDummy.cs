@@ -74,6 +74,13 @@ public sealed class TutorialComboDummy : Entity, ITelegraphSource, ISignalSource
         GravityScale = 0f;
         Mass         = 8f;
         Color        = Fresh;
+        Sprite       = new TrainingDummySprite(TrainingDummySprite.Style.Combo, BodyW, BodyH);
+    }
+
+    public override void SyncSprite()
+    {
+        if (Sprite is TrainingDummySprite d) d.SyncFrom(this);
+        else base.SyncSprite();
     }
 
     public override void PublishHurtboxes(HurtboxWorld world)

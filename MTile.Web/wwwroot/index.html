@@ -1,38 +1,128 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <title>MTile</title>
     <base href="./" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2318202c'/%3E%3Crect x='5' y='17' width='10' height='10' rx='1.5' fill='%239c734e'/%3E%3Crect x='17' y='17' width='10' height='10' rx='1.5' fill='%236c7a89'/%3E%3Crect x='11' y='6' width='10' height='10' rx='1.5' fill='%2374b9ff'/%3E%3C/svg%3E" />
     <style>
-        html, body { margin: 0; padding: 0; background: #111; }
-        #blazor-error-ui {
-            background: #b80000; color: white; padding: 1rem;
-            display: none; position: fixed; bottom: 0; left: 0; right: 0;
+        html, body {
+            margin: 0;
+            padding: 0;
+            background: #0e1116;
+            color: #eef2f7;
+            overflow: hidden;
+            height: 100%;
+            width: 100%;
         }
+        #canvasHolder {
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        #loading {
+            position: fixed;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 0.75rem;
+            background: radial-gradient(circle at 50% 35%, #18212d 0%, #0e1116 70%);
+            color: #eef2f7;
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        }
+        .mtile-boot-title {
+            font-size: 2.2rem;
+            font-weight: 700;
+            letter-spacing: 0.1em;
+        }
+        .mtile-boot-spinner {
+            width: 28px;
+            height: 28px;
+            border: 3px solid rgba(153, 204, 255, 0.22);
+            border-top-color: #7cc0ff;
+            border-radius: 50%;
+            animation: mtile-spin 0.85s linear infinite;
+        }
+        .mtile-boot-sub {
+            font-size: 0.88rem;
+            color: #93a1b5;
+        }
+        @keyframes mtile-spin { to { transform: rotate(360deg); } }
+        #blazor-error-ui {
+            background: #9f1d22;
+            color: #fff;
+            padding: 0.85rem 1.2rem;
+            display: none;
+            position: fixed;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            z-index: 100;
+            font-family: system-ui, sans-serif;
+            font-size: 0.9rem;
+        }
+        #blazor-error-ui a { color: #ffd480; margin-left: 0.75rem; }
     </style>
 </head>
 
 <body>
 
     <div id="app">
-        <div id="loading" style="display: table-cell; margin: auto; width:100vw; height:100vh; vertical-align: middle; background: #111; color:#eee;">
-            <div style="display: block; margin: auto; width: 9em; font-family: system-ui, sans-serif;">
-                <div style="text-align: center; font-size: 0.85em;">Made with <a href="https://github.com/kniEngine/kni" style="color:#9cf;">KNI</a></div>
-                <div style="text-align: center; font-size: 1.8em;">loading&nbsp;<marquee style="width:0.9em; vertical-align: bottom;">.&nbsp;.&nbsp;.&nbsp;&nbsp;&nbsp;</marquee></div>
-            </div>
+        <div id="loading">
+            <div class="mtile-boot-title">MTile</div>
+            <div class="mtile-boot-spinner" aria-hidden="true"></div>
+            <div class="mtile-boot-sub">Loading&hellip;</div>
         </div>
     </div>
 
     <div id="blazor-error-ui">
         An unhandled error has occurred.
-        <a href="" class="reload">Reload</a>
-        <a class="dismiss">&times;</a>
+        <a href="./" class="reload">Reload</a>
+        <a class="dismiss" style="cursor:pointer;">&times;</a>
     </div>
 
     <script src="_framework/blazor.webassembly.js"></script>
+
+    <!-- Track Web Audio contexts constructed by KNI so user gestures (lobby clicks,
+         canvas clicks, keypresses) reliably resume suspended contexts in Chrome/Safari. -->
+    <script>
+        (function () {
+            var contexts = [];
+            window.__mtileAudioContexts = contexts;
+            function wrapCtor(name) {
+                var Orig = window[name];
+                if (typeof Orig !== 'function') return;
+                window[name] = function () {
+                    var ctx = new (Function.prototype.bind.apply(Orig, [null].concat(Array.prototype.slice.call(arguments))))();
+                    contexts.push(ctx);
+                    return ctx;
+                };
+                window[name].prototype = Orig.prototype;
+            }
+            wrapCtor('AudioContext');
+            wrapCtor('webkitAudioContext');
+            window.mtileUnlockAudio = function () {
+                for (var i = 0; i < contexts.length; i++) {
+                    var c = contexts[i];
+                    if (c && c.state === 'suspended' && typeof c.resume === 'function') {
+                        try { c.resume().catch(function () {}); } catch (e) {}
+                    }
+                }
+            };
+            window.mtileAudioState = function () {
+                if (contexts.length === 0) return 'none';
+                for (var i = 0; i < contexts.length; i++) {
+                    if (contexts[i] && contexts[i].state === 'running') return 'running';
+                }
+                return contexts[0] ? contexts[0].state : 'none';
+            };
+            window.addEventListener('pointerdown', window.mtileUnlockAudio, { capture: true, passive: true });
+            window.addEventListener('keydown', window.mtileUnlockAudio, { capture: true, passive: true });
+        })();
+    </script>
 
     <!-- KNI WASM JS shims. Versions follow the nkast.Wasm.* package versions and
          should be kept in sync if the KNI package set is upgraded. -->
@@ -48,97 +138,201 @@
     <script src="_content/nkast.Wasm.Audio/js/Audio.8.0.5.js"></script>
     <script src="_content/nkast.Wasm.XR/js/XR.8.0.5.js"></script>
 
+    <!-- Centralized ICE (STUN / optional TURN) configuration. -->
+    <script src="net-config.js"></script>
+
     <!-- WebRTC transport for browser-vs-browser PvP (window.mtileRtc). -->
     <script src="mtileRtc.js"></script>
 
-    <!-- Firestore room-code signaling (window.mtileSignal); config in firebase-config.js. -->
+    <!-- Shared lazy Firebase loader (window.mtileFirebase); config in firebase-config.js. -->
+    <script src="firebase.js"></script>
+
+    <!-- Firestore room-code signaling (window.mtileSignal). -->
     <script src="signaling.js"></script>
 
+    <!-- Quick match: accounts, queue, ranked records (Plans/QUICK_MATCH_PLAN.md §5). -->
+    <script src="account.js"></script>
+    <script src="matchmaking.js"></script>
+    <script src="records.js"></script>
+    <!-- Title flash + beep when a quick match is found while the tab is hidden. -->
+    <script src="quickmatch-ui.js"></script>
+
     <script>
+        window.__mtilePlaying = false;
+        window.__mtileModalOpen = false;
+        var __mtileCanvasWired = false;
+        var __mtileLoopEpoch = 0;
+
+        function isEditableTarget(el) {
+            if (!el || !el.tagName) return false;
+            var tag = el.tagName.toUpperCase();
+            return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+        }
+
         // TickDotNet returns false (or throws) when the game loop has stopped — either an
         // unhandled exception surfaced into the lobby's Failed screen, or the page is done.
         // Either way, stop re-queueing so we don't spin an rAF loop against a dead game.
+        //
         // "Sharp rendering": back the canvas with physical pixels instead of CSS pixels, so
         // a high-DPI screen is not shown a stretched frame. The canvas keeps its CSS size
-        // (set in initRenderJS); only its backing store grows. Re-checked every frame
-        // because KNI resets the canvas to window.innerWidth/Height on each resize. Capped
-        // at 2x: a 3x phone would quadruple-plus the fill cost for little visible gain.
-        // The game is told the CSS size and the scale so it can keep framing, HUD size and
-        // mouse mapping unchanged (Game1.SyncHighDpi).
-        function tickJS() {
-            var alive = false;
-            try {
-                var w = window.innerWidth, h = window.innerHeight, scale = 1;
-                if (window.mtileSharp) {
-                    scale = Math.min(window.devicePixelRatio || 1, 2);
+        // (100vw x 100vh); its backing store is re-checked every frame (both sharp and 1x
+        // modes) because KNI resets the canvas to window.innerWidth/Height on resize.
+        // Capped at 2x so 3x mobile displays don't quadruple fill cost.
+        function makeTick(epoch) {
+            return function tickJS() {
+                if (epoch !== __mtileLoopEpoch) return;
+                var alive = false;
+                try {
+                    var w = window.innerWidth || 1, h = window.innerHeight || 1;
+                    var scale = window.mtileSharp ? Math.min(window.devicePixelRatio || 1, 2) : 1;
                     var canvas = document.getElementById('theCanvas');
-                    var pw = Math.round(w * scale), ph = Math.round(h * scale);
-                    if (canvas.width !== pw || canvas.height !== ph) {
-                        canvas.width = pw;
-                        canvas.height = ph;
+                    if (canvas) {
+                        var pw = Math.max(1, Math.round(w * scale));
+                        var ph = Math.max(1, Math.round(h * scale));
+                        if (canvas.width !== pw || canvas.height !== ph) {
+                            canvas.width = pw;
+                            canvas.height = ph;
+                        }
                     }
+                    alive = window.theInstance.invokeMethod('TickDotNet', w, h, scale);
+                } catch (e) {
+                    console.error('MTile: game loop stopped', e);
+                    alive = false;
                 }
-                alive = window.theInstance.invokeMethod('TickDotNet', w, h, scale);
-            } catch (e) {
-                console.error('MTile: game loop stopped', e);
-                alive = false;
-            }
-            if (alive) window.requestAnimationFrame(tickJS);
+                if (alive && epoch === __mtileLoopEpoch) {
+                    window.requestAnimationFrame(tickJS);
+                }
+            };
         }
 
-        // Clipboard helper for the lobby's "copy" buttons. Kept out of mtileRtc.js so that
-        // module stays DOM-free and reusable by a signaling server.
-        window.mtileCopy = (text) => {
+        // Clipboard helper for the lobby's "copy" buttons. Returns true on success so the
+        // UI can show "Copied!" feedback, with execCommand fallback for non-HTTPS origins.
+        window.mtileCopy = async function (text) {
+            var value = String(text || '');
             if (navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(text).catch(e => console.warn('copy failed', e));
-                return;
+                try {
+                    await navigator.clipboard.writeText(value);
+                    return true;
+                } catch (e) { /* fall through to legacy textarea copy */ }
             }
             var ta = document.createElement('textarea');
-            ta.value = text;
+            ta.value = value;
+            ta.setAttribute('readonly', '');
             ta.style.position = 'fixed';
+            ta.style.top = '-9999px';
             ta.style.opacity = '0';
             document.body.appendChild(ta);
             ta.select();
-            try { document.execCommand('copy'); } catch (e) { console.warn('copy failed', e); }
+            var ok = false;
+            try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
             document.body.removeChild(ta);
+            return !!ok;
         };
 
         // Lobby setting, remembered per browser. Absent = on.
-        window.mtileGetSharp = () => {
+        window.mtileGetSharp = function () {
             try { return localStorage.getItem('mtileSharp') !== '0'; } catch (e) { return true; }
         };
-        window.mtileSetSharp = (on) => {
+        window.mtileSetSharp = function (on) {
             try { localStorage.setItem('mtileSharp', on ? '1' : '0'); } catch (e) { }
+            window.mtileSharp = !!on;
         };
 
-        window.initRenderJS = (instance, sharp) => {
+        window.mtileSetPlayState = function (playing, modalOpen) {
+            window.__mtilePlaying = !!playing;
+            window.__mtileModalOpen = !!modalOpen;
+        };
+
+        window.mtileFocusCanvas = function () {
+            var canvas = document.getElementById('theCanvas');
+            if (canvas && typeof canvas.focus === 'function') {
+                try { canvas.focus({ preventScroll: true }); } catch (e) { canvas.focus(); }
+            }
+        };
+
+        window.mtileStopRenderJS = function () {
+            __mtileLoopEpoch++;
+            window.__mtilePlaying = false;
+            window.__mtileModalOpen = false;
+        };
+
+        window.initRenderJS = function (instance, sharp) {
             window.theInstance = instance;
             window.mtileSharp = !!sharp;
+            window.__mtilePlaying = true;
+            window.__mtileModalOpen = false;
 
             var canvas = document.getElementById('theCanvas');
             var holder = document.getElementById('canvasHolder');
-            canvas.width = holder.clientWidth;
-            canvas.height = holder.clientHeight;
-            if (window.mtileSharp) {
-                // Pin the displayed size: the backing store is about to outgrow it.
+            if (canvas && holder) {
+                var scale = window.mtileSharp ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+                var w = holder.clientWidth || window.innerWidth || 1;
+                var h = holder.clientHeight || window.innerHeight || 1;
+                canvas.width = Math.max(1, Math.round(w * scale));
+                canvas.height = Math.max(1, Math.round(h * scale));
                 canvas.style.width = '100vw';
                 canvas.style.height = '100vh';
                 canvas.style.display = 'block';
+                if (!__mtileCanvasWired) {
+                    __mtileCanvasWired = true;
+                    var blockMenu = function (e) { e.preventDefault(); };
+                    canvas.addEventListener('contextmenu', blockMenu);
+                    holder.addEventListener('contextmenu', blockMenu);
+                }
             }
-            canvas.addEventListener("contextmenu", e => e.preventDefault());
+            if (window.mtileUnlockAudio) window.mtileUnlockAudio();
 
-            window.requestAnimationFrame(tickJS);
+            var epoch = ++__mtileLoopEpoch;
+            // Yield one macrotask + rAF so the click event finishes cleanly and the
+            // "Loading…" overlay paints before synchronous Game1 boot runs.
+            setTimeout(function () {
+                if (epoch === __mtileLoopEpoch) {
+                    window.requestAnimationFrame(makeTick(epoch));
+                }
+            }, 16);
         };
 
-        // Prevent arrow keys / space / wheel from scrolling the outer page
-        // when the game is embedded in an iframe (e.g. itch.io).
-        window.addEventListener("keydown", function (event) {
-            if ([32, 37, 38, 39, 40].indexOf(event.keyCode) > -1)
+        // Capture-phase keyboard handler:
+        //  1) While a browser overlay modal (e.g. Controls help) is open during play, Escape
+        //     closes the modal and is stopped BEFORE KNI sees it (so it won't exit the match).
+        //  2) While actively playing (and not typing in any form input), suppress browser
+        //     navigation/scroll keys (Space, Arrows, Tab) so gameplay never scrolls or shifts
+        //     DOM focus away from the canvas. In the lobby, inputs and scrolling work normally!
+        window.addEventListener('keydown', function (event) {
+            if (window.__mtilePlaying && window.__mtileModalOpen && event.key === 'Escape') {
                 event.preventDefault();
-        });
-        window.addEventListener("wheel", function (event) {
-            event.preventDefault();
+                event.stopImmediatePropagation();
+                if (window.theInstance) {
+                    window.theInstance.invokeMethodAsync('OnModalEscape').catch(function () {});
+                }
+                return;
+            }
+            if (window.__mtilePlaying && !window.__mtileModalOpen && !isEditableTarget(event.target)) {
+                if ([9, 32, 37, 38, 39, 40].indexOf(event.keyCode) > -1) {
+                    event.preventDefault();
+                }
+            }
+        }, true);
+
+        // Suppress page wheel scrolling ONLY during active canvas gameplay (never while scrolling
+        // the lobby or an in-game modal!).
+        window.addEventListener('wheel', function (event) {
+            if (window.__mtilePlaying && !window.__mtileModalOpen) {
+                event.preventDefault();
+            }
         }, { passive: false });
+
+        // Track focus / tab visibility so PvP can warn the player if the tab loses focus
+        // (backgrounded tabs throttle requestAnimationFrame and stall rollback peers).
+        function notifyFocus(focused) {
+            if (!window.__mtilePlaying || !window.theInstance) return;
+            window.theInstance.invokeMethodAsync('OnWindowFocusChanged', !!focused).catch(function () {});
+        }
+        window.addEventListener('blur', function () { notifyFocus(false); });
+        window.addEventListener('focus', function () { notifyFocus(true); });
+        document.addEventListener('visibilitychange', function () {
+            notifyFocus(document.visibilityState === 'visible');
+        });
     </script>
 </body>
 

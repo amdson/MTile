@@ -1,0 +1,241 @@
+{
+ "frames": [
+  {
+   "filename": "cs_pulse_wave 0",
+   "frame": {
+    "x": 2,
+    "y": 2,
+    "w": 136,
+    "h": 135
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 200,
+    "y": 188,
+    "w": 136,
+    "h": 135
+   },
+   "sourceSize": {
+    "w": 520,
+    "h": 520
+   },
+   "duration": 17
+  },
+  {
+   "filename": "cs_pulse_wave 1",
+   "frame": {
+    "x": 140,
+    "y": 2,
+    "w": 234,
+    "h": 228
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 143,
+    "y": 154,
+    "w": 234,
+    "h": 228
+   },
+   "sourceSize": {
+    "w": 520,
+    "h": 520
+   },
+   "duration": 33
+  },
+  {
+   "filename": "cs_pulse_wave 2",
+   "frame": {
+    "x": 376,
+    "y": 2,
+    "w": 301,
+    "h": 296
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 113,
+    "y": 121,
+    "w": 301,
+    "h": 296
+   },
+   "sourceSize": {
+    "w": 520,
+    "h": 520
+   },
+   "duration": 50
+  },
+  {
+   "filename": "cs_pulse_wave 3",
+   "frame": {
+    "x": 679,
+    "y": 2,
+    "w": 350,
+    "h": 353
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 92,
+    "y": 92,
+    "w": 350,
+    "h": 353
+   },
+   "sourceSize": {
+    "w": 520,
+    "h": 520
+   },
+   "duration": 50
+  },
+  {
+   "filename": "cs_pulse_wave 4",
+   "frame": {
+    "x": 1031,
+    "y": 2,
+    "w": 415,
+    "h": 405
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 50,
+    "y": 49,
+    "w": 415,
+    "h": 405
+   },
+   "sourceSize": {
+    "w": 520,
+    "h": 520
+   },
+   "duration": 50
+  },
+  {
+   "filename": "cs_pulse_wave 5",
+   "frame": {
+    "x": 1448,
+    "y": 2,
+    "w": 448,
+    "h": 453
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 48,
+    "y": 39,
+    "w": 448,
+    "h": 453
+   },
+   "sourceSize": {
+    "w": 520,
+    "h": 520
+   },
+   "duration": 50
+  },
+  {
+   "filename": "cs_pulse_wave 6",
+   "frame": {
+    "x": 1898,
+    "y": 2,
+    "w": 479,
+    "h": 488
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 19,
+    "y": 18,
+    "w": 479,
+    "h": 488
+   },
+   "sourceSize": {
+    "w": 520,
+    "h": 520
+   },
+   "duration": 50
+  },
+  {
+   "filename": "cs_pulse_wave 7",
+   "frame": {
+    "x": 2379,
+    "y": 2,
+    "w": 502,
+    "h": 502
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 6,
+    "y": 5,
+    "w": 502,
+    "h": 502
+   },
+   "sourceSize": {
+    "w": 520,
+    "h": 520
+   },
+   "duration": 33
+  },
+  {
+   "filename": "cs_pulse_wave 8",
+   "frame": {
+    "x": 2883,
+    "y": 2,
+    "w": 480,
+    "h": 493
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 22,
+    "y": 9,
+    "w": 480,
+    "h": 493
+   },
+   "sourceSize": {
+    "w": 520,
+    "h": 520
+   },
+   "duration": 33
+  }
+ ],
+ "meta": {
+  "app": "scripts/build-pulse-vfx.py",
+  "image": "cs_pulse_wave.png",
+  "format": "RGBA8888",
+  "size": {
+   "w": 3365,
+   "h": 506
+  },
+  "scale": "1",
+  "frameTags": [
+   {
+    "name": "cs_pulse_wave",
+    "from": 0,
+    "to": 8,
+    "direction": "forward"
+   }
+  ],
+  "slices": [
+   {
+    "name": "pivot",
+    "color": "#0000ffff",
+    "keys": [
+     {
+      "frame": 0,
+      "bounds": {
+       "x": 260,
+       "y": 260,
+       "w": 1,
+       "h": 1
+      },
+      "pivot": {
+       "x": 0,
+       "y": 0
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

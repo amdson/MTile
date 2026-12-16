@@ -47,17 +47,95 @@
 /processorParam:Quality=Best
 /build:../Assets/Sounds/air_hammer_01.ogg;Sounds/air_hammer_01.xnb
 
+#begin ../Assets/Sounds/air_hammer_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/air_hammer_02.ogg;Sounds/air_hammer_02.xnb
+
+#begin ../Assets/Sounds/air_hammer_03.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/air_hammer_03.ogg;Sounds/air_hammer_03.xnb
+
+#begin ../Assets/Sounds/burst_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/burst_01.ogg;Sounds/burst_01.xnb
+
+#begin ../Assets/Sounds/charge_loop_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/charge_loop_01.ogg;Sounds/charge_loop_01.xnb
+
 #begin ../Assets/Sounds/charged_blast_01.ogg
 /importer:OggImporter
 /processor:SoundEffectProcessor
 /processorParam:Quality=Best
 /build:../Assets/Sounds/charged_blast_01.ogg;Sounds/charged_blast_01.xnb
 
+#begin ../Assets/Sounds/clank_blast_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/clank_blast_01.ogg;Sounds/clank_blast_01.xnb
+
+#begin ../Assets/Sounds/clank_blast_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/clank_blast_02.ogg;Sounds/clank_blast_02.xnb
+
+#begin ../Assets/Sounds/clank_blast_03.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/clank_blast_03.ogg;Sounds/clank_blast_03.xnb
+
+#begin ../Assets/Sounds/clank_metal_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/clank_metal_01.ogg;Sounds/clank_metal_01.xnb
+
+#begin ../Assets/Sounds/clank_metal_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/clank_metal_02.ogg;Sounds/clank_metal_02.xnb
+
+#begin ../Assets/Sounds/clank_metal_03.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/clank_metal_03.ogg;Sounds/clank_metal_03.xnb
+
 #begin ../Assets/Sounds/clod_burst_01.ogg
 /importer:OggImporter
 /processor:SoundEffectProcessor
 /processorParam:Quality=Best
 /build:../Assets/Sounds/clod_burst_01.ogg;Sounds/clod_burst_01.xnb
+
+#begin ../Assets/Sounds/crush_damage_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/crush_damage_01.ogg;Sounds/crush_damage_01.xnb
+
+#begin ../Assets/Sounds/crush_damage_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/crush_damage_02.ogg;Sounds/crush_damage_02.xnb
+
+#begin ../Assets/Sounds/crush_damage_03.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/crush_damage_03.ogg;Sounds/crush_damage_03.xnb
 
 #begin ../Assets/Sounds/dash_01.ogg
 /importer:OggImporter
@@ -71,11 +149,23 @@
 /processorParam:Quality=Best
 /build:../Assets/Sounds/dash_02.ogg;Sounds/dash_02.xnb
 
+#begin ../Assets/Sounds/dash_03.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/dash_03.ogg;Sounds/dash_03.xnb
+
 #begin ../Assets/Sounds/dash_slash_01.ogg
 /importer:OggImporter
 /processor:SoundEffectProcessor
 /processorParam:Quality=Best
 /build:../Assets/Sounds/dash_slash_01.ogg;Sounds/dash_slash_01.xnb
+
+#begin ../Assets/Sounds/dash_slash_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/dash_slash_02.ogg;Sounds/dash_slash_02.xnb
 
 #begin ../Assets/Sounds/dev_tone.ogg
 /importer:OggImporter
@@ -88,6 +178,24 @@
 /processor:SoundEffectProcessor
 /processorParam:Quality=Best
 /build:../Assets/Sounds/double_jump_01.ogg;Sounds/double_jump_01.xnb
+
+#begin ../Assets/Sounds/double_jump_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/double_jump_02.ogg;Sounds/double_jump_02.xnb
+
+#begin ../Assets/Sounds/enemy_death_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/enemy_death_01.ogg;Sounds/enemy_death_01.xnb
+
+#begin ../Assets/Sounds/erupt_charge_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/erupt_charge_01.ogg;Sounds/erupt_charge_01.xnb
 
 #begin ../Assets/Sounds/eruption_01.ogg
 /importer:OggImporter
@@ -107,30 +215,6 @@
 /processorParam:Quality=Best
 /build:../Assets/Sounds/eruption_03.ogg;Sounds/eruption_03.xnb
 
-#begin ../Assets/Sounds/eruption_04.ogg
-/importer:OggImporter
-/processor:SoundEffectProcessor
-/processorParam:Quality=Best
-/build:../Assets/Sounds/eruption_04.ogg;Sounds/eruption_04.xnb
-
-#begin ../Assets/Sounds/eruption_05.ogg
-/importer:OggImporter
-/processor:SoundEffectProcessor
-/processorParam:Quality=Best
-/build:../Assets/Sounds/eruption_05.ogg;Sounds/eruption_05.xnb
-
-#begin ../Assets/Sounds/eruption_06.ogg
-/importer:OggImporter
-/processor:SoundEffectProcessor
-/processorParam:Quality=Best
-/build:../Assets/Sounds/eruption_06.ogg;Sounds/eruption_06.xnb
-
-#begin ../Assets/Sounds/eruption_07.ogg
-/importer:OggImporter
-/processor:SoundEffectProcessor
-/processorParam:Quality=Best
-/build:../Assets/Sounds/eruption_07.ogg;Sounds/eruption_07.xnb
-
 #begin ../Assets/Sounds/footstep_01.ogg
 /importer:OggImporter
 /processor:SoundEffectProcessor
@@ -143,11 +227,71 @@
 /processorParam:Quality=Best
 /build:../Assets/Sounds/footstep_02.ogg;Sounds/footstep_02.xnb
 
+#begin ../Assets/Sounds/footstep_03.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/footstep_03.ogg;Sounds/footstep_03.xnb
+
+#begin ../Assets/Sounds/footstep_04.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/footstep_04.ogg;Sounds/footstep_04.xnb
+
+#begin ../Assets/Sounds/footstep_05.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/footstep_05.ogg;Sounds/footstep_05.xnb
+
+#begin ../Assets/Sounds/footstep_06.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/footstep_06.ogg;Sounds/footstep_06.xnb
+
+#begin ../Assets/Sounds/footstep_07.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/footstep_07.ogg;Sounds/footstep_07.xnb
+
+#begin ../Assets/Sounds/footstep_08.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/footstep_08.ogg;Sounds/footstep_08.xnb
+
+#begin ../Assets/Sounds/grab_latch_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/grab_latch_01.ogg;Sounds/grab_latch_01.xnb
+
+#begin ../Assets/Sounds/grab_latch_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/grab_latch_02.ogg;Sounds/grab_latch_02.xnb
+
+#begin ../Assets/Sounds/ground_brace_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/ground_brace_01.ogg;Sounds/ground_brace_01.xnb
+
 #begin ../Assets/Sounds/grunt_01.ogg
 /importer:OggImporter
 /processor:SoundEffectProcessor
 /processorParam:Quality=Best
 /build:../Assets/Sounds/grunt_01.ogg;Sounds/grunt_01.xnb
+
+#begin ../Assets/Sounds/grunt_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/grunt_02.ogg;Sounds/grunt_02.xnb
 
 #begin ../Assets/Sounds/guard_block_01.ogg
 /importer:OggImporter
@@ -167,11 +311,65 @@
 /processorParam:Quality=Best
 /build:../Assets/Sounds/guard_block_03.ogg;Sounds/guard_block_03.xnb
 
+#begin ../Assets/Sounds/guard_block_04.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/guard_block_04.ogg;Sounds/guard_block_04.xnb
+
+#begin ../Assets/Sounds/guard_block_05.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/guard_block_05.ogg;Sounds/guard_block_05.xnb
+
 #begin ../Assets/Sounds/guard_parry_01.ogg
 /importer:OggImporter
 /processor:SoundEffectProcessor
 /processorParam:Quality=Best
 /build:../Assets/Sounds/guard_parry_01.ogg;Sounds/guard_parry_01.xnb
+
+#begin ../Assets/Sounds/guard_parry_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/guard_parry_02.ogg;Sounds/guard_parry_02.xnb
+
+#begin ../Assets/Sounds/guard_parry_03.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/guard_parry_03.ogg;Sounds/guard_parry_03.xnb
+
+#begin ../Assets/Sounds/guard_raise_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/guard_raise_01.ogg;Sounds/guard_raise_01.xnb
+
+#begin ../Assets/Sounds/guard_raise_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/guard_raise_02.ogg;Sounds/guard_raise_02.xnb
+
+#begin ../Assets/Sounds/guard_retaliate_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/guard_retaliate_01.ogg;Sounds/guard_retaliate_01.xnb
+
+#begin ../Assets/Sounds/guard_retaliate_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/guard_retaliate_02.ogg;Sounds/guard_retaliate_02.xnb
+
+#begin ../Assets/Sounds/guard_retaliate_03.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/guard_retaliate_03.ogg;Sounds/guard_retaliate_03.xnb
 
 #begin ../Assets/Sounds/hit_connect_01.ogg
 /importer:OggImporter
@@ -197,11 +395,29 @@
 /processorParam:Quality=Best
 /build:../Assets/Sounds/hit_connect_04.ogg;Sounds/hit_connect_04.xnb
 
+#begin ../Assets/Sounds/hit_connect_05.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/hit_connect_05.ogg;Sounds/hit_connect_05.xnb
+
+#begin ../Assets/Sounds/hit_connect_06.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/hit_connect_06.ogg;Sounds/hit_connect_06.xnb
+
 #begin ../Assets/Sounds/jump_01.ogg
 /importer:OggImporter
 /processor:SoundEffectProcessor
 /processorParam:Quality=Best
 /build:../Assets/Sounds/jump_01.ogg;Sounds/jump_01.xnb
+
+#begin ../Assets/Sounds/jump_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/jump_02.ogg;Sounds/jump_02.xnb
 
 #begin ../Assets/Sounds/land_01.ogg
 /importer:OggImporter
@@ -221,11 +437,65 @@
 /processorParam:Quality=Best
 /build:../Assets/Sounds/land_03.ogg;Sounds/land_03.xnb
 
-#begin ../Assets/Sounds/laser_blast_01.ogg
+#begin ../Assets/Sounds/land_04.ogg
 /importer:OggImporter
 /processor:SoundEffectProcessor
 /processorParam:Quality=Best
-/build:../Assets/Sounds/laser_blast_01.ogg;Sounds/laser_blast_01.xnb
+/build:../Assets/Sounds/land_04.ogg;Sounds/land_04.xnb
+
+#begin ../Assets/Sounds/land_05.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/land_05.ogg;Sounds/land_05.xnb
+
+#begin ../Assets/Sounds/ledge_grab_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/ledge_grab_01.ogg;Sounds/ledge_grab_01.xnb
+
+#begin ../Assets/Sounds/ledge_grab_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/ledge_grab_02.ogg;Sounds/ledge_grab_02.xnb
+
+#begin ../Assets/Sounds/mass_land_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/mass_land_01.ogg;Sounds/mass_land_01.xnb
+
+#begin ../Assets/Sounds/mass_land_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/mass_land_02.ogg;Sounds/mass_land_02.xnb
+
+#begin ../Assets/Sounds/paint_hiss_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/paint_hiss_01.ogg;Sounds/paint_hiss_01.xnb
+
+#begin ../Assets/Sounds/peel_snap_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/peel_snap_01.ogg;Sounds/peel_snap_01.xnb
+
+#begin ../Assets/Sounds/peel_tension_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/peel_tension_01.ogg;Sounds/peel_tension_01.xnb
+
+#begin ../Assets/Sounds/pulse_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/pulse_01.ogg;Sounds/pulse_01.xnb
 
 #begin ../Assets/Sounds/respawn_01.ogg
 /importer:OggImporter
@@ -233,11 +503,95 @@
 /processorParam:Quality=Best
 /build:../Assets/Sounds/respawn_01.ogg;Sounds/respawn_01.xnb
 
+#begin ../Assets/Sounds/seed_plant_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/seed_plant_01.ogg;Sounds/seed_plant_01.xnb
+
+#begin ../Assets/Sounds/seed_plant_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/seed_plant_02.ogg;Sounds/seed_plant_02.xnb
+
+#begin ../Assets/Sounds/shot_burst_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/shot_burst_01.ogg;Sounds/shot_burst_01.xnb
+
+#begin ../Assets/Sounds/shot_burst_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/shot_burst_02.ogg;Sounds/shot_burst_02.xnb
+
+#begin ../Assets/Sounds/siege_blast_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/siege_blast_01.ogg;Sounds/siege_blast_01.xnb
+
+#begin ../Assets/Sounds/siege_blast_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/siege_blast_02.ogg;Sounds/siege_blast_02.xnb
+
+#begin ../Assets/Sounds/siege_blast_03.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/siege_blast_03.ogg;Sounds/siege_blast_03.xnb
+
+#begin ../Assets/Sounds/siege_charge_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/siege_charge_01.ogg;Sounds/siege_charge_01.xnb
+
+#begin ../Assets/Sounds/snapper_bite_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/snapper_bite_01.ogg;Sounds/snapper_bite_01.xnb
+
+#begin ../Assets/Sounds/snapper_bite_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/snapper_bite_02.ogg;Sounds/snapper_bite_02.xnb
+
+#begin ../Assets/Sounds/spitter_fire_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/spitter_fire_01.ogg;Sounds/spitter_fire_01.xnb
+
+#begin ../Assets/Sounds/spitter_fire_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/spitter_fire_02.ogg;Sounds/spitter_fire_02.xnb
+
 #begin ../Assets/Sounds/stab_01.ogg
 /importer:OggImporter
 /processor:SoundEffectProcessor
 /processorParam:Quality=Best
 /build:../Assets/Sounds/stab_01.ogg;Sounds/stab_01.xnb
+
+#begin ../Assets/Sounds/stab_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/stab_02.ogg;Sounds/stab_02.xnb
+
+#begin ../Assets/Sounds/sweet_spot_ping_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/sweet_spot_ping_01.ogg;Sounds/sweet_spot_ping_01.xnb
 
 #begin ../Assets/Sounds/swing_01.ogg
 /importer:OggImporter
@@ -257,11 +611,41 @@
 /processorParam:Quality=Best
 /build:../Assets/Sounds/swing_03.ogg;Sounds/swing_03.xnb
 
+#begin ../Assets/Sounds/swing_04.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/swing_04.ogg;Sounds/swing_04.xnb
+
+#begin ../Assets/Sounds/swing_05.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/swing_05.ogg;Sounds/swing_05.xnb
+
 #begin ../Assets/Sounds/swing_heavy_01.ogg
 /importer:OggImporter
 /processor:SoundEffectProcessor
 /processorParam:Quality=Best
 /build:../Assets/Sounds/swing_heavy_01.ogg;Sounds/swing_heavy_01.xnb
+
+#begin ../Assets/Sounds/swing_heavy_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/swing_heavy_02.ogg;Sounds/swing_heavy_02.xnb
+
+#begin ../Assets/Sounds/swing_heavy_03.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/swing_heavy_03.ogg;Sounds/swing_heavy_03.xnb
+
+#begin ../Assets/Sounds/swing_heavy_04.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/swing_heavy_04.ogg;Sounds/swing_heavy_04.xnb
 
 #begin ../Assets/Sounds/terrain_strike_01.ogg
 /importer:OggImporter
@@ -269,11 +653,83 @@
 /processorParam:Quality=Best
 /build:../Assets/Sounds/terrain_strike_01.ogg;Sounds/terrain_strike_01.xnb
 
+#begin ../Assets/Sounds/terrain_strike_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/terrain_strike_02.ogg;Sounds/terrain_strike_02.xnb
+
+#begin ../Assets/Sounds/terrain_strike_03.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/terrain_strike_03.ogg;Sounds/terrain_strike_03.xnb
+
+#begin ../Assets/Sounds/terrain_strike_04.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/terrain_strike_04.ogg;Sounds/terrain_strike_04.xnb
+
+#begin ../Assets/Sounds/thorn_crumble_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/thorn_crumble_01.ogg;Sounds/thorn_crumble_01.xnb
+
+#begin ../Assets/Sounds/thorn_crumble_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/thorn_crumble_02.ogg;Sounds/thorn_crumble_02.xnb
+
+#begin ../Assets/Sounds/thorn_crumble_03.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/thorn_crumble_03.ogg;Sounds/thorn_crumble_03.xnb
+
+#begin ../Assets/Sounds/thorn_crumble_04.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/thorn_crumble_04.ogg;Sounds/thorn_crumble_04.xnb
+
+#begin ../Assets/Sounds/thorn_grow_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/thorn_grow_01.ogg;Sounds/thorn_grow_01.xnb
+
+#begin ../Assets/Sounds/thorn_grow_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/thorn_grow_02.ogg;Sounds/thorn_grow_02.xnb
+
+#begin ../Assets/Sounds/thorn_grow_03.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/thorn_grow_03.ogg;Sounds/thorn_grow_03.xnb
+
+#begin ../Assets/Sounds/thorn_grow_04.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/thorn_grow_04.ogg;Sounds/thorn_grow_04.xnb
+
 #begin ../Assets/Sounds/throw_01.ogg
 /importer:OggImporter
 /processor:SoundEffectProcessor
 /processorParam:Quality=Best
 /build:../Assets/Sounds/throw_01.ogg;Sounds/throw_01.xnb
+
+#begin ../Assets/Sounds/throw_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/throw_02.ogg;Sounds/throw_02.xnb
 
 #begin ../Assets/Sounds/tile_break_01.ogg
 /importer:OggImporter
@@ -287,16 +743,88 @@
 /processorParam:Quality=Best
 /build:../Assets/Sounds/tile_break_02.ogg;Sounds/tile_break_02.xnb
 
+#begin ../Assets/Sounds/tile_break_03.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/tile_break_03.ogg;Sounds/tile_break_03.xnb
+
+#begin ../Assets/Sounds/tile_break_04.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/tile_break_04.ogg;Sounds/tile_break_04.xnb
+
+#begin ../Assets/Sounds/tile_break_05.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/tile_break_05.ogg;Sounds/tile_break_05.xnb
+
+#begin ../Assets/Sounds/tile_break_06.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/tile_break_06.ogg;Sounds/tile_break_06.xnb
+
+#begin ../Assets/Sounds/tile_break_07.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/tile_break_07.ogg;Sounds/tile_break_07.xnb
+
 #begin ../Assets/Sounds/tile_place_01.ogg
 /importer:OggImporter
 /processor:SoundEffectProcessor
 /processorParam:Quality=Best
 /build:../Assets/Sounds/tile_place_01.ogg;Sounds/tile_place_01.xnb
 
+#begin ../Assets/Sounds/tutorial_crystal_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/tutorial_crystal_01.ogg;Sounds/tutorial_crystal_01.xnb
+
+#begin ../Assets/Sounds/tutorial_crystal_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/tutorial_crystal_02.ogg;Sounds/tutorial_crystal_02.xnb
+
+#begin ../Assets/Sounds/tutorial_crystal_03.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/tutorial_crystal_03.ogg;Sounds/tutorial_crystal_03.xnb
+
+#begin ../Assets/Sounds/tutorial_door_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/tutorial_door_01.ogg;Sounds/tutorial_door_01.xnb
+
+#begin ../Assets/Sounds/tutorial_plate_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/tutorial_plate_01.ogg;Sounds/tutorial_plate_01.xnb
+
+#begin ../Assets/Sounds/tutorial_plate_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/tutorial_plate_02.ogg;Sounds/tutorial_plate_02.xnb
+
 #begin ../Assets/Sounds/wall_scrape_01.ogg
 /importer:OggImporter
 /processor:SoundEffectProcessor
 /processorParam:Quality=Best
 /build:../Assets/Sounds/wall_scrape_01.ogg;Sounds/wall_scrape_01.xnb
+
+#begin ../Assets/Sounds/whip_kick_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/whip_kick_01.ogg;Sounds/whip_kick_01.xnb
 
 #------------------------- END GENERATED SOUNDS -----------------------------#

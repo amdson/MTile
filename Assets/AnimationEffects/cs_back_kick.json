@@ -1,0 +1,109 @@
+{
+ "frames": [
+  {
+   "filename": "cs_back_kick 0",
+   "frame": {
+    "x": 1,
+    "y": 1,
+    "w": 119,
+    "h": 7
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 9,
+    "y": 73,
+    "w": 119,
+    "h": 7
+   },
+   "sourceSize": {
+    "w": 248,
+    "h": 144
+   },
+   "duration": 25
+  },
+  {
+   "filename": "cs_back_kick 1",
+   "frame": {
+    "x": 121,
+    "y": 1,
+    "w": 186,
+    "h": 26
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 13,
+    "y": 58,
+    "w": 186,
+    "h": 26
+   },
+   "sourceSize": {
+    "w": 248,
+    "h": 144
+   },
+   "duration": 45
+  },
+  {
+   "filename": "cs_back_kick 2",
+   "frame": {
+    "x": 308,
+    "y": 1,
+    "w": 231,
+    "h": 56
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 9,
+    "y": 41,
+    "w": 231,
+    "h": 56
+   },
+   "sourceSize": {
+    "w": 248,
+    "h": 144
+   },
+   "duration": 95
+  }
+ ],
+ "meta": {
+  "app": "scripts/build-clipsheet-vfx.py",
+  "image": "cs_back_kick.png",
+  "format": "RGBA8888",
+  "size": {
+   "w": 540,
+   "h": 58
+  },
+  "scale": "1",
+  "frameTags": [
+   {
+    "name": "cs_back_kick",
+    "from": 0,
+    "to": 2,
+    "direction": "forward"
+   }
+  ],
+  "slices": [
+   {
+    "name": "pivot",
+    "color": "#0000ffff",
+    "keys": [
+     {
+      "frame": 0,
+      "bounds": {
+       "x": 8,
+       "y": 76,
+       "w": 1,
+       "h": 1
+      },
+      "pivot": {
+       "x": 0,
+       "y": 0
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

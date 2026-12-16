@@ -1,75 +1,121 @@
-1. improve movement feel. 
-- fix issue with overly long time horizon on lattice planning, esp when jumping up (deferred)
-- add a specific animation for wall jumping while controls are holding player into wall 
-- fix ledge pull into tunnel
+TODO group C
+- implement the astra style suggestions detailed in /Users/amdson/dev/MTile/Plans/GAMEPLAY_VISUAL_POLISH.md
+- source some background noises (wind, grass, nature, etc) DON"T GENERATE
+- make larger clods significantly harder to throw. (pulling more than 3-4 stone straight out of the ground should be impossible, pulling 3-4 stone straight out of ground should be possible, but should take significant time, pulling e.g. 1 dirt should still be fast, pretty large e.g. 10 blocks of stone should be pullable if they're disconnected from attachment points already, or attached to external blocks through few connections) all of this should be doable by tuning existing constants. 
+- fix the block crumbling noise. it should sound like soil crumbling, not this weird accordion sound
 
+TODO GROUP D
+- implement z-layer for blocks. all blocks have a default z-layer terraria style, eithe -1, 0, or +1. only 0 blocks block the player. the player walks in front of +1 (or behind, whatever photoshop convention is) and walks behind -1. for now, tree trunks are +1 and tree leaves are -1. although the player cannot run into non-zero z-layer blocks, they should be able to hit them with attacks like normal, and there should be a z-axis friction, configurable by block type. leaves should have modest friction. the player should be able to do the equivalent of wall jumping off of z-axis blocks like tree trunks, and should be able to slide down them and, jump-climb them, etc. this may require the introduction of new movement states. it should be possible to place blocks on top of each other in the z-layer, and the top block should be destroyed first. 
+- implement swimming movement state properly. player should hover in water with neutral buyancy. they should visibly lean forward with arms slightly forward and should slightly move arms and legs to swim. they should be able to push off from blocks below water with jump, etc, but should not be able to walk forward using them, defaulting to swimming. "air" resistance should be high, and force available should be low-ish so that movement is slightly sluggish. shift-dash should be available, and a water version of double jump should always be available, but should be fairly weak and have a moderate, move-specific, cooldown. 
 
-- fix missing arm while hanging
-
-- fix mass ball hitbox (does it even have one?)
-
-
-- lower the time between aerial slashes, but keep the end lag if the combo ends. same for ground slashes
-  (partial: the combo gap skips the tail on a continue, and since 26aea58 a CONNECTING slash stamps a shorter tail -
-  air 18 -> 10f - but that shorter tail also applies when the string stops on a hit, and the gap itself is unchanged)
-- massively nerf struggle slashes while grabbed (partial: b983d60 halved GrabbedSlash's grab-strength damage 1 -> 0.5,
-  so a grab breaks on the 6th struggle hit, not the 3rd - more if that isn't enough)
-- make grab box location move with mouse angle
-- slow down avalanche block generation
-- debug issues with block placement getting truncated when mouse is swept on a long arc around the stage. 
-
-
-M. Open follow-ups from the 2026-11-05 combat frame-data pass (branch combat-frame-data; everything implemented from
-   that pass, with its logs and decisions, is in todo_done.txt)
-- Should Tumble yield to a jump press? Hitstun no longer blocks the jump, but a LAUNCHED victim rides TumbleState for
-  its hitstun (Tumble outranks the jump states), so the heavies (stab, kick, hammer, S3) still hold their victim. Left
-  as is on purpose ("Tumble kept jump free"); revisit if the heavies' ride is the annoying part.
-- Light-hit hitstop (undecided; user wary of overuse): 3f on pokes/mids, only now that hitstop is frame-neutral.
-  Precedent is universal (Smash ~8f on a jab, SF6/GG every hit); it was tried here at 4f (2026-09-01) and gated off
-  again (2026-09-29). Judge by feel.
-- Bot first-bet delay (~4-10f random) if the bots still read as frame-perfect mashers after the pass.
-- K7 hop tax (2-4f landing window before attacks/jumps) and K8 air options spent by attacking - open candidates for
-  "hopping must not be optimal" if the air 0.9x cap + ground armor + damage spread are not enough.
-- K3 ground HITSTUN reduction (user suggested, flagged): every true-combo / safe-on-hit number was measured on a grounded
-  victim; if wanted keep it <= ~15% and re-size the hitstun overrides. Knockback reduction is in.
-- Creature stun split (landed 2026-11-24, uncommitted): every creature / projectile hitbox now declares its StunSeconds
-  and the CreatureStunDv fallback in PlayerCharacter.OnHit is gone. Two decisions left (BACKLOG 3.20):
-  - LATE GUARD: should a late guard still cancel a creature's stun? The old rule scaled the hit by the guard, so a late
-    guard against a heavy creature hit never stunned; a declared stun now lands through it, as player stuns always
-    have. Affects Warden, Warlord cleave + shockwave, Quillback tail, Pulser, Stormcaller palm, Wardstep melee, and the
-    tutorial pellet (its "only a parry stops it" lesson now stuns on a late guard). Restoring the old behaviour needs a
-    faction check in OnHit - the special case the split removed.
-  - Fighter-spec actions (melee / shove / contact / lunge / slam / lash / pounce / mine) still apply the 210 px/s line,
-    moved to publish time (CombatState.CreatureStunFor) because their knockback is spec data. Make stun an explicit
-    ActionSpec field instead?
-- Ranger ships the default learner, but on the new kit the calibrated-priors-without-learning variant is stronger
-  (628 vs 598 of 720; hand policy 531.5) - the online ledger drifts from a good prior (BACKLOG 5.22). Decide: switch
-  Game1's "Ranger" to RangerBot.NoLearn-with-calibration, or fix the learning.
-- Fallout left red on purpose, to feel in play (BACKLOG 2026-11-05 paragraph): the bumpy-corridor courses and the
-  gauntlet far-wall run under the player's 54 air cap; the DoubleJump / HighDrop impact tests under descent gravity
-  0.7; the spearman's throw-back vs a grounded victim (K3). Legacy-brain bot residuals in BACKLOG 5.23.
-- HitEvictionTests.GuardReturnsAfterReleasingTheButton: red on main (gesture bug), retimed to the real stab, still red -
-  the stab-launched victim never re-raises guard inside the run; untraced.
-
-- V6. Character rim light or outline, so they read against any background.
-- V9. Foreground parallax layer: dark, blurred silhouettes (branches, grass) passing in front of the play layer.
-- V10. Ambient motion: drifting motes / leaves, swaying grass on tile tops, dust on landing and tile breaks.
-- V11. Light sources: attacks / glows / crystals emit into TerrainLightField (sky light only today) so they light
-  nearby terrain. Replaces the separate render-target light-map idea.
-- V12. Bloom on the existing glow effects, subtle vignette, one colour grade across all layers.
+TODO GROUP A
+- add wavy, boundary between dirt and stone in island stage for a more natural appearance
+- add sounds for thorn growth (crumbling and growing)
+- update strength table for thorn infested blocks (minus 80 % durability)
+- fix clods being throwable through terrain (no-clip is strictly for when clods are being thrown at a shallow angle from surfaces, to prevent awkward physics. the obvious fix is to make no-clip less strong, but add a term to clod breakaway that accounts for pushing into blocks, so that it's difficult for the clod to break away when it's being pushed directly into other tiles)
+- when blocks are destroyed, especially by a big hit, account for the direction of the attack that destroyed them in the particles that are emitted. try for a shockwave like effect for big hits, built out of mostly the same vocabulary of particles
+- bring pvp mode for wasm online to professional standard. exhaustive bug fixes, quality checks, basic ui completeness, etc. it's been a while since wasm was updated, so first just get it all working
+- fix bug in building where if sprout outlines make contact with a surface, blocks grow backwards along sprout path. enforce that sprouts must grow in player placement order
+- make sure arc streak for clods is easily visible
 
 
 
-- something cool should happen when a powerful attack hits a shield and is blocked. 
-- inventory sounds for missing sounds in game
-- systematically look for chances to add feedback to the game (e.g. a muted thump when hitting a shield but not a perfect parry, )
-- animation for planting seeds
-- a tutorial level for moving, jumping, parkour, then basic attacks, tilt attacks, stab attacks, etc 
-  - some fun mini games. 
-- decorative blocks, more block types. minecraft/terraria style water/lava. 
-- make down slash much flatter (right now the move has a broad hitbox. it should be narrow, and flattened to the ground)
-- fix ledge pull into a two-high space
-- keep hand in contact with ledge corner during ledge hang
-- make ledge pull reset window shorter (shorter pulls should automatically end ledge pull on up arrow release)
-- add a dedicated animation for pulling legs up
-- animation for hitting the dummies
+
+TODO GROUP B
+- make RMB followed by LMB in air summon a powerful explosive, but one which takes time to detonate. it should behave basically like TNT in minecraft, falling on creation and pulsing white ominously until its explosion several seconds later. the explosive should appear in the player's hands on LMB down, but should visibly charge while they hold LMB, only released at a preset time, or after LMB release. the charged explosive should be quite powerful, and it should be possible to hit it around with moves, but only fairly weakly (it should have an effective mass higher than the players, and high air resistance and friction). it should leave the player's hands with a small amount of momentum determined by player mouse position. 
+- add some small (5-9 block radius) islands in the 12-25 block range out from the main island in the island stage
+- add a fractured island stage with crumbled, cracked, terrain. 
+- make bots capable of exploiting avalanche properly, especially for forcing players off-stage. 
+- make bots willing/able to destroy terrain with spikes situationally
+- create a bot difficulty ladder
+
+
+
+1. it's a problem that terrain is so easy to fill the stage with. to guard against excessive towering, building under the stage, etc. to fix this, i'm thinking it'd be cool if we kept spikes functionally very similar to how they are now, but rebranded them as block eating thorns, combining several of the plant mechanics. over time, spike thorns would differ from their current behavior in that they would spread into the block supporting them and destroy it. on recently placed blocks from either player, they would be much more effective at spreading, being capable of spreading sideways into blocks and upwards. they would not be able to spread  in non-player placed blocks, player blocks old enough to solidify. 
+random spreading strategy for the thorns when embedded into a block. thorns may spread sideways once every x ticks, and up every x/2 ticks. when spreading into non-player placed blocks, they should track their source, and never spread more than one sideways or two up from their source. sources may be a player placed block however. thorns placed on surface may always spread down, even on non-player placed blocks. thorn infested blocks may generate spike thorns on top of them through growth as well. thorn infeested blocks should be destroyed over time, so that it's like a spreading rot destroying blocks
+also change spike avalanche to leave thorns on surface of blocks it touches
+
+
+
+
+- nerf kick sweet spot launch speed (so it's not instadeath on stages)
+- gate crouch slash on holding down and slashing, not on being in crouch state and slashing.
+- nerf max size of avalanches
+- lower groundslash combo click gap combo window
+- increase the strength of burst, especially charged burst, until it's about 50% the strength of a kick
+- fix bugs with clod passing through terrain long after spawn
+- remove aoe damage of clods, just keep the hitbox
+- threshold hitstun etc on a certain clod size
+- lower stun lengths across the board
+
+
+# MTile TODO (trimmed 2026-12-08)
+Completed items archived in `todo_done.txt`. Longer-horizon engineering debt & backlog live in `BACKLOG.md`.
+
+- fix movement bug, jumping while holding forwards under ceiling
+
+
+- [x] **Guard hit-bounce prototype (2026-12-08):** Implemented in `CombatState`/`PlayerCharacter`: grounded blocks halt forward momentum and apply a compact fast-decay `Launch` backward (keeping misspaced slashes inside shield-grab reach); airborne blocks reflect along the hit/shield angle; attacker jump/dash is locked for the recoil window (`GuardRecoilJumpLocked`) without stunning or setting `Helpless`. Play-test feel and tune speeds/decays.
+
+---
+
+## 1. Terrain, Building & Clods
+- [ ] **Fix mass ball hitbox:** `MassBall` currently has a 4 px body/hurtbox but publishes no attack hitbox—decide whether it should hit entities on contact and add one if so.
+- [ ] **Slow down avalanche block generation:** Tune down avalanche tile generation rate (see also `BACKLOG.md` §3.19 plant economy).
+- [ ] **More block types & fluids:** Decorative blocks, more block materials/types, and Minecraft/Terraria-style water/lava.
+
+---
+
+## 2. Movement & Ledge Feel
+- [ ] **Hill crouch slope drift check:** Verify in play whether crouching on steep hills still drifts/slides (dropdown off 1-tile steps is already gated by `IsHangingOver` + `Affordances.Hangable`).
+- [ ] **Lattice planning time horizon (deferred):** Fix overly long time horizon on lattice planning, especially when jumping up.
+
+---
+
+## 3. Combat & Frame-Data Follow-Ups
+- [ ] **Combo gap vs. end lag on slashes:** Lower the time between aerial slashes while keeping the end lag if the combo ends; same for ground slashes. *(Partial: combo continue skips the tail and `HitEndLag` has been removed in favor of one unified `EndLag` per slash, but the inter-hit combo gap `ComboGapFraction = 0.4` is unchanged.)*
+- [ ] **Nerf struggle slashes while grabbed:** Massively weaken `GrabbedSlash` escape speed. *(Partial: `b983d60` halved grab-strength damage 1 → 0.5 so grab breaks on the 6th hit instead of 3rd—nerf further if still too easy to escape.)*
+- [ ] **Extra heavy-block spectacle/mechanic (optional):** Beyond existing `guard_block` / `guard_break` VFX, sparks, shake, and 4f/10f hitstop, decide if blocking a heavy attack should trigger a special payoff.
+- [ ] **Open follow-ups from 2026-11-05 combat frame-data pass:**
+  - *Tumble vs. jump:* `TumbleState` still holds launched victims (heavies: stab, kick, hammer, S3) over jump presses; revisit if the ride feels annoying.
+  - *Bot first-bet delay:* Add ~4–10f random delay if bots still read as frame-perfect mashers.
+  - *Hop tax / air options (K7 / K8):* Consider a 2–4f landing window before attacks/jumps and spending air options on attacks if air 0.9x cap + ground armor + damage spread aren't enough.
+  - *Ground hitstun reduction (K3):* If wanted, keep <= ~15% and re-size hitstun overrides (grounded knockback reduction is already in).
+  - *Creature stun split (`BACKLOG.md` §3.20):* (a) Decide whether late/leaky guard should cancel creature stun again (requires faction check in `OnHit`); (b) decide whether fighter-spec actions should declare explicit `ActionSpec` stun instead of `CombatState.CreatureStunFor`.
+  - *Ranger learner (`BACKLOG.md` §5.22):* Switch `Game1`'s Ranger to `NoLearn`-with-calibration (628 vs 598 / 720) or fix online ledger drift.
+  - *Intentional red fallout (`BACKLOG.md` §5.23):* Re-evaluate bumpy-corridor & gauntlet far-wall runs (54 air cap), DoubleJump/HighDrop impact tests (0.7 descent gravity), and spearman throw-back vs. grounded victim.
+
+---
+
+## 4. Animation
+### Remaining Clips & Visual Checks
+- [ ] **Airborne pre-run clip (`BACKLOG.md` §2.1):** Author a dedicated reach-for-ground run-ready clip (`ClipTimeMode.Hold` + `MatchPose` machinery is already live).
+- [ ] **Visual check & minor clip cleanup:** Eyeball `SiegePod` visuals on screen (`BACKLOG.md` §3.19); audit action particles/sprites against hitboxes; decide whether to retire unused single-keyframe `crouch.json`, `blockplace.json`, `blockpaint.json` and sync minor `biped` vs. `biped_rabbit` drift (`groundslash1–3` leftover `aim_pivot`/2nd attachment on `biped`, missing contacts on `biped/stepup.json`).
+
+### Deferred Solver / Pipeline
+- [ ] **Evaluate `SwingTargetsEnabled`:** Test enabling `SwingTargetsEnabled` (currently `false` in `configs/anim_solver_config.json`) in play.
+- [ ] **Climb clip contact spans:** Either consume or prune inert `Contacts` spans on `arcjump`/`ledgepull`/`mantle`/`parkour`.
+- [ ] **Phase 4 solver (`BACKLOG.md` §2.7):** Horizontal `d.x` `ComOffset`, standalone `JointLimits` constraint class, local-SDF `NoPenetration`.
+
+---
+
+## 5. Visual Polish & Feedback
+- [ ] **Action tip color differentiation:** Add color accents to the tips of swing art/VFX to differentiate attacks at a glance.
+- [ ] **Systematic feedback pass:** Audit remaining interactions for missing tactile/audio/visual feedback (e.g., muted thump on non-parry shield hit, etc.).
+- [ ] **V6 — Character rim light / outline:** Ensure characters read cleanly against any background.
+- [ ] **V9 — Foreground parallax layer:** Dark, blurred silhouettes (branches, grass) passing in front of the play layer.
+- [ ] **V10 — Ambient motion (remaining):** Drifting motes/leaves and swaying animation on grass tufts (grass caps/tufts and landing/tile-break dust are already in).
+- [ ] **V11 — Dynamic light sources:** Attacks, glows, and crystals emit into `TerrainLightField` so they light nearby terrain.
+- [ ] **V12 — Post-processing pass:** Bloom on existing glow effects, subtle vignette, and unified color grade across all layers.
+
+---
+
+## 6. Audio
+- [ ] **Trim combat `.ogg` onset latency:** `hit_connect_01..06` peak at 32–86 ms, `guard_block_01..02` at 83–120 ms, and `guard_parry_01` at 132 ms; trim leading silence/ramp so impact transients peak within 5–10 ms of contact.
+- [ ] **Split & layer `HitConnect` by tier and weapon type (+ victim grunt):** Replace the single low-heavy pool with layered 2–6 kHz transient crack/slice (blade vs. blunt) + tier-scaled sub-bass punch (60–180 Hz) + sweet-spot/perfect-charge ring + subtle hit vocalization.
+- [ ] **Remaining unwired SFX:** See open sections in `Plans/AUDIO_ASSET_LIST.md` (enemies, plants, tutorial contraptions, UI/match cues).
+
+---
+
+## 7. Content & Modes
+- [ ] **Mini games:** Add fun mini games (the core tutorial level itself is already built in `Levels/tutorial.json` / `Stages/TutorialStage.cs`).

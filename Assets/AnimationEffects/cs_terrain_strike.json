@@ -1,0 +1,131 @@
+{
+ "frames": [
+  {
+   "filename": "cs_terrain_strike 0",
+   "frame": {
+    "x": 1,
+    "y": 1,
+    "w": 88,
+    "h": 131
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 97,
+    "y": 31,
+    "w": 88,
+    "h": 131
+   },
+   "sourceSize": {
+    "w": 192,
+    "h": 192
+   },
+   "duration": 25
+  },
+  {
+   "filename": "cs_terrain_strike 1",
+   "frame": {
+    "x": 90,
+    "y": 1,
+    "w": 151,
+    "h": 177
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 17,
+    "y": 8,
+    "w": 151,
+    "h": 177
+   },
+   "sourceSize": {
+    "w": 192,
+    "h": 192
+   },
+   "duration": 65
+  },
+  {
+   "filename": "cs_terrain_strike 2",
+   "frame": {
+    "x": 242,
+    "y": 1,
+    "w": 141,
+    "h": 185
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 4,
+    "w": 141,
+    "h": 185
+   },
+   "sourceSize": {
+    "w": 192,
+    "h": 192
+   },
+   "duration": 60
+  },
+  {
+   "filename": "cs_terrain_strike 3",
+   "frame": {
+    "x": 384,
+    "y": 1,
+    "w": 112,
+    "h": 104
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 22,
+    "y": 55,
+    "w": 112,
+    "h": 104
+   },
+   "sourceSize": {
+    "w": 192,
+    "h": 192
+   },
+   "duration": 50
+  }
+ ],
+ "meta": {
+  "app": "scripts/build-clipsheet-vfx.py",
+  "image": "cs_terrain_strike.png",
+  "format": "RGBA8888",
+  "size": {
+   "w": 497,
+   "h": 187
+  },
+  "scale": "1",
+  "frameTags": [
+   {
+    "name": "cs_terrain_strike",
+    "from": 0,
+    "to": 3,
+    "direction": "forward"
+   }
+  ],
+  "slices": [
+   {
+    "name": "pivot",
+    "color": "#0000ffff",
+    "keys": [
+     {
+      "frame": 0,
+      "bounds": {
+       "x": 164,
+       "y": 96,
+       "w": 1,
+       "h": 1
+      },
+      "pivot": {
+       "x": 0,
+       "y": 0
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

@@ -97,6 +97,30 @@ public class WorldGenConfig
     // the view is wider than it is tall and the player travels sideways.
     public int StreamRadiusX { get; set; } = 8;
     public int StreamRadiusY { get; set; } = 6;
+
+    // ── Lush forest features (optional; all off by default) ────────────────────
+    // Deterministic, chunk-seam-safe trees (oaks, ancient giants, hilltop pines,
+    // shrubs), mossy cobblestone ruins, timber plank walkways/bridges, muddy valley
+    // hollows, and deep gravel/ore veins. Off by default so existing levels are
+    // bit-for-bit unchanged.
+    public bool  ForestFeatures { get; set; } = false;
+    public int   TreeSpacing    { get; set; } = 17;     // mean columns between tree slots
+    public float TreeDensity    { get; set; } = 0.86f;  // chance a valid slot grows a tree
+    public float BridgeChance   { get; set; } = 0.38f;  // chance adjacent tall trees share a plank bridge
+    public float RuinChance     { get; set; } = 0.18f;  // chance a tree-free slot holds a cobblestone ruin
+    public int   MudLevel       { get; set; } = 1;      // surfaceY >= GroundLevel + MudLevel → muddy valley floor
+    public float GravelLevel    { get; set; } = 0.42f;  // deep pocket noise threshold for gravel beds
+    public float OrePocketLevel { get; set; } = 0.62f;  // deep pocket noise threshold for gold ore veins
+
+    // ── Water test feature (optional; World/WorldGenerator.Lake.cs) ─────────────
+    // A lake of source water with a waterfall cliff on its far side, plus one loose
+    // spring. All in world tile columns.
+    public bool LakeFeature    { get; set; } = false;
+    public int  LakeX          { get; set; } = 14;    // first lake column
+    public int  LakeWidth      { get; set; } = 34;
+    public int  LakeDepth      { get; set; } = 8;     // water depth at the middle, tiles
+    public int  LakeFallHeight { get; set; } = 14;    // cliff top above the water line, tiles
+    public int  SpringX        { get; set; } = -12;   // column of the loose spring
 }
 
 // Endless heightfield terrain: rolling ground, spiky hills, and rare spires that run
@@ -107,7 +131,7 @@ public class WorldGenConfig
 // reason the generator can be a pure per-chunk function with no cross-chunk state:
 // two neighbouring chunks agree at their seam because they evaluate the same noise at
 // the same X, not because either of them looked at the other.
-public sealed class WorldGenerator : IChunkGenerator
+public sealed partial class WorldGenerator : IChunkGenerator
 {
     private readonly WorldGenConfig _cfg;
     private readonly PerlinNoise1D _base;
@@ -210,18 +234,31 @@ public sealed class WorldGenerator : IChunkGenerator
 
                 ref var t = ref chunk.Tiles[tx, ty];
                 t.State = TileState.Solid;
-                t.Type  = MaterialAt(baseX + tx, worldY, worldY - surfaceY, sandDepth, dirtDepth);
+                t.Type  = MaterialAt(baseX + tx, worldY, worldY - surfaceY, surfaceY, sandDepth, dirtDepth);
             }
         }
+
+        if (_cfg.ForestFeatures)
+            ApplyForestFeatures(chunk, baseX, baseY);
+        if (_cfg.LakeFeature)
+            ApplyLakeFeature(chunk, baseX, baseY);
     }
 
-    private TileType MaterialAt(int worldX, int worldY, int depth, float sandDepth, float dirtDepth)
+    private TileType MaterialAt(int worldX, int worldY, int depth, int surfaceY, float sandDepth, float dirtDepth)
     {
+        if (_cfg.ForestFeatures && depth < 3 && surfaceY >= _cfg.GroundLevel + _cfg.MudLevel)
+            return TileType.Mud;
+
         if (depth < sandDepth) return TileType.Sand;
         if (depth < dirtDepth) return TileType.Dirt;
 
         float p = _pocket.Fbm(worldX * _cfg.PocketScale, worldY * _cfg.PocketScale,
                               _cfg.PocketOctaves, 0.5f, 2f);
+        if (_cfg.ForestFeatures)
+        {
+            if (depth >= 12 && p > _cfg.OrePocketLevel) return TileType.Ore;
+            if (depth >= 6  && p < -_cfg.GravelLevel)   return TileType.Gravel;
+        }
         if (p >  _cfg.DirtPocketLevel) return TileType.Dirt;
         if (p < -_cfg.SandPocketLevel) return TileType.Sand;
         return TileType.Stone;

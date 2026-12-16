@@ -1,0 +1,31 @@
+{
+  "//": "Tundra biome showcase (Stages 'tundra'; painted as snow / frozen earth / ice by Drawing/TerrainBiome.cs). Endless, the adventure generator with gentle snowfields and sharper hills: a snow crust that comes and goes (bare frozen ground with a snow cap where it thins), frozen earth under it, glacier ice below with pockets of both. The hills shed their soil and stand as bare ice. Not hot-reloaded (a mid-match change would desync rollback peers).",
+  "WorldGen": {
+    "Seed": 7321,
+    "GroundLevel": 0,
+
+    "BaseScale": 0.011,
+    "BaseOctaves": 3,
+    "BaseAmplitude": 8,
+
+    "HillScale": 0.018,
+    "HillFloor": 0.58,
+    "HillAmplitude": 30,
+    "SpireAmplitude": 0,
+    "MaxHeight": 64,
+
+    "SoilFadeStart": 12,
+    "SoilFadeSpan": 14,
+    "AridScale": 0.02,
+    "SandMin": -2,
+    "SandRange": 7,
+    "DirtMin": 3,
+    "DirtRange": 4,
+
+    "DirtPocketLevel": 0.36,
+    "SandPocketLevel": 0.42,
+
+    "StreamRadiusX": 8,
+    "StreamRadiusY": 6
+  }
+}

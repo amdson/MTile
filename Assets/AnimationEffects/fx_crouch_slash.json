@@ -1,0 +1,131 @@
+{
+ "frames": [
+  {
+   "filename": "fx_crouch_slash 0",
+   "frame": {
+    "x": 1,
+    "y": 1,
+    "w": 154,
+    "h": 31
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 24,
+    "y": 32,
+    "w": 154,
+    "h": 31
+   },
+   "sourceSize": {
+    "w": 193,
+    "h": 73
+   },
+   "duration": 17
+  },
+  {
+   "filename": "fx_crouch_slash 1",
+   "frame": {
+    "x": 157,
+    "y": 1,
+    "w": 191,
+    "h": 57
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 8,
+    "w": 191,
+    "h": 57
+   },
+   "sourceSize": {
+    "w": 193,
+    "h": 73
+   },
+   "duration": 50
+  },
+  {
+   "filename": "fx_crouch_slash 2",
+   "frame": {
+    "x": 350,
+    "y": 1,
+    "w": 165,
+    "h": 51
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 26,
+    "y": 14,
+    "w": 165,
+    "h": 51
+   },
+   "sourceSize": {
+    "w": 193,
+    "h": 73
+   },
+   "duration": 33
+  },
+  {
+   "filename": "fx_crouch_slash 3",
+   "frame": {
+    "x": 517,
+    "y": 1,
+    "w": 164,
+    "h": 72
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 28,
+    "y": 0,
+    "w": 164,
+    "h": 72
+   },
+   "sourceSize": {
+    "w": 193,
+    "h": 73
+   },
+   "duration": 33
+  }
+ ],
+ "meta": {
+  "app": "scripts/import-strip.py",
+  "image": "fx_crouch_slash.png",
+  "format": "RGBA8888",
+  "size": {
+   "w": 682,
+   "h": 74
+  },
+  "scale": "0.5",
+  "frameTags": [
+   {
+    "name": "fx_crouch_slash",
+    "from": 0,
+    "to": 3,
+    "direction": "forward"
+   }
+  ],
+  "slices": [
+   {
+    "name": "pivot",
+    "color": "#0000ffff",
+    "keys": [
+     {
+      "frame": 0,
+      "bounds": {
+       "x": 37,
+       "y": 36,
+       "w": 1,
+       "h": 1
+      },
+      "pivot": {
+       "x": 0,
+       "y": 0
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

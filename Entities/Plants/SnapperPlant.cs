@@ -184,6 +184,23 @@ public sealed class SnapperPlant : PlantEntity
         }
     }
 
+    // Local aim angle in SnapperFigure floor space (-PI/2 = straight out along Up, 0 = +right,
+    // -PI = -right), used by WindUp and Bite so the jaws lunge along the actual locked aim.
+    internal float LocalAimAngle
+    {
+        get
+        {
+            var right = new Vector2(-Up.Y, Up.X);
+            var delta = _aim - Head;
+            if (delta.LengthSquared() < 1e-4f) return -MathHelper.PiOver2;
+            float lx = Vector2.Dot(delta, right);
+            float ly = -Vector2.Dot(delta, Up); // -y is OUT along Up in SnapperFigure floor space
+            float ang = MathF.Atan2(ly, lx);
+            if (ang > 0f) ang = ang > MathHelper.PiOver2 ? -MathHelper.Pi + 0.12f : -0.12f;
+            return MathHelper.Clamp(ang, -MathHelper.Pi + 0.12f, -0.12f);
+        }
+    }
+
     protected override SpriteAnimation FigureFor(PlantPose pose)
     {
         var state = pose switch
@@ -195,7 +212,8 @@ public sealed class SnapperPlant : PlantEntity
             PlantPose.Act     => _phase == Biting ? SnapperFigure.State.Bite : SnapperFigure.State.WindUp,
             _                 => _phase == Spent ? SnapperFigure.State.Rearm : SnapperFigure.State.Idle,
         };
-        return SnapperAnims.For(Team).Get(state, LocalFacing, Growth01, RearmProgress);
+        float? aim = state is SnapperFigure.State.WindUp or SnapperFigure.State.Bite ? LocalAimAngle : null;
+        return SnapperAnims.For(Team).Get(state, LocalFacing, Growth01, RearmProgress, aim);
     }
 
     // The tell: the bite's reach outlined and brightening through the wind-up (and held
@@ -228,34 +246,43 @@ public sealed class SnapperAnims
         return a;
     }
 
-    private const int GrowthBuckets = 4, RearmBuckets = 8;
+    private const int GrowthBuckets = 4, RearmBuckets = 8, AimBuckets = 16;
     private readonly Color _team;
     private readonly Dictionary<int, SpriteAnimation> _cache = new();
 
     private SnapperAnims(int team) { _team = PlantPalette.Team(team); }
 
     // facing: -1 / 0 / +1 (lean toward the target along the surface tangent).
-    public SpriteAnimation Get(SnapperFigure.State s, int facing, float growth01, float rearm01)
+    // aimAngle: optional floor-local bite angle in [-PI, 0] for WindUp / Bite.
+    public SpriteAnimation Get(SnapperFigure.State s, int facing, float growth01, float rearm01, float? aimAngle = null)
     {
         int bucket = 0;
         if (s is SnapperFigure.State.Seed or SnapperFigure.State.Sprout)
             bucket = Math.Clamp((int)(growth01 * GrowthBuckets), 0, GrowthBuckets - 1);
         else if (s == SnapperFigure.State.Rearm)
             bucket = Math.Clamp((int)(rearm01 * RearmBuckets), 0, RearmBuckets - 1);
+        else if (aimAngle.HasValue && s is SnapperFigure.State.WindUp or SnapperFigure.State.Bite)
+        {
+            float t = MathHelper.Clamp((aimAngle.Value + MathHelper.Pi) / MathHelper.Pi, 0f, 1f);
+            bucket = Math.Clamp((int)(t * AimBuckets), 0, AimBuckets - 1);
+        }
         if (s != SnapperFigure.State.Idle) facing = facing < 0 ? -1 : 1;
-        int key = ((int)s * 3 + (facing + 1)) * 16 + bucket;
-        if (!_cache.TryGetValue(key, out var anim)) _cache[key] = anim = Make(s, facing, bucket);
+        int key = ((int)s * 3 + (facing + 1)) * 32 + bucket;
+        if (!_cache.TryGetValue(key, out var anim)) _cache[key] = anim = Make(s, facing, bucket, aimAngle.HasValue);
         return anim;
     }
 
-    private SpriteAnimation Make(SnapperFigure.State s, int facing, int bucket)
+    private SpriteAnimation Make(SnapperFigure.State s, int facing, int bucket, bool useAimBucket)
     {
         float lean = facing;
         float g = s is SnapperFigure.State.Seed or SnapperFigure.State.Sprout
             ? (bucket + 0.5f) / GrowthBuckets
             : s == SnapperFigure.State.Dormant ? 0f : 1f;   // dormant curls up to fit its cell
         float r = (bucket + 0.5f) / RearmBuckets;
-        Pose At(float time) => SnapperFigure.Build(s, g, lean, r, SnapperFigure.RootFace.Floor, _team, time);
+        float? aim = useAimBucket && s is SnapperFigure.State.WindUp or SnapperFigure.State.Bite
+            ? -MathHelper.Pi + MathHelper.Pi * ((bucket + 0.5f) / AimBuckets)
+            : null;
+        Pose At(float time) => SnapperFigure.Build(s, g, lean, r, SnapperFigure.RootFace.Floor, _team, time, aim);
 
         switch (s)
         {

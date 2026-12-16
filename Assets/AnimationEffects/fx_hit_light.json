@@ -1,0 +1,131 @@
+{
+ "frames": [
+  {
+   "filename": "fx_hit_light 0",
+   "frame": {
+    "x": 1,
+    "y": 1,
+    "w": 258,
+    "h": 290
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 21,
+    "y": 72,
+    "w": 258,
+    "h": 290
+   },
+   "sourceSize": {
+    "w": 299,
+    "h": 363
+   },
+   "duration": 20
+  },
+  {
+   "filename": "fx_hit_light 1",
+   "frame": {
+    "x": 261,
+    "y": 1,
+    "w": 286,
+    "h": 225
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 72,
+    "w": 286,
+    "h": 225
+   },
+   "sourceSize": {
+    "w": 299,
+    "h": 363
+   },
+   "duration": 55
+  },
+  {
+   "filename": "fx_hit_light 2",
+   "frame": {
+    "x": 549,
+    "y": 1,
+    "w": 222,
+    "h": 200
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 49,
+    "y": 82,
+    "w": 222,
+    "h": 200
+   },
+   "sourceSize": {
+    "w": 299,
+    "h": 363
+   },
+   "duration": 50
+  },
+  {
+   "filename": "fx_hit_light 3",
+   "frame": {
+    "x": 773,
+    "y": 1,
+    "w": 227,
+    "h": 362
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 72,
+    "y": 0,
+    "w": 227,
+    "h": 362
+   },
+   "sourceSize": {
+    "w": 299,
+    "h": 363
+   },
+   "duration": 40
+  }
+ ],
+ "meta": {
+  "app": "scripts/import-strip.py",
+  "image": "fx_hit_light.png",
+  "format": "RGBA8888",
+  "size": {
+   "w": 1001,
+   "h": 364
+  },
+  "scale": "0.5",
+  "frameTags": [
+   {
+    "name": "fx_hit_light",
+    "from": 0,
+    "to": 3,
+    "direction": "forward"
+   }
+  ],
+  "slices": [
+   {
+    "name": "pivot",
+    "color": "#0000ffff",
+    "keys": [
+     {
+      "frame": 0,
+      "bounds": {
+       "x": 244,
+       "y": 197,
+       "w": 1,
+       "h": 1
+      },
+      "pivot": {
+       "x": 0,
+       "y": 0
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

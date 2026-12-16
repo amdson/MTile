@@ -58,6 +58,10 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // float SproutClock — and snapshotted with it.
     public int TerrainFrame { get; private set; }
 
+    // Monotonic placement sequence for TileSproutNode.PlaceOrder (1, 2, 3, ...).
+    // Snapshotted + checksummed so rollback replays enforce the identical growth order.
+    private int _nextSproutOrder;
+
     // Sparse per-cell placer + placed frame (Plans/BLOCK_OWNERSHIP_SPIKES.md §1).
     // Stamped when a player-requested sprout first becomes visible terrain; cleared on
     // every path that empties a cell. Sim state (the block grab reads it), snapshotted.
@@ -93,6 +97,9 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // ── Root blight ── tutorial zones where roots eat player builds (RootBlight). Zones
     // are added by a stage's Populate; ticked in TickSprouts, snapshotted.
     public readonly RootBlight Blight = new();
+    // ── Thorn rot ── what placed thorns do to the blocks they cling to (ThornRot). Ticked in
+    // TickSprouts, cleared in WriteTile/BreakCell/EditorSetCell, snapshotted.
+    public readonly ThornRot Rot = new();
 
     // Register/refresh a wave's identity from its ball. Called on every deposit;
     // direction locks on the first nonzero-velocity touch (the ball never turns).
@@ -156,15 +163,81 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             SpikeWear.Clear(chunk.ChunkPos.X * Chunk.Size + tx, chunk.ChunkPos.Y * Chunk.Size + ty);
             // ── Thorns ── a cleared thorn cell leaves its patch (a lost seed stops it).
             Thorns.OnSpikeCleared(chunk.ChunkPos.X * Chunk.Size + tx, chunk.ChunkPos.Y * Chunk.Size + ty);
+            Rot.OnSpikeCleared(chunk.ChunkPos.X * Chunk.Size + tx, chunk.ChunkPos.Y * Chunk.Size + ty);
         }
-        _journal.RecordTileWrite(chunk.ChunkPos, tx, ty, t.State, t.Type, t.Team);
-        TerrainHash ^= CellHash(chunk.ChunkPos, tx, ty, t.State, t.Type, t.Team);   // out with the old
+        // A block claiming the cell displaces its fluid; an open cell keeps it.
+        byte fluid = state.IsOpen() ? t.Fluid : (byte)0;
+        _journal.RecordTileWrite(chunk.ChunkPos, tx, ty, t.State, t.Type, t.Team, t.Fluid);
+        TerrainHash ^= CellHash(chunk.ChunkPos, tx, ty, t.State, t.Type, t.Team, t.Fluid);   // out with the old
         t.State  = state;
         t.Type   = type;
         t.Sprout = sprout;
         t.Team   = state == TileState.Spike ? team : (byte)0;
-        TerrainHash ^= CellHash(chunk.ChunkPos, tx, ty, state, type, t.Team);       // in with the new
+        t.Fluid  = fluid;
+        TerrainHash ^= CellHash(chunk.ChunkPos, tx, ty, state, type, t.Team, fluid);         // in with the new
+        // Any terrain change can alter nearby slope-seeking water paths as well as direct neighbours.
+        Fluids.WakeSlope(chunk.ChunkPos.X * Chunk.Size + tx, chunk.ChunkPos.Y * Chunk.Size + ty);
     }
+
+    // ── Fluids (World/Fluids.cs) ────────────────────────────────────────────────
+    // The fluid stepper: active set + the double-buffered update. Fluid levels themselves
+    // live on the dense tiles and roll back through the journal.
+    public readonly Fluids Fluids = new();
+
+    // Fluid byte of a cell; 0 for solid cells and unloaded chunks.
+    public byte GetCellFluid(int gtx, int gty)
+        => TryGet(new Point(gtx >> 4, gty >> 4), out var chunk) ? chunk.Tiles[gtx & 15, gty & 15].Fluid : (byte)0;
+
+    public bool IsChunkLoadedAt(int gtx, int gty) => TryGet(new Point(gtx >> 4, gty >> 4), out _);
+
+    // Fluid at a world position, respecting the actual surface height of flowing/top cells.
+    public bool HasFluidAt(float worldX, float worldY)
+    {
+        var (gtx, gty) = WorldToGlobalCell(worldX, worldY);
+        if (GetCellFluid(gtx, gty) == Fluid.None) return false;
+        return worldY >= Fluid.SurfaceTopY(this, gtx, gty);
+    }
+
+    // The journaled fluid write. Refused on a cell that is not open (a block owns it) or
+    // not loaded. Returns true when the cell changed.
+    public bool SetCellFluid(int gtx, int gty, byte fluid)
+    {
+        if (!TryGet(new Point(gtx >> 4, gty >> 4), out var chunk)) return false;
+        int tx = gtx & 15, ty = gty & 15;
+        ref var t = ref chunk.Tiles[tx, ty];
+        if (!t.State.IsOpen()) fluid = 0;
+        if (t.Fluid == fluid) return false;
+        byte prev = t.Fluid;
+        _journal.RecordTileWrite(chunk.ChunkPos, tx, ty, t.State, t.Type, t.Team, prev);
+        TerrainHash ^= CellHash(chunk.ChunkPos, tx, ty, t.State, t.Type, t.Team, prev);
+        t.Fluid = fluid;
+        TerrainHash ^= CellHash(chunk.ChunkPos, tx, ty, t.State, t.Type, t.Team, fluid);
+        if (Fluid.IsSource(prev) || Fluid.IsSource(fluid)) Fluids.WakeSlope(gtx, gty);
+        else Fluids.Wake(gtx, gty);
+        return true;
+    }
+
+    // Queue every fluid cell of a chunk (and border fluids in neighbouring chunks, including
+    // the horizontal slope-search band) for re-evaluation on chunk arrival.
+    private void WakeChunkFluids(Chunk chunk)
+    {
+        int baseX = chunk.ChunkPos.X * Chunk.Size, baseY = chunk.ChunkPos.Y * Chunk.Size;
+        for (int tx = 0; tx < Chunk.Size; tx++)
+            for (int ty = 0; ty < Chunk.Size; ty++)
+                if (chunk.Tiles[tx, ty].Fluid != 0) Fluids.Wake(baseX + tx, baseY + ty);
+        const int band = Fluids.SlopeSearchDistance + 1;
+        for (int i = 0; i < Chunk.Size; i++)
+        {
+            for (int d = 1; d <= band; d++)
+            {
+                WakeIfFluid(baseX - d, baseY + i);
+                WakeIfFluid(baseX + Chunk.Size - 1 + d, baseY + i);
+            }
+            WakeIfFluid(baseX + i, baseY - 1); WakeIfFluid(baseX + i, baseY + Chunk.Size);
+        }
+    }
+
+    private void WakeIfFluid(int gtx, int gty) { if (GetCellFluid(gtx, gty) != 0) Fluids.Wake(gtx, gty); }
 
     // ── Dense-grid fingerprint (desync guard) ───────────────────────────────────
     // Simulation.Checksum() ran on bodies and entities only, so a terrain-only
@@ -180,15 +253,16 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // dropping one on rewind needs no special handling.
     public ulong TerrainHash { get; private set; }
 
-    private static ulong CellHash(Point cp, int tx, int ty, TileState state, TileType type, byte team)
+    private static ulong CellHash(Point cp, int tx, int ty, TileState state, TileType type, byte team, byte fluid)
     {
-        if (state == TileState.Empty && type == default) return 0UL;
+        if (state == TileState.Empty && type == default && fluid == 0) return 0UL;
         ulong k = (ulong)(uint)cp.X * 0x9E3779B97F4A7C15UL
                 ^ (ulong)(uint)cp.Y * 0xC2B2AE3D27D4EB4FUL
                 ^ (ulong)(uint)(tx * 31 + ty) * 0x165667B19E3779F9UL
                 ^ ((ulong)(byte)state << 56)
                 ^ ((ulong)(byte)type  << 48)
-                ^ ((ulong)team        << 40);
+                ^ ((ulong)team        << 40)
+                ^ ((ulong)fluid       << 32);
         k ^= k >> 33; k *= 0xFF51AFD7ED558CCDUL;
         k ^= k >> 33; k *= 0xC4CEB9FE1A85EC53UL;
         return k ^ (k >> 33);
@@ -206,7 +280,8 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
                 for (int ty = 0; ty < Chunk.Size; ty++)
                 {
                     ref var t = ref chunk.Tiles[tx, ty];
-                    h ^= CellHash(pos, tx, ty, t.State, t.Type, t.Team);
+                    h ^= CellHash(pos, tx, ty, t.State, t.Type, t.Team, t.Fluid);
+                    if (t.Fluid != 0) Fluids.Wake(pos.X * Chunk.Size + tx, pos.Y * Chunk.Size + ty);
                 }
         TerrainHash = h;
     }
@@ -220,6 +295,12 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // world-space center and its material type at break time. Subscribers (Game1's
     // particle system) react to feedback events without ChunkMap knowing about them.
     public System.Action<Microsoft.Xna.Framework.Vector2, TileType> OnTileBroken;
+
+    // Directional companion to OnTileBroken: (worldCenter, materialType, breakDir, intensity).
+    // breakDir is unit-length along the destroying attack/blast/impact or Vector2.Zero for
+    // non-directional breaks (decay, rot, harvest); intensity is 0 for default/gentle breaks
+    // and scales up (~0.3 light slash, >=0.68 heavy/burst/big-hit shockwave). Purely cosmetic.
+    public System.Action<Microsoft.Xna.Framework.Vector2, TileType, Microsoft.Xna.Framework.Vector2, float> OnTileBrokenImpact;
 
     // Charged cells destroyed since the last drain, in world-space centers. Written by
     // BreakCell, drained once per Step by Simulation, which turns each into a
@@ -243,6 +324,20 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // like it, purely a feedback channel: ChunkMap knows nothing about its subscribers.
     // Not fired for Pending nodes, which are invisible to the world.
     public System.Action<Microsoft.Xna.Framework.Vector2, TileType> OnTilePlaced;
+
+    // Cosmetic: a thorn sprouted on a face, rooted into a block, or spread rot to a neighbour.
+    // Payload byte is ThornRot.GrowKind* (Spread = 0, Root = 1, Spike = 2).
+    public System.Action<Microsoft.Xna.Framework.Vector2, byte> OnThornGrow;
+
+    // Cosmetic: a thorn-infested block fractured or collapsed under rot.
+    // Payload byte is fracture stage (1..2 = cracking, ThornRot.CrumbleStageBreak = collapsed).
+    public System.Action<Microsoft.Xna.Framework.Vector2, TileType, byte> OnThornCrumble;
+
+    internal void NotifyThornGrow(int gtx, int gty, byte kind)
+        => OnThornGrow?.Invoke(CellCenter(gtx, gty), kind);
+
+    internal void NotifyThornCrumble(int gtx, int gty, TileType type, byte stage)
+        => OnThornCrumble?.Invoke(CellCenter(gtx, gty), type, stage);
 
     // Iteration view used by physics + drawing — only Growing nodes are physically
     // present in the world. Pending nodes live solely in the graph.
@@ -300,6 +395,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         var chunk = GetOrCreateChunk(pos);
         Generator.Generate(chunk);
         TerrainHash ^= ChunkHash(chunk);
+        WakeChunkFluids(chunk);
         return true;
     }
 
@@ -326,7 +422,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             for (int ty = 0; ty < Chunk.Size; ty++)
             {
                 ref var t = ref chunk.Tiles[tx, ty];
-                h ^= CellHash(chunk.ChunkPos, tx, ty, t.State, t.Type, t.Team);
+                h ^= CellHash(chunk.ChunkPos, tx, ty, t.State, t.Type, t.Team, t.Fluid);
             }
         return h;
     }
@@ -464,6 +560,13 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         => TryGet(new Point(gtx >> 4, gty >> 4), out var chunk)
            ? chunk.Tiles[gtx & 15, gty & 15].Type : TileType.Stone;
 
+    // Effective MaxHP of a cell, accounting for thorn infestation (-80% durability).
+    public float MaxHPFor(int gtx, int gty)
+        => TileDamage.MaxHPFor(GetCellType(gtx, gty), Rot.Has(gtx, gty));
+
+    public float MaxHPFor(int gtx, int gty, TileType type)
+        => TileDamage.MaxHPFor(type, Rot.Has(gtx, gty));
+
     // World-coord shim — kept for HandleBuildInput / tests / existing call sites.
     public bool TrySpawnSprout(float worldX, float worldY)
     {
@@ -489,14 +592,61 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         || Graph.TryGet(gtx + 1, gty,     out _)
         || Graph.TryGet(gtx,     gty - 1, out _);
 
+    // True when a newly-requested manual cell touching Solid terrain should still park
+    // as a Pending outline behind an earlier same-owner sprout rather than igniting off
+    // that surface out of order:
+    //   • Any adjacent same-owner Pending outline (extending an outline path into a
+    //     wall/floor must NOT ignite backwards from the far surface).
+    //   • Adjacent same-owner Growing sprout(s) that do NOT share any real solid face
+    //     with `solidFaces` (e.g. a 2-cell bridge contacting a far wall). Continuing
+    //     along the same floor/wall shares that solid face and starts Growing right away.
+    private bool ShouldDeferToEarlierSprout(int gtx, int gty, byte owner, SproutFaces solidFaces)
+    {
+        bool hasSameOwnerGrowing = false;
+        bool sharesSolidSurface = false;
+        foreach (var face in TileSproutNode.FaceOrder)
+        {
+            var o = TileSproutNode.FaceOffset(face);
+            if (!Graph.TryGet(gtx + o.X, gty + o.Y, out var nb)) continue;
+            if (nb.Owner != owner) continue;
+            if (nb.Status == TileSproutStatus.Pending) return true;
+            hasSameOwnerGrowing = true;
+            var shared = nb.Faces & solidFaces;
+            if (shared != SproutFaces.None && (SolidFaces(nb.Gtx, nb.Gty) & shared) != SproutFaces.None)
+                sharesSolidSurface = true;
+        }
+        return hasSameOwnerGrowing && !sharesSolidSurface;
+    }
+
+    // True when `ghost` still has a live (Pending or Growing) 4-neighbour placed
+    // earlier by the same owner. Keeps manual builds growing strictly in player
+    // placement order even on loops, hairpins, or paths contacting another surface.
+    private bool HasEarlierLiveNeighbour(TileSproutNode ghost)
+    {
+        foreach (var face in TileSproutNode.FaceOrder)
+        {
+            var o = TileSproutNode.FaceOffset(face);
+            if (!Graph.TryGet(ghost.Gtx + o.X, ghost.Gty + o.Y, out var nb)) continue;
+            if (nb.Owner == ghost.Owner && nb.PlaceOrder < ghost.PlaceOrder)
+                return true;
+        }
+        return false;
+    }
+
+    private SproutFaces AllowedSolidFaces(TileSproutNode ghost)
+        => SolidFaces(ghost.Gtx, ghost.Gty) & ~ghost.DeferredSolidFaces;
+
     // Request a tile at (gtx, gty). Returns the created node (Pending or Growing)
     // or null if the cell is already occupied / has nothing to grow from.
     //
     // If any 4-neighbour is Solid the cell starts Growing immediately, on *all*
-    // of its solid faces at once — one volume pushes out of each. Otherwise, if
-    // it touches an existing sprout (Pending or Growing) it becomes a Pending
-    // ghost and waits for a neighbour to solidify. With no neighbour of either
-    // kind there's nothing to build from and the request is rejected.
+    // of its solid faces at once — UNLESS it is continuing an unfinished same-owner
+    // sprout path onto a new surface (ShouldDeferToEarlierSprout), in which case it
+    // parks as a Pending outline with those pre-existing solid faces deferred so growth
+    // stays in player placement order instead of growing backwards from the far surface.
+    // Otherwise, if it touches an existing sprout (Pending or Growing) it becomes a
+    // Pending ghost and waits for earlier-ordered neighbours to solidify. With no
+    // neighbour of either kind there's nothing to build from and the request is rejected.
     //
     // Wave-tagged requests (avalanches) differ in ONE way: even with solid
     // support they park as a stamped Pending ghost until the schedule gate says
@@ -530,8 +680,25 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
                 parked.RequestTime = SproutClock;
                 parked.Owner       = owner;
                 parked.Source      = source;
+                parked.PlaceOrder  = ++_nextSproutOrder;
                 Waves.MarkCell(wave, gtx, gty);
                 return parked;
+            }
+            if (wave.IsNone && ShouldDeferToEarlierSprout(gtx, gty, owner, faces))
+            {
+                // Outline path made contact with a surface: park Pending and defer the
+                // pre-existing solid faces so blocks grow strictly in placement order
+                // instead of back-igniting from the contacted surface.
+                Crystals.Remove(gtx, gty);
+                var deferred = Graph.AddPending(chunkPos, tx, ty, gtx, gty);
+                deferred.Type               = type;
+                deferred.WaveId             = wave;
+                deferred.RequestTime        = SproutClock;
+                deferred.Owner              = owner;
+                deferred.Source             = source;
+                deferred.PlaceOrder         = ++_nextSproutOrder;
+                deferred.DeferredSolidFaces = faces;
+                return deferred;
             }
             var chunk = GetOrCreateChunk(chunkPos);
             var node = Graph.AddGrowing(chunkPos, tx, ty, gtx, gty,
@@ -541,6 +708,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             node.WaveId = wave;
             node.RequestTime = SproutClock;
             node.Owner  = owner;
+            node.PlaceOrder = ++_nextSproutOrder;
             WriteTile(chunk, tx, ty, TileState.Sprouting, type, node);
             StampPlaced(node);
             Waves.MarkCell(wave, gtx, gty);
@@ -560,6 +728,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         pending.RequestTime = SproutClock;
         pending.Owner       = owner;
         pending.Source      = source;
+        pending.PlaceOrder  = ++_nextSproutOrder;
         Waves.MarkCell(wave, gtx, gty);
         return pending;
     }
@@ -593,8 +762,9 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // held stroke along a surface — with no sprout node and at least one solid
     // 4-neighbour. The tile is harmless until its seed expires (TileSpikeSeeds: the
     // 1.0 s seed + 0.25 s flash telegraph). `team` is the placer's; the spike hurts
-    // every other team.
-    public bool TryRequestSpike(int gtx, int gty, int team)
+    // every other team. `rooting` thorns (the players' build gestures and the crystal wave)
+    // go on to rot the block they cling to (ThornRot); the rest are plain hazards.
+    public bool TryRequestSpike(int gtx, int gty, int team, bool rooting = false)
     {
         if (GetCellState(gtx, gty) != TileState.Empty) return false;
         if (Graph.TryGet(gtx, gty, out _)) return false;
@@ -603,6 +773,8 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         WriteTile(GetOrCreateChunk(chunkPos), tx, ty, TileState.Spike, TileType.Spike, null,
                   (byte)Math.Clamp(team, 0, Tile.MaxTeams - 1));
         SpikeSeeds.Set(gtx, gty, TerrainFrame);
+        if (rooting) Rot.OnThornPlaced(gtx, gty, TerrainFrame);
+        NotifyThornGrow(gtx, gty, ThornRot.GrowKindSpike);
         return true;
     }
 
@@ -658,8 +830,9 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         var chunk = GetOrCreateChunk(chunkPos);
         var node = Graph.AddGrowing(chunkPos, tx, ty, gtx, gty,
             faces, LifetimeFor(default, SproutSource.Paint));
-        node.Type  = type;
-        node.Owner = owner;
+        node.Type       = type;
+        node.Owner      = owner;
+        node.PlaceOrder = ++_nextSproutOrder;
         WriteTile(chunk, tx, ty, TileState.Sprouting, type, node);
         StampPlaced(node);
         OnTilePlaced?.Invoke(CellCenter(gtx, gty), type);
@@ -720,8 +893,12 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         BlockEater.Tick(this, TerrainFrame);
         // ── Root blight ── cancel player sprouts in zones, eat doomed player blocks.
         Blight.Tick(this, TerrainFrame);
+        // ── Thorn rot ── root, spread, eat (may break cells through DamageCell).
+        Rot.Tick(this, TerrainFrame);
         // Bleed stale partial build mass so the table stays bounded (see TileMassField).
         Mass.Tick(dt);
+        // ── Fluids ── one double-buffered step every Fluids.StepFrames (World/Fluids.cs).
+        Fluids.Tick(this, TerrainFrame);
 
         // Deferred cleanup from breaks (including Foam's, above): ghosts that are
         // no longer connected to anything that could ever support them.
@@ -754,11 +931,30 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
                 Graph.Remove(n);
             }
 
+            // Pass 1b — before any Pass 2 promotions query AllowedSolidFaces, mark any
+            // later-placed finalizing sprout (or a foreign-owner sprout beside an outline
+            // still waiting on its own earlier nodes) as a deferred face on adjacent
+            // earlier Pending outlines. Keeps promotion independent of `finalize` order
+            // and guarantees no later block ever promotes an outline backwards.
+            foreach (var n in finalize)
+            foreach (var face in TileSproutNode.FaceOrder)
+            {
+                var o = TileSproutNode.FaceOffset(face);
+                int cgtx = n.Gtx + o.X, cgty = n.Gty + o.Y;
+                if (!Graph.TryGet(cgtx, cgty, out var ghost)) continue;
+                if (ghost.Status != TileSproutStatus.Pending || !ghost.WaveId.IsNone) continue;
+                if (n.PlaceOrder > ghost.PlaceOrder
+                    || (n.Owner != ghost.Owner && HasEarlierLiveNeighbour(ghost)))
+                {
+                    ghost.DeferredSolidFaces |= TileSproutNode.FaceTowards(cgtx, cgty, n.Gtx, n.Gty);
+                }
+            }
+
             // Pass 2 — promote every ghost adjacent to a cell that just solidified.
             // O(4) per completed sprout, so no scan over the ghost set. Wave-tagged
-            // ghosts additionally wait for the schedule gate; a not-yet-due ghost
-            // stays Pending and the due-scan below picks it up when its time comes
-            // (its supporting neighbour is Solid by then, so SolidFaces finds it).
+            // ghosts additionally wait for the schedule gate; manual ghosts promote only
+            // forward in placement order (never backwards from a later-placed sprout, and
+            // never ahead of an earlier live same-owner neighbour).
             foreach (var n in finalize)
             foreach (var face in TileSproutNode.FaceOrder)
             {
@@ -768,10 +964,22 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
                 if (ghost.Status != TileSproutStatus.Pending) continue;
                 if (!WaveDue(ghost)) continue;
 
+                SproutFaces promoteFaces;
+                if (ghost.WaveId.IsNone)
+                {
+                    if (n.PlaceOrder > ghost.PlaceOrder) continue;
+                    if (HasEarlierLiveNeighbour(ghost)) continue;
+                    promoteFaces = AllowedSolidFaces(ghost);
+                }
+                else
+                {
+                    promoteFaces = SolidFaces(cgtx, cgty);
+                }
+
                 // Carry THIS parent's leftover: with per-source speeds a ring no longer
                 // shares one clock, so the ring-wide max would over-advance a slow
                 // neighbour's children.
-                if (!Graph.TryPromote(ghost, SolidFaces(cgtx, cgty),
+                if (!Graph.TryPromote(ghost, promoteFaces,
                                       LifetimeFor(ghost), MathF.Max(0f, n.Age - n.Lifetime)))
                     continue;
 
@@ -782,27 +990,45 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             }
         }
 
-        // Pass 3 — the avalanche due-scan (AVALANCHE_RIDING_V2 Part 3). Wave-tagged
-        // ghosts whose scheduled moment has arrived promote off whatever solid
-        // support exists NOW. This is the event-driven promotion's counterpart for
-        // ghosts that were parked (supported at request time) or that came due
-        // after their neighbour finalized. Linear over live ghosts, which only
-        // exist while something is building; iteration order is the Pending list's
-        // insertion order, deterministic and restore-preserved.
+        // Pass 3 — the avalanche due-scan (AVALANCHE_RIDING_V2 Part 3), plus fallback
+        // promotion for any manual Pending ghost whose blocking earlier neighbour was
+        // cancelled/pruned after another valid earlier parent had already solidified.
+        // Linear over live ghosts, which only exist while something is building;
+        // iteration order is the Pending list's insertion order, deterministic and
+        // restore-preserved.
         if (Graph.Pending.Count > 0)
         {
             _dueScratch.Clear();
             foreach (var g in Graph.Pending)
-                if (!g.WaveId.IsNone && WaveDue(g)) _dueScratch.Add(g);
+            {
+                if (!g.WaveId.IsNone)
+                {
+                    if (WaveDue(g)) _dueScratch.Add(g);
+                }
+                else if (!HasEarlierLiveNeighbour(g) && AllowedSolidFaces(g) != SproutFaces.None)
+                {
+                    _dueScratch.Add(g);
+                }
+            }
             foreach (var ghost in _dueScratch)
             {
-                // Start age carries how far past due this tick overran, mirroring
-                // pass 2's overshoot carry: growth is continuous against the schedule.
-                float late = MathF.Min(
-                    SproutClock - (ghost.RequestTime + MovementConfig.Current.AvalancheSurfaceLag), dt);
-                if (!Graph.TryPromote(ghost, SolidFaces(ghost.Gtx, ghost.Gty),
-                                      LifetimeFor(ghost), MathF.Max(0f, late)))
-                    continue;   // no solid support yet — stays pending for pass 2 / a later scan
+                if (ghost.Status != TileSproutStatus.Pending) continue;
+                if (!ghost.WaveId.IsNone)
+                {
+                    // Start age carries how far past due this tick overran, mirroring
+                    // pass 2's overshoot carry: growth is continuous against the schedule.
+                    float late = MathF.Min(
+                        SproutClock - (ghost.RequestTime + MovementConfig.Current.AvalancheSurfaceLag), dt);
+                    if (!Graph.TryPromote(ghost, SolidFaces(ghost.Gtx, ghost.Gty),
+                                          LifetimeFor(ghost), MathF.Max(0f, late)))
+                        continue;   // no solid support yet — stays pending for pass 2 / a later scan
+                }
+                else
+                {
+                    if (HasEarlierLiveNeighbour(ghost)) continue;
+                    if (!Graph.TryPromote(ghost, AllowedSolidFaces(ghost), LifetimeFor(ghost), 0f))
+                        continue;
+                }
 
                 var ghostChunk = GetOrCreateChunk(ghost.ChunkPos);
                 WriteTile(ghostChunk, ghost.Tx, ghost.Ty, TileState.Sprouting, ghost.Type, ghost);
@@ -881,6 +1107,13 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
                 var o = TileSproutNode.FaceOffset(face);
                 if (!Graph.TryGet(g.Gtx + o.X, g.Gty + o.Y, out var nb)) continue;
                 if (nb.Status != TileSproutStatus.Pending) continue;
+                // Manual outlines only inherit support forward in placement order, never
+                // backwards from a later-placed ghost or across a foreign owner while
+                // still waiting on their own earlier nodes.
+                if (nb.WaveId.IsNone
+                    && (g.PlaceOrder > nb.PlaceOrder
+                        || (g.Owner != nb.Owner && HasEarlierLiveNeighbour(nb))))
+                    continue;
                 if (reachable.Add((nb.Gtx, nb.Gty))) queue.Enqueue(nb);
             }
         }
@@ -889,6 +1122,20 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
 
         bool TouchesSupport(TileSproutNode g)
         {
+            if (g.WaveId.IsNone)
+            {
+                if (AllowedSolidFaces(g) != SproutFaces.None) return true;
+                foreach (var face in TileSproutNode.FaceOrder)
+                {
+                    var o = TileSproutNode.FaceOffset(face);
+                    if (Graph.TryGet(g.Gtx + o.X, g.Gty + o.Y, out var nb)
+                        && nb.Status == TileSproutStatus.Growing
+                        && nb.PlaceOrder < g.PlaceOrder
+                        && (nb.Owner == g.Owner || !HasEarlierLiveNeighbour(g)))
+                        return true;
+                }
+                return false;
+            }
             foreach (var face in TileSproutNode.FaceOrder)
             {
                 var o = TileSproutNode.FaceOffset(face);
@@ -917,6 +1164,11 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // damage is deferred — see DAMAGE_HURTBOX_PLAN.md). Returns true if the tile
     // crossed the break threshold and was cleared this call.
     public bool DamageCell(int gtx, int gty, float amount)
+        => DamageCell(gtx, gty, amount, Vector2.Zero, 0f);
+
+    // Overload carrying cosmetic break direction & hit intensity forwarded to
+    // OnTileBrokenImpact when this call breaks the tile. Does not affect sim state.
+    public bool DamageCell(int gtx, int gty, float amount, Vector2 impactDir, float impactIntensity = 0f)
     {
         var state = GetCellState(gtx, gty);
         // Raw tile damage (explosions, the siege lance, impacts — everything that is not an
@@ -929,15 +1181,15 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             return false;
         }
         if (state != TileState.Solid) return false;
-        // Lookup the cell's material type so TileDamage can compare accumulated damage
-        // against the per-type max HP (Sand ≈ 0.5, Dirt ≈ 1.0, Stone ≈ 2.0).
+        // Lookup the cell's material type and thorn-infestation state so TileDamage can
+        // compare accumulated damage against its effective max HP (-80% when infested).
         var type = GetCellType(gtx, gty);
         // ── Thorns ── a block with a thorn-patch spike on any face is reinforced. Every
         // tile damage source lands here, so none is exempt; hand-placed spikes aren't in
         // the patch table and don't reinforce.
         if (Thorns.Reinforces(gtx, gty)) amount *= ThornPatches.ReinforceDamageScale;
-        if (!Damage.ApplyDamage(gtx, gty, amount, type)) return false;
-        return BreakCell(gtx, gty);
+        if (!Damage.ApplyDamage(gtx, gty, amount, type, Rot.Has(gtx, gty))) return false;
+        return BreakCell(gtx, gty, impactDir, impactIntensity);
     }
 
     // Clear a Solid cell to Empty and drop any residual damage entry. Returns true
@@ -948,6 +1200,10 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // Standing/Crouched/WallSliding re-probe each frame and their CheckConditions
     // exits when the probe fails.
     public bool BreakCell(int gtx, int gty)
+        => BreakCell(gtx, gty, Vector2.Zero, 0f);
+
+    // Overload carrying cosmetic break direction & hit intensity for OnTileBrokenImpact.
+    public bool BreakCell(int gtx, int gty, Vector2 impactDir, float impactIntensity = 0f)
     {
         var (chunkPos, tx, ty) = GlobalCellToChunkLocal(gtx, gty);
         if (!_dict.TryGetValue(chunkPos, out var chunk)) return false;
@@ -959,7 +1215,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         if (chunk.Tiles[tx, ty].State == TileState.Sprouting)
         {
             var sproutType = CancelSproutCell(chunk, tx, ty, gtx, gty);
-            OnTileBroken?.Invoke(CellCenter(gtx, gty), sproutType);
+            NotifyTileBroken(CellCenter(gtx, gty), sproutType, impactDir, impactIntensity);
             return true;
         }
         if (!chunk.Tiles[tx, ty].IsSolid) return false;
@@ -974,6 +1230,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         Waves.ForgetCell(gtx, gty);
         BlockEater.Clear(gtx, gty);   // ── Block-eater ──
         Blight.Clear(gtx, gty);       // ── Root blight ──
+        Rot.Clear(gtx, gty);          // ── Thorn rot ──
         // Spikes clinging only to this cell fall with it (no refund: see TileSpikeSeeds).
         ClearOrphanedSpikesAround(gtx, gty);
         // Foam decay entry (if any) is invalidated by the break — without this,
@@ -983,8 +1240,18 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         // Sprouts growing out of this cell just lost that face (and are cancelled
         // if it was their last one); ghosts get swept next tick.
         DropSupportFor(gtx, gty);
-        OnTileBroken?.Invoke(CellCenter(gtx, gty), brokenType);
+        NotifyTileBroken(CellCenter(gtx, gty), brokenType, impactDir, impactIntensity);
         return true;
+    }
+
+    private void NotifyTileBroken(Vector2 center, TileType type, Vector2 impactDir, float impactIntensity)
+    {
+        OnTileBroken?.Invoke(center, type);
+        if (OnTileBrokenImpact == null) return;
+        float lenSq = impactDir.LengthSquared();
+        var dir = float.IsFinite(lenSq) && lenSq > 1e-6f ? impactDir / MathF.Sqrt(lenSq) : Vector2.Zero;
+        float intensity = float.IsFinite(impactIntensity) && impactIntensity > 0f ? impactIntensity : 0f;
+        OnTileBrokenImpact.Invoke(center, type, dir, intensity);
     }
 
     // The Sprouting half of BreakCell minus the OnTileBroken event: cancel the node, empty
@@ -1046,8 +1313,30 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         Waves.ForgetCell(gtx, gty);
         BlockEater.Clear(gtx, gty);   // ── Block-eater ──
         Blight.Clear(gtx, gty);       // ── Root blight ──
+        Rot.Clear(gtx, gty);          // ── Thorn rot ──
         if (state == TileState.Empty) { DropSupportFor(gtx, gty); ClearOrphanedSpikesAround(gtx, gty); }
         return true;
+    }
+
+    // Editor write for fluid cells (CreativeMode): placing fluid clears any solid block in
+    // the cell first and materializes the chunk if needed; clearing fluid (0) leaves solid
+    // blocks untouched. Returns true when anything in the cell changed.
+    public bool EditorSetFluid(int gtx, int gty, byte fluid)
+    {
+        var (chunkPos, tx, ty) = GlobalCellToChunkLocal(gtx, gty);
+        if (fluid == Fluid.None)
+        {
+            if (!_dict.TryGetValue(chunkPos, out var existing)) return false;
+            if (existing.Tiles[tx, ty].Fluid == Fluid.None) return false;
+            return SetCellFluid(gtx, gty, Fluid.None);
+        }
+
+        var chunk = GetOrCreateChunk(chunkPos);
+        bool changed = false;
+        if (!chunk.Tiles[tx, ty].State.IsOpen())
+            changed |= EditorSetCell(gtx, gty, TileState.Empty, chunk.Tiles[tx, ty].Type);
+        changed |= SetCellFluid(gtx, gty, fluid);
+        return changed;
     }
 
     // Queue a blast if the cell about to go Empty was charged. Called from BreakCell
@@ -1093,7 +1382,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             return k ^ (k >> 33);
         }
 
-        t ^= CellF(TerrainFrame, 0, SproutClock, 0x7F);
+        t ^= CellF(TerrainFrame, _nextSproutOrder, SproutClock, 0x7F);
 
         if (Damage.Damaged.Count > 0)
             foreach (var d in Damage.Damaged) t ^= CellF(d.Key.gtx, d.Key.gty, d.Value, 0x01);
@@ -1134,7 +1423,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             var s = growing[i];
             t ^= CellF(s.Gtx, s.Gty, s.Age,
                        0x05 ^ ((ulong)(byte)s.Type << 8) ^ ((ulong)(uint)s.WaveId.Index << 16)
-                            ^ ((ulong)(byte)s.Source << 48));
+                            ^ ((ulong)(byte)s.Source << 48) ^ ((ulong)(uint)s.PlaceOrder * 0x9E3779B1UL));
         }
         var pending = Graph.Pending;
         for (int i = 0; i < pending.Count; i++)
@@ -1142,7 +1431,8 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             var s = pending[i];
             t ^= CellF(s.Gtx, s.Gty, s.RequestTime,
                        0x06 ^ ((ulong)(byte)s.Type << 8) ^ ((ulong)(uint)s.WaveId.Index << 16)
-                            ^ ((ulong)(byte)s.Source << 48));
+                            ^ ((ulong)(byte)s.Source << 48) ^ ((ulong)(byte)s.DeferredSolidFaces << 56)
+                            ^ ((ulong)(uint)s.PlaceOrder * 0x9E3779B1UL));
         }
         if (Waves.CellEntries.Count > 0)
             foreach (var d in Waves.CellEntries)
@@ -1176,6 +1466,20 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
                 t ^= CellF(d.Key.gtx, d.Key.gty, (float)(c.HeartGtx * 73856093 ^ c.HeartGty * 19349663 ^ c.PlantFrame),
                            0x1E ^ ((ulong)c.Team << 8) ^ ((ulong)c.From << 12) ^ ((ulong)(uint)c.InfectedFrame << 16));
             }
+        if (Rot.Entries.Count > 0)
+            foreach (var d in Rot.Entries)
+            {
+                var c = d.Value;
+                t ^= CellF(d.Key.gtx, d.Key.gty, 0f,
+                           0x51 ^ ((ulong)c.Team << 8) ^ ((c.Loose ? 1UL : 0UL) << 12) ^ ((ulong)c.From << 13)
+                                ^ ((ulong)(uint)c.InfectedFrame * 0x9E3779B1UL)
+                                ^ ((ulong)(uint)c.NextSide * 0xC2B2AE35UL)
+                                ^ ((ulong)(uint)c.NextUp * 0x27D4EB2FUL)
+                                ^ ((ulong)(uint)c.SrcGtx * 0x165667B19E3779F9UL)
+                                ^ ((ulong)(uint)c.SrcGty * 0x85EBCA77C2B2AE63UL));
+            }
+        if (Rot.Roots.Count > 0)
+            foreach (var d in Rot.Roots) t ^= CellF(d.Key.gtx, d.Key.gty, 0f, 0x52 ^ ((ulong)(uint)d.Value << 16));
         if (Blight.Doomed.Count > 0)
             foreach (var d in Blight.Doomed)
                 t ^= CellF(d.Key.gtx, d.Key.gty, 0f, 0x2B ^ ((ulong)(uint)d.Value << 16));
@@ -1211,9 +1515,12 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         Ownership   = Ownership.Capture(),
         Thorns      = Thorns.Capture(),   // ── Thorns ──
         BlockEater  = BlockEater.Capture(),   // ── Block-eater ──
+        Rot         = Rot.Capture(),          // ── Thorn rot ──
         Blight      = Blight.Capture(),       // ── Root blight ──
+        FluidActive = Fluids.Capture(),
         SproutClock = SproutClock,
         TerrainFrame = TerrainFrame,
+        NextSproutOrder = _nextSproutOrder,
     };
 
     public void RestoreTerrain(TerrainSnapshot s)
@@ -1235,9 +1542,12 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         Ownership.Restore(s.Ownership);
         Thorns.Restore(s.Thorns);   // ── Thorns ──
         BlockEater.Restore(s.BlockEater);     // ── Block-eater ──
+        Rot.Restore(s.Rot);                   // ── Thorn rot ──
         Blight.Restore(s.Blight);             // ── Root blight ──
+        Fluids.Restore(s.FluidActive);   // after the rewind: reverted writes must not leave wakes behind
         SproutClock = s.SproutClock;
         TerrainFrame = s.TerrainFrame;
+        _nextSproutOrder = s.NextSproutOrder;
 
         // 3. Re-link tile→sprout refs. Every Growing node's cell is Sprouting at the
         //    restored frame (grid and graph were captured together), so this rebuilds
@@ -1252,16 +1562,18 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         _ghostsDirty = true;
     }
 
-    private void RevertTile(Point chunkPos, int tx, int ty, TileState prevState, TileType prevType, byte prevTeam)
+    private void RevertTile(Point chunkPos, int tx, int ty, TileState prevState, TileType prevType, byte prevTeam,
+                            byte prevFluid)
     {
         if (!_dict.TryGetValue(chunkPos, out var chunk)) return;
         ref var t = ref chunk.Tiles[tx, ty];
-        TerrainHash ^= CellHash(chunkPos, tx, ty, t.State, t.Type, t.Team);
+        TerrainHash ^= CellHash(chunkPos, tx, ty, t.State, t.Type, t.Team, t.Fluid);
         t.State  = prevState;
         t.Type   = prevType;
         t.Team   = prevTeam;
+        t.Fluid  = prevFluid;
         t.Sprout = null;   // re-linked in RestoreTerrain step 3 if this cell is Sprouting
-        TerrainHash ^= CellHash(chunkPos, tx, ty, prevState, prevType, prevTeam);
+        TerrainHash ^= CellHash(chunkPos, tx, ty, prevState, prevType, prevTeam, prevFluid);
     }
 
     // ── Full dense capture (in-game recorder) ───────────────────────────────────
@@ -1279,6 +1591,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             var state = new TileState[Chunk.Size * Chunk.Size];
             var type  = new TileType[Chunk.Size * Chunk.Size];
             var team  = new byte[Chunk.Size * Chunk.Size];
+            byte[] fluid = null;
             for (int tx = 0; tx < Chunk.Size; tx++)
                 for (int ty = 0; ty < Chunk.Size; ty++)
                 {
@@ -1286,8 +1599,10 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
                     state[i] = tiles[tx, ty].State;
                     type[i]  = tiles[tx, ty].Type;
                     team[i]  = tiles[tx, ty].Team;
+                    if (tiles[tx, ty].Fluid != 0)
+                        (fluid ??= new byte[Chunk.Size * Chunk.Size])[i] = tiles[tx, ty].Fluid;
                 }
-            chunks[idx++] = new DenseTerrainCapture.ChunkCells { Pos = kv.Key, State = state, Type = type, Team = team };
+            chunks[idx++] = new DenseTerrainCapture.ChunkCells { Pos = kv.Key, State = state, Type = type, Team = team, Fluid = fluid };
         }
         return new DenseTerrainCapture { Chunks = chunks };
     }
@@ -1322,6 +1637,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
                     t.State  = cc.State[i];
                     t.Type   = cc.Type[i];
                     t.Team   = cc.Team?[i] ?? 0;
+                    t.Fluid  = cc.Fluid?[i] ?? 0;
                     t.Sprout = null;
                 }
         }

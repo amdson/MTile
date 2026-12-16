@@ -9,58 +9,227 @@
 
 <div id="canvasHolder" style="
     background: #000;
-    margin:0%;
+    margin: 0;
     position: fixed;
-    top: 0px;
-    right: 0px;
-    bottom: 0px;
-    left: 0px;
-    width:100vw;
-    height:100vh;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
 ">
-    <canvas id="theCanvas" style="touch-action:none;"></canvas>
+    <canvas id="theCanvas" tabindex="0" style="touch-action: none; outline: none;"></canvas>
 </div>
 
 @if (_phase == Phase.Playing && !_bootDone)
 {
     <div class="mtile-lobby">
-        <div class="mtile-panel">
+        <div class="mtile-panel mtile-boot-panel">
             <h1>MTile</h1>
-            <p class="mtile-hint">Loading&hellip; first boot takes a few seconds
-               (the tab may briefly freeze — that's normal).</p>
+            <div class="mtile-spinner-row">
+                <span class="mtile-spinner" aria-hidden="true"></span>
+                <span>Loading <strong>@StageLabel</strong>&hellip;</span>
+            </div>
+            <p class="mtile-hint">The first load takes longer.</p>
         </div>
     </div>
 }
 
-@if (_phase == Phase.Playing && _bootDone && _peerLost && !_overlayDismissed)
+@if (_phase == Phase.Playing && _bootDone)
 {
-    <div class="mtile-overlay">
-        <div class="mtile-panel mtile-overlay-panel">
-            <h2 class="mtile-bad">The other player disconnected</h2>
-            <p class="mtile-hint">Your @PeerNoun's connection closed, so the match can't continue.
-               Reload to return to the lobby and start a new one.</p>
-            <div class="mtile-row">
-                <a class="mtile-btn" href="">Back to lobby</a>
-                <button class="mtile-btn mtile-btn-quiet" @onclick="DismissOverlay">Dismiss</button>
+    @if (_resultShown)
+    {
+        @ResultOverlay
+    }
+    else if (_qm == Qm.Found)
+    {
+        <div class="mtile-overlay"
+             @onmousedown:stopPropagation="true"
+             @onpointerdown:stopPropagation="true"
+             @onclick:stopPropagation="true">
+            <div class="mtile-panel mtile-overlay-panel" role="dialog" aria-modal="true">
+                <h2>Quick match</h2>
+                @QmFoundCard
             </div>
         </div>
+    }
+    else if (_peerLost && !_overlayDismissed)
+    {
+        <div class="mtile-overlay"
+             @onmousedown:stopPropagation="true"
+             @onpointerdown:stopPropagation="true"
+             @onclick:stopPropagation="true">
+            <div class="mtile-panel mtile-overlay-panel" role="dialog" aria-modal="true">
+                <h2 class="mtile-bad">The other player disconnected</h2>
+                @if (_qm == Qm.InMatch)
+                {
+                    <p class="mtile-hint">This match doesn't change anyone's record.</p>
+                }
+                <div class="mtile-row">
+                    <button class="mtile-btn mtile-btn-primary" @onclick="ReturnToLobby">Back to lobby</button>
+                    <button class="mtile-btn mtile-btn-quiet" @onclick="DismissOverlay">Dismiss</button>
+                </div>
+            </div>
+        </div>
+    }
+    else if (_desyncDetected && !_desyncDismissed)
+    {
+        <div class="mtile-overlay"
+             @onmousedown:stopPropagation="true"
+             @onpointerdown:stopPropagation="true"
+             @onclick:stopPropagation="true">
+            <div class="mtile-panel mtile-overlay-panel" role="dialog" aria-modal="true">
+                <h2 class="mtile-bad">Match out of sync</h2>
+                <p class="mtile-hint">The two games no longer match, so this one can't continue.</p>
+                <div class="mtile-row">
+                    <button class="mtile-btn mtile-btn-primary" @onclick="ReturnToLobby">Back to lobby</button>
+                    <button class="mtile-btn" @onclick="CopyDiagnosticsAsync">
+                        @(_copiedKey == "diag" ? "Copied!" : "Copy diagnostics")
+                    </button>
+                    <button class="mtile-btn mtile-btn-quiet" @onclick="DismissDesyncOverlay">Dismiss</button>
+                </div>
+                @if (!string.IsNullOrEmpty(_copyHint))
+                {
+                    <p class="mtile-hint">@_copyHint</p>
+                }
+            </div>
+        </div>
+    }
+    else if (_showHelpModal)
+    {
+        <div class="mtile-overlay"
+             @onclick="CloseHelpModal"
+             @onmousedown:stopPropagation="true"
+             @onpointerdown:stopPropagation="true">
+            <div class="mtile-panel mtile-overlay-panel mtile-help-panel"
+                 role="dialog" aria-modal="true"
+                 @onclick:stopPropagation="true">
+                <div class="mtile-modal-head">
+                    <h2>Controls</h2>
+                    <button class="mtile-btn mtile-btn-quiet mtile-btn-sm" @onclick="CloseHelpModal">Close (Esc)</button>
+                </div>
+                @ControlsSheet
+            </div>
+        </div>
+    }
+
+    @if (_matchView.Active && !_resultShown)
+    {
+        @Scoreboard
+    }
+
+    @if (_qmWarmup)
+    {
+        <div class="mtile-warmup" @onmousedown:stopPropagation="true" @onpointerdown:stopPropagation="true">
+            <span class="mtile-tag">bot</span>
+            <span>Warm-up vs bot &middot; not counted</span>
+            @if (_qm is Qm.Searching or Qm.Connecting or Qm.Handshaking)
+            {
+                <span class="mtile-hud-pill" id="qm-status">
+                    <span class="mtile-spinner mtile-spinner-xs" aria-hidden="true"></span>
+                    @QmStatusText&hellip; @Clock(QmElapsedS)
+                </span>
+                <button class="mtile-banner-btn" id="qm-cancel" @onclick="CancelQuickMatch">Cancel</button>
+            }
+            else if (_qm == Qm.Off)
+            {
+                @if (!string.IsNullOrEmpty(_qmNotice)) { <span class="mtile-muted">@_qmNotice</span> }
+                <button class="mtile-banner-btn" id="qm-search-again" @onclick="QmSearchAgain">Search again</button>
+            }
+            @if (_qm == Qm.Searching && !string.IsNullOrEmpty(_qmNotice))
+            {
+                <span class="mtile-muted">@_qmNotice</span>
+            }
+        </div>
+    }
+
+    @if (!_peerLost && !_resultShown)
+    {
+        @if (_desyncDetected && _desyncDismissed)
+        {
+            <div class="mtile-banner mtile-banner-bad"
+                 @onmousedown:stopPropagation="true" @onpointerdown:stopPropagation="true">
+                <span>Out of sync since frame @_desyncFrame</span>
+                <button class="mtile-banner-btn" @onclick="ReturnToLobby">Back to lobby</button>
+            </div>
+        }
+        else if (_peerInterrupted)
+        {
+            <div class="mtile-banner"
+                 @onmousedown:stopPropagation="true" @onpointerdown:stopPropagation="true">
+                <span>Reconnecting&hellip;</span>
+                <button class="mtile-banner-btn" @onclick="ReturnToLobby">Leave</button>
+            </div>
+        }
+        else if (_peerStalled)
+        {
+            <div class="mtile-banner"
+                 @onmousedown:stopPropagation="true" @onpointerdown:stopPropagation="true">
+                <span>Waiting for your @PeerNoun&hellip;</span>
+                <button class="mtile-banner-btn" @onclick="ReturnToLobby">Leave</button>
+            </div>
+        }
+        else if (IsOnline && _tabUnfocused)
+        {
+            <div class="mtile-banner mtile-banner-info"
+                 @onmousedown:stopPropagation="true" @onpointerdown:stopPropagation="true">
+                <span>Click the game to keep playing</span>
+            </div>
+        }
+    }
+
+    <!-- Unobtrusive bottom-right utility pill: stays inside the bottom 46px margin below
+         the gameplay area and never overlaps HudRenderer (top-left/top-right/bottom-left). -->
+    <div class="mtile-hudbar"
+         @onmousedown:stopPropagation="true"
+         @onpointerdown:stopPropagation="true"
+         @onclick:stopPropagation="true">
+        @if (IsOnline)
+        {
+            <span class="mtile-hud-pill mtile-net-@ConnectionTone">
+                <span class="mtile-dot mtile-dot-@ConnectionTone" aria-hidden="true"></span>
+                <span>@ConnectionLabel</span>
+            </span>
+        }
+        <button class="mtile-hud-btn" @onclick="ToggleMute">
+            @(_audioMuted ? "Muted" : "Sound")
+        </button>
+        <button class="mtile-hud-btn" @onclick="ToggleHelpModal">
+            Controls
+        </button>
+        <button class="mtile-hud-btn mtile-hud-btn-quiet" @onclick="ReturnToLobby">
+            Lobby
+        </button>
     </div>
-}
-else if (_phase == Phase.Playing && _bootDone && _peerInterrupted && !_peerLost)
-{
-    <div class="mtile-banner">Connection to the other player interrupted &mdash; trying to recover&hellip;</div>
 }
 
 @if (_phase != Phase.Playing)
 {
     <div class="mtile-lobby">
         <div class="mtile-panel">
-            <h1>MTile</h1>
+            <div class="mtile-header">
+                <div>
+                    <h1>MTile</h1>
+                </div>
+                <span class="mtile-build-badge">
+                    Build @LobbyHello.BuildId
+                </span>
+            </div>
 
             @switch (_phase)
             {
+                case Phase.Menu when QmSearchingUi:
+                    @QmSearchPanel
+                    break;
+
                 case Phase.Menu:
-                    <h2>Stage</h2>
+                    @if (_signalReady) { @AccountStrip }
+                    @QuickMatchBox
+
+                    <div class="mtile-section-head">
+                        <h2>Custom game</h2>
+                        <span class="mtile-selected-pill">
+                            @StageLabel
+                            <span class="mtile-tag @(IsCoop ? "mtile-tag-coop" : IsDuel ? "mtile-tag-duel" : "")">@StageBadgeText</span>
+                        </span>
+                    </div>
                     <div class="mtile-stages">
                         @foreach (var st in LobbyStages.All)
                         {
@@ -68,141 +237,229 @@ else if (_phase == Phase.Playing && _bootDone && _peerInterrupted && !_peerLost)
                             <button class="mtile-stage @(pick.Name == _stage ? "mtile-stage-on" : "")"
                                     aria-pressed="@(pick.Name == _stage ? "true" : "false")"
                                     @onclick="() => _stage = pick.Name">
-                                <span class="mtile-stage-name">@pick.Label</span>
-                                <span class="mtile-tag @(pick.Coop ? "mtile-tag-coop" : "")">@(pick.Coop ? "co-op" : "versus")</span>
+                                <div class="mtile-stage-top">
+                                    <span class="mtile-stage-name">@pick.Label</span>
+                                    <span class="mtile-tag @(pick.Coop ? "mtile-tag-coop" : pick.Duel ? "mtile-tag-duel" : "")">
+                                        @(pick.Coop ? "co-op" : pick.Duel ? "1v1 duel" : "versus")
+                                    </span>
+                                </div>
+                                @if (!string.IsNullOrEmpty(pick.Summary))
+                                {
+                                    <div class="mtile-stage-desc">@pick.Summary</div>
+                                }
                             </button>
                         }
                     </div>
-                    <p class="mtile-hint">
-                        @if (IsCoop)
-                        {
-                            <text>Play it solo, or host / join to team up with a partner. </text>
-                        }
-                        else
-                        {
-                            <text>Play it solo, or host / join a two-player match. </text>
-                        }
-                        The host picks the stage; matches connect peer-to-peer.
-                    </p>
-                    <p class="mtile-botrow">
-                        <label for="mtile-bot">P2 AI (solo only):</label>
-                        <select id="mtile-bot" class="mtile-select" @bind="_bot">
-                            @foreach (var b in BotChoices)
+
+                    <div class="mtile-cta-box">
+                        <div class="mtile-row">
+                            <button class="mtile-btn" id="solo-start" @onclick="StartSolo">Solo</button>
+                            @if (_signalReady)
                             {
-                                <option value="@b.Name">@b.Label</option>
+                                <button class="mtile-btn mtile-btn-accent" @onclick="StartHost">Host</button>
+                                <button class="mtile-btn mtile-btn-accent" @onclick="ChooseJoinCode">Join</button>
                             }
-                        </select>
-                    </p>
-                    <p class="mtile-botrow">
-                        <label for="mtile-sharp">Sharp rendering (high-DPI screens; turn off if it runs slowly):</label>
-                        <input id="mtile-sharp" type="checkbox" checked="@_sharp" @onchange="OnSharpChanged" />
-                    </p>
-                    <div class="mtile-row">
-                        <button class="mtile-btn" @onclick="StartSolo">Solo</button>
-                        @if (_signalReady)
-                        {
-                            <button class="mtile-btn" @onclick="StartHost">Host</button>
-                            <button class="mtile-btn" @onclick="ChooseJoinCode">Join</button>
-                        }
+                            <button class="mtile-btn mtile-btn-quiet" @onclick="ToggleLobbyControls">
+                                @(_showLobbyControls ? "Hide controls" : "Controls")
+                            </button>
+                        </div>
                     </div>
-                    @if (!_signalReady)
+
+                    @if (_showLobbyControls)
                     {
-                        <p class="mtile-hint">Room codes are unavailable (no Firebase config) —
-                           use the manual blob exchange: copy one blob each way, no server.</p>
+                        <div class="mtile-card mtile-controls-card">
+                            @ControlsSheet
+                        </div>
                     }
-                    <div class="mtile-row">
-                        <button class="mtile-btn mtile-btn-quiet" @onclick="StartHostManual">Host (manual)</button>
-                        <button class="mtile-btn mtile-btn-quiet" @onclick="ChooseJoinManual">Join (manual)</button>
+
+                    <div class="mtile-options-grid">
+                        <label class="mtile-option" for="mtile-bot">
+                            <span>Solo opponent</span>
+                            <select id="mtile-bot" class="mtile-select" @bind="_bot">
+                                @foreach (var b in BotChoices)
+                                {
+                                    <option value="@b.Name">@b.Label</option>
+                                }
+                            </select>
+                        </label>
+                        <label class="mtile-option mtile-option-check" for="mtile-sharp">
+                            <input id="mtile-sharp" type="checkbox" checked="@_sharp" @onchange="OnSharpChanged" />
+                            <span>Sharp rendering <span class="mtile-muted">(turn off if slow)</span></span>
+                        </label>
+                    </div>
+
+                    <div class="mtile-manual-bar">
+                        <span class="mtile-hint">
+                            @if (!_signalReady)
+                            {
+                                <text>Room codes are unavailable. Connect by copy and paste:</text>
+                            }
+                            else
+                            {
+                                <text>Connect without a room code:</text>
+                            }
+                        </span>
+                        <div class="mtile-row mtile-row-tight">
+                            <button class="mtile-btn mtile-btn-quiet mtile-btn-sm" @onclick="StartHostManual">Host (manual)</button>
+                            <button class="mtile-btn mtile-btn-quiet mtile-btn-sm" @onclick="ChooseJoinManual">Join (manual)</button>
+                        </div>
                     </div>
                     break;
 
                 case Phase.HostGathering:
-                    <p class="mtile-hint">Gathering network candidates&hellip;</p>
-                    break;
-
-                case Phase.HostShowCode:
-                    @StageLine
-                    <h2>Room code</h2>
-                    <div class="mtile-code">@_roomCode</div>
-                    <p class="mtile-hint">Send the code (or the invite link) to your @PeerNoun.
-                       Waiting for them to join&hellip;</p>
+                    @if (_isHost || _stageKnown) { @StageLine }
+                    <div class="mtile-spinner-row">
+                        <span class="mtile-spinner" aria-hidden="true"></span>
+                        <span>Setting up&hellip;</span>
+                    </div>
                     <div class="mtile-row">
-                        <button class="mtile-btn" @onclick="() => Copy(JoinUrl)">Copy invite link</button>
-                        <button class="mtile-btn" @onclick="() => Copy(_roomCode)">Copy code</button>
                         <button class="mtile-btn mtile-btn-quiet" @onclick="BackToMenu">Cancel</button>
                     </div>
                     break;
 
+                case Phase.HostShowCode:
+                    @StageLine
+                    <div class="mtile-card">
+                        <h2>Room code</h2>
+                        <div class="mtile-code">@_roomCode</div>
+                        <p class="mtile-hint">Send the code or the link to your @PeerNoun.</p>
+                        <div class="mtile-row">
+                            <button class="mtile-btn mtile-btn-primary" @onclick='() => CopyAsync("link", JoinUrl)'>
+                                @(_copiedKey == "link" ? "Copied!" : "Copy invite link")
+                            </button>
+                            <button class="mtile-btn" @onclick='() => CopyAsync("code", _roomCode)'>
+                                @(_copiedKey == "code" ? "Copied!" : "Copy code")
+                            </button>
+                            <button class="mtile-btn mtile-btn-quiet" @onclick="BackToMenu">Cancel</button>
+                        </div>
+                        @if (!string.IsNullOrEmpty(_copyHint))
+                        {
+                            <p class="mtile-hint">@_copyHint</p>
+                        }
+                    </div>
+                    break;
+
                 case Phase.JoinEnterCode:
-                    <h2>Enter the host's room code</h2>
-                    <input class="mtile-codein" @bind="_enteredCode" @bind:event="oninput"
-                           maxlength="8" spellcheck="false" autocapitalize="characters"
-                           placeholder="e.g. K7Q2M" />
-                    <div class="mtile-row">
-                        <button class="mtile-btn" @onclick="JoinWithCode">Join</button>
-                        <button class="mtile-btn mtile-btn-quiet" @onclick="BackToMenu">Cancel</button>
+                    <div class="mtile-card">
+                        @if (_deepLinkedRoom)
+                        {
+                            <p class="mtile-invite-pill">Joining room <strong>@_enteredCode</strong></p>
+                        }
+                        <h2>Enter the room code</h2>
+                        <input class="mtile-codein"
+                               @bind="_enteredCode"
+                               @bind:event="oninput"
+                               @onkeydown="OnJoinCodeKeyDown"
+                               maxlength="128"
+                               spellcheck="false"
+                               autocomplete="off"
+                               autocapitalize="characters"
+                               placeholder="e.g. K7Q2M" />
+                        <div class="mtile-row">
+                            <button class="mtile-btn mtile-btn-primary" @onclick="JoinWithCode">Join</button>
+                            <button class="mtile-btn mtile-btn-quiet" @onclick="BackToMenu">Cancel</button>
+                        </div>
                     </div>
                     break;
 
                 case Phase.HostShowOffer:
                     @StageLine
-                    <h2>1. Send this offer to your @PeerNoun</h2>
-                    <textarea class="mtile-blob" readonly>@_offerBlob</textarea>
-                    <div class="mtile-row">
-                        <button class="mtile-btn" @onclick="() => Copy(_offerBlob)">Copy offer</button>
-                    </div>
+                    <div class="mtile-card">
+                        <h2>1. Send this text to your @PeerNoun</h2>
+                        <textarea class="mtile-blob" readonly>@_offerBlob</textarea>
+                        <div class="mtile-row">
+                            <button class="mtile-btn" @onclick='() => CopyAsync("offer", _offerBlob)'>
+                                @(_copiedKey == "offer" ? "Copied!" : "Copy offer")
+                            </button>
+                        </div>
 
-                    <h2>2. Paste their answer here</h2>
-                    <textarea class="mtile-blob" @bind="_pastedAnswer" @bind:event="oninput"
-                              placeholder="paste the answer blob"></textarea>
-                    <div class="mtile-row">
-                        <button class="mtile-btn" @onclick="HostConnect">Connect</button>
-                        <button class="mtile-btn mtile-btn-quiet" @onclick="BackToMenu">Cancel</button>
+                        <h2>2. Paste their reply</h2>
+                        <textarea class="mtile-blob" @bind="_pastedAnswer" @bind:event="oninput"></textarea>
+                        <div class="mtile-row">
+                            <button class="mtile-btn mtile-btn-primary" @onclick="HostConnect">Connect</button>
+                            <button class="mtile-btn mtile-btn-quiet" @onclick="BackToMenu">Cancel</button>
+                        </div>
+                        @if (!string.IsNullOrEmpty(_copyHint))
+                        {
+                            <p class="mtile-hint">@_copyHint</p>
+                        }
                     </div>
                     break;
 
                 case Phase.JoinPasteOffer:
-                    <h2>1. Paste the host's offer</h2>
-                    <textarea class="mtile-blob" @bind="_pastedOffer" @bind:event="oninput"
-                              placeholder="paste the offer blob"></textarea>
-                    <div class="mtile-row">
-                        <button class="mtile-btn" @onclick="JoinCreateAnswer">Create answer</button>
-                        <button class="mtile-btn mtile-btn-quiet" @onclick="BackToMenu">Cancel</button>
+                    <div class="mtile-card">
+                        <h2>1. Paste the host's text</h2>
+                        <textarea class="mtile-blob" @bind="_pastedOffer" @bind:event="oninput"></textarea>
+                        <div class="mtile-row">
+                            <button class="mtile-btn mtile-btn-primary" @onclick="JoinCreateAnswer">Create answer</button>
+                            <button class="mtile-btn mtile-btn-quiet" @onclick="BackToMenu">Cancel</button>
+                        </div>
                     </div>
                     break;
 
                 case Phase.JoinShowAnswer:
                     @StageLine
-                    <h2>2. Send this answer back to the host</h2>
-                    <textarea class="mtile-blob" readonly>@_answerBlob</textarea>
-                    <div class="mtile-row">
-                        <button class="mtile-btn" @onclick="() => Copy(_answerBlob)">Copy answer</button>
+                    <div class="mtile-card">
+                        <h2>2. Send this reply to the host</h2>
+                        <textarea class="mtile-blob" readonly>@_answerBlob</textarea>
+                        <div class="mtile-row">
+                            <button class="mtile-btn mtile-btn-primary" @onclick='() => CopyAsync("answer", _answerBlob)'>
+                                @(_copiedKey == "answer" ? "Copied!" : "Copy answer")
+                            </button>
+                            <button class="mtile-btn mtile-btn-quiet" @onclick="BackToMenu">Cancel</button>
+                        </div>
+                        <div class="mtile-spinner-row mtile-spinner-subtle">
+                            <span class="mtile-spinner" aria-hidden="true"></span>
+                            <span>Waiting for the host to connect&hellip;</span>
+                        </div>
+                        @if (!string.IsNullOrEmpty(_copyHint))
+                        {
+                            <p class="mtile-hint">@_copyHint</p>
+                        }
                     </div>
-                    <p class="mtile-hint">Waiting for the host&hellip;</p>
                     break;
 
                 case Phase.Connecting:
                     @if (_isHost || _stageKnown) { @StageLine }
-                    <p class="mtile-hint">Connecting&hellip;</p>
+                    <div class="mtile-spinner-row">
+                        <span class="mtile-spinner" aria-hidden="true"></span>
+                        <span>Connecting&hellip;</span>
+                    </div>
+                    <div class="mtile-row">
+                        <button class="mtile-btn mtile-btn-quiet" @onclick="BackToMenu">Cancel</button>
+                    </div>
                     break;
 
                 case Phase.Handshaking:
                     @StageLine
-                    <p class="mtile-hint">Connected &mdash; agreeing on match settings&hellip;</p>
+                    <div class="mtile-spinner-row">
+                        <span class="mtile-spinner" aria-hidden="true"></span>
+                        <span>Connected. Starting&hellip;</span>
+                    </div>
+                    <div class="mtile-row">
+                        <button class="mtile-btn mtile-btn-quiet" @onclick="BackToMenu">Cancel</button>
+                    </div>
                     break;
 
                 case Phase.Failed:
-                    <h2 class="mtile-bad">@_failTitle</h2>
-                    <pre class="mtile-error">@_error</pre>
-                    <div class="mtile-row">
-                        <a class="mtile-btn" href="">Reload</a>
+                    <div class="mtile-card mtile-card-error">
+                        <h2 class="mtile-bad">@_failTitle</h2>
+                        <pre class="mtile-error">@_error</pre>
+                        <div class="mtile-row">
+                            @if (_game == null && !_versionMismatch)
+                            {
+                                <button class="mtile-btn mtile-btn-primary" @onclick="BackToMenu">Back to lobby</button>
+                            }
+                            <button class="mtile-btn @(_versionMismatch || _game != null ? "mtile-btn-primary" : "mtile-btn-quiet")"
+                                    @onclick="ReturnToLobby">Reload</button>
+                        </div>
                     </div>
                     break;
             }
 
             @if (_phase != Phase.Failed && !string.IsNullOrEmpty(_error))
             {
-                <p class="mtile-bad">@_error</p>
+                <p class="mtile-error-inline">@_error</p>
             }
         </div>
     </div>
@@ -213,81 +470,643 @@ else if (_phase == Phase.Playing && _bootDone && _peerInterrupted && !_peerLost)
     private RenderFragment StageLine => __builder =>
     {
         <p class="mtile-stageline">Stage: <strong>@StageLabel</strong>
-            <span class="mtile-tag @(IsCoop ? "mtile-tag-coop" : "")">@(IsCoop ? "co-op" : "versus")</span>
+            <span class="mtile-tag @(IsCoop ? "mtile-tag-coop" : IsDuel ? "mtile-tag-duel" : "")">@StageBadgeText</span>
             @if (!_isHost) { <span class="mtile-hint"> &middot; chosen by the host</span> }
         </p>
+    };
+
+    // ── account strip (signed-out / choose a name / signed in) ──
+    private RenderFragment AccountStrip => __builder =>
+    {
+        <div class="mtile-account" id="account-strip">
+            @if (!SignedInGoogle)
+            {
+                <span class="mtile-muted" id="account-guest">Playing as a guest.</span>
+                <button class="mtile-btn mtile-btn-sm" id="account-signin" disabled="@_accountBusy"
+                        @onclick="SignInGoogleAsync">Sign in with Google</button>
+                <span class="mtile-muted">to keep a record</span>
+            }
+            else if (NeedsUsername)
+            {
+                <div class="mtile-account-name-form">
+                    <strong>Choose a username</strong>
+                    <span class="mtile-muted">3 to 16 letters, numbers or underscores. Others see it as name#TAG.</span>
+                    <div class="mtile-row mtile-row-tight">
+                        <input class="mtile-textin" id="account-name-input" maxlength="16" spellcheck="false"
+                               autocomplete="off" @bind="_nameDraft" @bind:event="oninput" @onkeydown="OnNameKeyDown" />
+                        <button class="mtile-btn mtile-btn-sm mtile-btn-primary" id="account-name-save"
+                                disabled="@_accountBusy" @onclick="SaveNameAsync">Save</button>
+                        <button class="mtile-btn mtile-btn-sm mtile-btn-quiet" id="account-signout"
+                                disabled="@_accountBusy" @onclick="SignOutAsync">Sign out</button>
+                    </div>
+                </div>
+            }
+            else
+            {
+                <strong id="account-name">@DisplayName(_account.Name, _account.Tag)</strong>
+                <span class="mtile-muted" id="account-record" title="wins-losses-draws">
+                    @_account.Wins-@_account.Losses-@_account.Draws@(_account.Unfinished > 0 ? $" · {_account.Unfinished} unfinished" : "")
+                </span>
+                <span class="mtile-muted" id="account-elo"
+                      title="@(_account.Games < ProvisionalGames ? "Provisional until 10 counted games" : "Rating")">
+                    Rating @EloText(_account.Elo, _account.Games)
+                </span>
+                <span class="mtile-account-actions">
+                    <button class="mtile-btn mtile-btn-sm mtile-btn-quiet" id="account-rename"
+                            disabled="@(_accountBusy || !CanRenameNow)"
+                            title="@(CanRenameNow ? "Change your username" : $"You can change it again on {RenameAllowedAt?.ToLocalTime():MMM d}")"
+                            @onclick="StartRename">Rename</button>
+                    <button class="mtile-btn mtile-btn-sm mtile-btn-quiet" id="account-signout"
+                            disabled="@_accountBusy" @onclick="SignOutAsync">Sign out</button>
+                    <button class="mtile-btn mtile-btn-sm mtile-btn-quiet" id="account-delete"
+                            disabled="@_accountBusy" @onclick="() => { _confirmDelete = true; _renaming = false; }">Delete account</button>
+                </span>
+                @if (_renaming)
+                {
+                    <div class="mtile-row mtile-row-tight mtile-account-sub">
+                        <input class="mtile-textin" id="account-name-input" maxlength="16" spellcheck="false"
+                               autocomplete="off" @bind="_nameDraft" @bind:event="oninput" @onkeydown="OnNameKeyDown" />
+                        <button class="mtile-btn mtile-btn-sm mtile-btn-primary" id="account-name-save"
+                                disabled="@_accountBusy" @onclick="SaveNameAsync">Save</button>
+                        <button class="mtile-btn mtile-btn-sm mtile-btn-quiet" @onclick="CancelRename">Cancel</button>
+                        <span class="mtile-muted">You can change it once every 30 days.</span>
+                    </div>
+                }
+                @if (_confirmDelete)
+                {
+                    <div class="mtile-row mtile-row-tight mtile-account-sub mtile-account-danger">
+                        <span>Delete your username, record and rating? This can't be undone.</span>
+                        <button class="mtile-btn mtile-btn-sm mtile-btn-danger" id="account-delete-confirm"
+                                disabled="@_accountBusy" @onclick="DeleteAccountAsync">Delete</button>
+                        <button class="mtile-btn mtile-btn-sm mtile-btn-quiet" id="account-delete-cancel"
+                                @onclick="() => _confirmDelete = false">Cancel</button>
+                    </div>
+                }
+            }
+            @if (!string.IsNullOrEmpty(_accountError))
+            {
+                <p class="mtile-error-inline" id="account-error">@_accountError</p>
+            }
+        </div>
+    };
+
+    // ── Quick Match + Play a bot (the menu's primary actions) ──
+    private RenderFragment QuickMatchBox => __builder =>
+    {
+        <div class="mtile-cta-box mtile-qm-box">
+            <div class="mtile-row mtile-row-flush">
+                @if (_signalReady)
+                {
+                    <button class="mtile-btn mtile-btn-primary mtile-btn-lg" id="qm-start" @onclick="StartQuickMatch">Quick Match</button>
+                }
+                <button class="mtile-btn @(_signalReady ? "" : "mtile-btn-primary mtile-btn-lg")" id="qm-play-bot"
+                        aria-expanded="@(_showBotPicker ? "true" : "false")" @onclick="ToggleBotPicker">Play a bot</button>
+            </div>
+            @if (_signalReady)
+            {
+                <p class="mtile-hint mtile-qm-note">Island, first to 3 KOs. Your opponent can see your IP address.</p>
+                @if (!HasUsername)
+                {
+                    <p class="mtile-hint mtile-qm-note">Results only count when both players are signed in.</p>
+                }
+            }
+            @if (!string.IsNullOrEmpty(_qmNotice))
+            {
+                <p class="mtile-hint mtile-qm-note" id="qm-notice">@_qmNotice</p>
+            }
+            @if (_showBotPicker)
+            {
+                <div class="mtile-row" id="qm-bot-levels">
+                    @foreach (var lvl in BotLevels)
+                    {
+                        var l = lvl;
+                        <button class="mtile-btn mtile-btn-accent" id="qm-bot-@l.Key" @onclick="() => PlayBot(l.Bot, l.Label)">@l.Label</button>
+                    }
+                    <button class="mtile-btn mtile-btn-quiet mtile-btn-sm" @onclick="() => _showAllBots = !_showAllBots">
+                        @(_showAllBots ? "Fewer" : "More")
+                    </button>
+                </div>
+                @if (_showAllBots)
+                {
+                    <div class="mtile-row">
+                        <select class="mtile-select" id="qm-bot-all" @bind="_morebot">
+                            @foreach (var b in BotChoices)
+                            {
+                                if (b.Name.Length == 0) continue;
+                                <option value="@b.Name">@b.Label</option>
+                            }
+                        </select>
+                        <button class="mtile-btn mtile-btn-accent" id="qm-bot-all-play" @onclick="PlayMoreBot">Play</button>
+                    </div>
+                }
+                <p class="mtile-hint mtile-qm-note">Island, first to 3 KOs. Doesn't count toward your record.</p>
+            }
+        </div>
+    };
+
+    // ── searching screen (no warm-up running) ──
+    private RenderFragment QmSearchPanel => __builder =>
+    {
+        <div class="mtile-card mtile-qm-search">
+            <h2>Quick match</h2>
+            @if (_qm == Qm.Found)
+            {
+                @QmFoundCard
+            }
+            else
+            {
+                <div class="mtile-spinner-row" id="qm-status">
+                    <span class="mtile-spinner" aria-hidden="true"></span>
+                    <span>@QmStatusText&hellip;</span>
+                    <span class="mtile-muted" id="qm-elapsed">@Clock(QmElapsedS)</span>
+                </div>
+                @if (!string.IsNullOrEmpty(_qmNotice))
+                {
+                    <p class="mtile-hint" id="qm-notice">@_qmNotice</p>
+                }
+                @if (_qm == Qm.Searching && QmElapsedS >= QmSuggestBotAfterS)
+                {
+                    <div class="mtile-qm-suggest">
+                        <p class="mtile-hint">Nobody yet. Play a bot and you'll switch over when someone joins.</p>
+                        <div class="mtile-row">
+                            <button class="mtile-btn mtile-btn-primary" id="qm-bot" @onclick="StartWarmup">Fight a bot while you wait</button>
+                            <button class="mtile-btn mtile-btn-quiet" id="qm-cancel" @onclick="CancelQuickMatch">Cancel</button>
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <div class="mtile-row">
+                        <button class="mtile-btn mtile-btn-quiet" id="qm-cancel" @onclick="CancelQuickMatch">Cancel</button>
+                        @if (_qm == Qm.Searching)
+                        {
+                            <button class="mtile-btn" id="qm-bot" @onclick="StartWarmup">Fight a bot while you wait</button>
+                        }
+                    </div>
+                }
+                <p class="mtile-hint">Your opponent can see your IP address.</p>
+            }
+        </div>
+    };
+
+    private RenderFragment QmFoundCard => __builder =>
+    {
+        <p class="mtile-qm-found" id="qm-status">Opponent found: <strong id="qm-opponent">@QmOppName</strong>
+            @if (QmOppRating.Length > 0) { <span class="mtile-muted"> (@QmOppRating)</span> }
+        </p>
+        <p class="mtile-qm-countdown" id="qm-countdown">Starting in @_qmCountdown</p>
+    };
+
+    // ── in-match scoreboard (P1 left, P2 right) ──
+    private RenderFragment Scoreboard => __builder =>
+    {
+        <div class="mtile-score" id="qm-score" @onmousedown:stopPropagation="true" @onpointerdown:stopPropagation="true">
+            <span class="mtile-score-name @(LocalIndex == 0 ? "mtile-score-me" : "")">@P1Name</span>
+            <span class="mtile-score-kos" id="qm-score-kos">@_matchView.KosP1 &ndash; @_matchView.KosP2</span>
+            <span class="mtile-score-name @(LocalIndex == 1 ? "mtile-score-me" : "")">@P2Name</span>
+            <span class="mtile-score-time" id="qm-score-time">@Clock(Math.Max(0, _matchView.SecondsLeft))</span>
+            @if (_qm == Qm.InMatch && _qmOpen != null)
+            {
+                <span class="mtile-tag @(_qmOpen.Ranked ? "mtile-tag-duel" : "")" id="qm-rank"
+                      title="@(_qmOpen.Ranked ? "Counts toward both records" : _qmOpen.Reason)">
+                    @(_qmOpen.Ranked ? "ranked" : "casual")
+                </span>
+            }
+        </div>
+        @if (_qm == Qm.InMatch && _qmOpen != null && !_qmOpen.Ranked && !string.IsNullOrEmpty(_qmOpen.Reason))
+        {
+            <div class="mtile-score-reason" id="qm-rank-reason">@_qmOpen.Reason</div>
+        }
+    };
+
+    // ── result overlay ──
+    private RenderFragment ResultOverlay => __builder =>
+    {
+        <div class="mtile-overlay"
+             @onmousedown:stopPropagation="true"
+             @onpointerdown:stopPropagation="true"
+             @onclick:stopPropagation="true">
+            <div class="mtile-panel mtile-overlay-panel" role="dialog" aria-modal="true" id="qm-result">
+                <h2 id="qm-result-headline">@ResultHeadline</h2>
+                <p class="mtile-result-score">
+                    @P1Name <strong>@_matchView.KosP1 &ndash; @_matchView.KosP2</strong> @P2Name
+                </p>
+                <p class="mtile-hint" id="qm-result-record">@RecordLine</p>
+                @if (IsOnline && _peerLost)
+                {
+                    <p class="mtile-hint" id="qm-peer-left">Your opponent left.</p>
+                }
+                else if (IsOnline && _peerWantsRematch && !_wantRematch)
+                {
+                    <p class="mtile-hint mtile-good" id="qm-peer-rematch">Your opponent wants a rematch.</p>
+                }
+                else if (_wantRematch)
+                {
+                    <p class="mtile-hint" id="qm-rematch-wait">Waiting for your opponent to agree&hellip;</p>
+                }
+                <div class="mtile-row">
+                    @if (IsOnline)
+                    {
+                        @if (CanRematch)
+                        {
+                            <button class="mtile-btn mtile-btn-primary" id="qm-rematch" disabled="@_wantRematch"
+                                    @onclick="RequestRematch">Rematch</button>
+                        }
+                    }
+                    else
+                    {
+                        <button class="mtile-btn mtile-btn-primary" id="qm-rematch" @onclick="PlayBotAgain">Play again</button>
+                    }
+                    <button class="mtile-btn @(IsOnline && CanRematch ? "" : "mtile-btn-primary")" id="qm-lobby"
+                            @onclick="ReturnToLobby">Back to lobby</button>
+                </div>
+            </div>
+        </div>
+    };
+
+    private RenderFragment ControlsSheet => __builder =>
+    {
+        <div class="mtile-controls-grid">
+            <div class="mtile-ctrl-group">
+                <h3>Movement</h3>
+                <div class="mtile-ctrl-row"><kbd>A</kbd> <kbd>D</kbd> / <kbd>&larr;</kbd> <kbd>&rarr;</kbd><span>Move</span></div>
+                <div class="mtile-ctrl-row"><kbd>W</kbd> <kbd>S</kbd> / <kbd>&uarr;</kbd> <kbd>&darr;</kbd><span>Climb / Ledge / Aim</span></div>
+                <div class="mtile-ctrl-row"><kbd>Space</kbd><span>Jump (hold for height)</span></div>
+            </div>
+            <div class="mtile-ctrl-group">
+                <h3>Combat</h3>
+                <div class="mtile-ctrl-row"><kbd>LMB</kbd> / <kbd>J</kbd><span>Tap: Slash combo</span></div>
+                <div class="mtile-ctrl-row"><kbd>LMB hold + swipe</kbd><span>Directional Stab</span></div>
+                <div class="mtile-ctrl-row"><kbd>Shift</kbd><span>Guard / Timed Parry</span></div>
+                <div class="mtile-ctrl-row"><kbd>LMB</kbd> (charged)<span>Guard Retaliate</span></div>
+            </div>
+            <div class="mtile-ctrl-group">
+                <h3>Terrain &amp; Plants</h3>
+                <div class="mtile-ctrl-row"><kbd>RMB</kbd> / <kbd>I</kbd><span>Paint blocks / Plant seed</span></div>
+                <div class="mtile-ctrl-row"><kbd>Shift + RMB</kbd><span>Place solid block</span></div>
+                <div class="mtile-ctrl-row"><kbd>LMB hold + RMB</kbd><span>Burst</span></div>
+                <div class="mtile-ctrl-row"><kbd>1</kbd>&ndash;<kbd>5</kbd> &amp; <kbd>F</kbd><span>Materials / Toggle Seeds</span></div>
+            </div>
+            <div class="mtile-ctrl-group">
+                <h3>Utility</h3>
+                <div class="mtile-ctrl-row"><kbd>M</kbd><span>Mute / unmute audio</span></div>
+                <div class="mtile-ctrl-row"><kbd>`</kbd><span>Toggle debug stats</span></div>
+                <div class="mtile-ctrl-row"><kbd>Esc</kbd><span>Return to lobby</span></div>
+            </div>
+        </div>
     };
 }
 
 <style>
     .mtile-lobby {
         position: fixed; inset: 0; z-index: 10;
-        background: #111; color: #eee;
-        font-family: system-ui, sans-serif;
-        display: flex; align-items: center; justify-content: center;
-        overflow: auto;
+        background: radial-gradient(circle at 50% 18%, #182230 0%, #0e1116 68%);
+        color: #eef2f7;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        display: flex; align-items: flex-start; justify-content: center;
+        overflow-y: auto;
+        padding: 1.4rem 1rem 2rem;
+        box-sizing: border-box;
     }
-    .mtile-panel { width: min(46rem, 92vw); padding: 1.5rem 0; }
-    .mtile-panel h1 { margin: 0 0 0.75rem 0; font-size: 2rem; letter-spacing: 0.06em; }
-    .mtile-panel h2 { margin: 1.1rem 0 0.4rem 0; font-size: 0.95rem; font-weight: 600; color: #9cf; }
-    .mtile-hint { color: #999; font-size: 0.9rem; line-height: 1.4; margin: 0.5rem 0; }
-    .mtile-row { display: flex; gap: 0.6rem; margin: 0.6rem 0; flex-wrap: wrap; }
+    .mtile-panel {
+        width: min(52rem, 100%);
+        margin: auto 0;
+    }
+    .mtile-boot-panel {
+        width: min(30rem, 100%);
+        background: rgba(21, 27, 36, 0.94);
+        border: 1px solid #2b384b;
+        border-radius: 10px;
+        padding: 1.5rem 1.7rem;
+        box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+    }
+    .mtile-header {
+        display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem;
+        margin-bottom: 0.9rem;
+    }
+    .mtile-panel h1 {
+        margin: 0; font-size: 2rem; font-weight: 700; letter-spacing: 0.06em; color: #f6f9fc;
+    }
+    .mtile-subtitle {
+        margin: 0.15rem 0 0; font-size: 0.85rem; color: #8c9bb0;
+    }
+    .mtile-build-badge {
+        font: 500 0.72rem ui-monospace, SFMono-Regular, Menlo, monospace;
+        color: #8c9bb0; background: rgba(255, 255, 255, 0.04);
+        border: 1px solid #283241; border-radius: 999px;
+        padding: 0.25rem 0.65rem; white-space: nowrap;
+    }
+    .mtile-section-head {
+        display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
+        margin: 0.6rem 0 0.5rem;
+    }
+    .mtile-panel h2 {
+        margin: 0; font-size: 0.92rem; font-weight: 600;
+        text-transform: uppercase; letter-spacing: 0.08em; color: #84c0ff;
+    }
+    .mtile-selected-pill {
+        font-size: 0.85rem; color: #d6e0ec; font-weight: 600;
+        display: inline-flex; align-items: center; gap: 0.4rem;
+    }
+    .mtile-hint { color: #96a4b8; font-size: 0.88rem; line-height: 1.45; margin: 0.45rem 0; }
+    .mtile-muted { color: #7e8da3; font-size: 0.82rem; }
+    .mtile-row { display: flex; gap: 0.55rem; margin: 0.7rem 0 0.2rem; flex-wrap: wrap; align-items: center; }
+    .mtile-row-tight { margin: 0.25rem 0 0; }
+
     .mtile-btn {
-        background: #222; color: #eee; border: 1px solid #444; border-radius: 4px;
-        padding: 0.5rem 1.1rem; font: inherit; font-size: 0.95rem; cursor: pointer;
-        text-decoration: none; display: inline-block;
+        background: #202937; color: #eef2f7; border: 1px solid #38475e; border-radius: 6px;
+        padding: 0.52rem 1.15rem; font: 600 0.92rem/1.2 system-ui, -apple-system, sans-serif;
+        cursor: pointer; text-decoration: none; display: inline-flex; align-items: center;
+        gap: 0.4rem; transition: background 0.12s, border-color 0.12s, transform 0.08s;
     }
-    .mtile-btn:hover { background: #2c2c2c; border-color: #666; }
-    .mtile-btn-quiet { color: #999; }
+    .mtile-btn:hover { background: #293548; border-color: #556b8c; }
+    .mtile-btn:active { transform: translateY(1px); }
+    .mtile-btn-primary {
+        background: #2563a6; border-color: #4c90db; color: #fff;
+    }
+    .mtile-btn-primary:hover { background: #2d74c2; border-color: #77b5f8; }
+    .mtile-btn-accent {
+        background: #1d354f; border-color: #3d6b9c; color: #d9ecff;
+    }
+    .mtile-btn-accent:hover { background: #244466; border-color: #5e95cf; }
+    .mtile-btn-quiet { background: transparent; border-color: #2e394a; color: #9aa8bc; font-weight: 500; }
+    .mtile-btn-quiet:hover { background: rgba(255, 255, 255, 0.05); color: #dce4f0; border-color: #465770; }
+    .mtile-btn-sm { padding: 0.35rem 0.8rem; font-size: 0.82rem; }
+
+    .mtile-card {
+        background: rgba(20, 26, 35, 0.88);
+        border: 1px solid #293547;
+        border-radius: 8px;
+        padding: 1.05rem 1.2rem;
+        margin: 0.7rem 0;
+    }
+    .mtile-card h2 { margin: 0.1rem 0 0.45rem; }
+    .mtile-card h2 + textarea, .mtile-card textarea + .mtile-row + h2 { margin-top: 0.9rem; }
+    .mtile-card-error { border-color: #6b2b31; background: rgba(36, 18, 22, 0.9); }
+
+    .mtile-cta-box {
+        background: rgba(22, 29, 40, 0.82);
+        border: 1px solid #293547;
+        border-radius: 8px;
+        padding: 0.85rem 1rem 0.95rem;
+        margin: 0.8rem 0 0.7rem;
+    }
+    .mtile-cta-hint { margin-top: 0; }
+
+    .mtile-stages {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(14.5rem, 1fr));
+        gap: 0.5rem;
+    }
+    .mtile-stage {
+        text-align: left;
+        background: rgba(20, 26, 35, 0.85);
+        color: #eef2f7;
+        border: 1px solid #273242;
+        border-radius: 7px;
+        padding: 0.6rem 0.75rem;
+        font: inherit;
+        cursor: pointer;
+        transition: border-color 0.12s, background 0.12s;
+    }
+    .mtile-stage:hover { border-color: #4b617d; background: #1c2533; }
+    .mtile-stage-on {
+        border-color: #6ab0ff;
+        background: linear-gradient(180deg, #1d2e42 0%, #172333 100%);
+        box-shadow: 0 0 0 1px rgba(106, 176, 255, 0.25);
+    }
+    .mtile-stage-top {
+        display: flex; align-items: center; justify-content: space-between; gap: 0.4rem;
+    }
+    .mtile-stage-name { font-weight: 600; font-size: 0.94rem; }
+    .mtile-stage-desc {
+        margin-top: 0.28rem; font-size: 0.76rem; line-height: 1.32; color: #8c9bb0;
+    }
+    .mtile-stage-on .mtile-stage-desc { color: #b5c7dc; }
+
+    .mtile-tag {
+        font-size: 0.64rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em;
+        border: 1px solid #8a6d4b; color: #f6c989; background: rgba(246, 201, 137, 0.08);
+        border-radius: 4px; padding: 0.08rem 0.35rem; white-space: nowrap;
+    }
+    .mtile-tag-duel {
+        border-color: #4d88c4; color: #95ccff; background: rgba(149, 204, 255, 0.1);
+    }
+    .mtile-tag-coop {
+        border-color: #4c9c77; color: #8fe8bc; background: rgba(143, 232, 188, 0.1);
+    }
+
+    .mtile-options-grid {
+        display: flex; flex-wrap: wrap; gap: 0.75rem 1.4rem; align-items: center;
+        margin: 0.65rem 0; font-size: 0.88rem; color: #c7d2e0;
+    }
+    .mtile-option { display: inline-flex; align-items: center; gap: 0.45rem; }
+    .mtile-option-check { cursor: pointer; }
+    .mtile-select {
+        background: #171e29; color: #eef2f7; border: 1px solid #324156;
+        border-radius: 5px; padding: 0.32rem 0.55rem; font: inherit;
+    }
+
+    .mtile-manual-bar {
+        margin-top: 0.85rem; padding-top: 0.7rem; border-top: 1px solid #222b38;
+        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem;
+    }
+    .mtile-manual-bar .mtile-hint { margin: 0; font-size: 0.8rem; }
+
     .mtile-blob {
-        width: 100%; height: 7rem; box-sizing: border-box; resize: vertical;
-        background: #1b1b1b; color: #ddd; border: 1px solid #333; border-radius: 4px;
-        padding: 0.5rem; font-family: ui-monospace, monospace; font-size: 0.75rem;
-        word-break: break-all;
+        width: 100%; height: 6.5rem; box-sizing: border-box; resize: vertical;
+        background: #121720; color: #d6e0ec; border: 1px solid #2e3b4f; border-radius: 6px;
+        padding: 0.55rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.75rem; word-break: break-all;
     }
     .mtile-code {
-        font: 700 2.4rem ui-monospace, monospace; letter-spacing: 0.35em;
-        color: #9cf; margin: 0.4rem 0; user-select: all;
+        font: 700 2.5rem/1.15 ui-monospace, SFMono-Regular, Menlo, monospace;
+        letter-spacing: 0.35em; color: #84c0ff; margin: 0.45rem 0 0.6rem;
+        user-select: all;
     }
     .mtile-codein {
-        width: 12rem; box-sizing: border-box; text-transform: uppercase;
-        background: #1b1b1b; color: #ddd; border: 1px solid #333; border-radius: 4px;
-        padding: 0.5rem; font-family: ui-monospace, monospace; font-size: 1.2rem;
-        letter-spacing: 0.2em;
+        width: min(18rem, 100%); box-sizing: border-box; text-transform: uppercase;
+        background: #121720; color: #eef2f7; border: 1px solid #3a4c66; border-radius: 6px;
+        padding: 0.55rem 0.75rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 1.25rem; letter-spacing: 0.18em;
     }
-    .mtile-bad, .mtile-panel h2.mtile-bad { color: #f77; }
-    .mtile-stages { display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: 0.5rem; }
-    .mtile-stage {
-        text-align: left; background: #1b1b1b; color: #eee; border: 1px solid #333;
-        border-radius: 4px; padding: 0.55rem 0.7rem; font: inherit; cursor: pointer;
+    .mtile-codein:focus, .mtile-blob:focus { outline: 2px solid #59a1f5; outline-offset: 1px; }
+    .mtile-invite-pill {
+        margin: 0 0 0.65rem; padding: 0.4rem 0.7rem; border-radius: 5px;
+        background: rgba(76, 144, 219, 0.14); border: 1px solid #3d6b9c;
+        color: #c2e0ff; font-size: 0.86rem;
     }
-    .mtile-stage:hover { border-color: #666; }
-    .mtile-stage-on { border-color: #9cf; background: #1d2630; }
-    .mtile-stage-name { font-weight: 600; margin-right: 0.4rem; }
-    .mtile-tag {
-        font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.06em;
-        border: 1px solid #a86; color: #fc9; border-radius: 3px; padding: 0 0.3rem;
-    }
-    .mtile-tag-coop { border-color: #6a8; color: #9fc; }
-    .mtile-stageline { margin: 0.4rem 0; }
-    .mtile-botrow { margin: 0.6rem 0; }
-    .mtile-select {
-        margin-left: 0.4rem; background: #1b1b1b; color: #eee; border: 1px solid #333;
-        border-radius: 4px; padding: 0.3rem 0.5rem; font: inherit;
-    }
-    .mtile-overlay {
-        position: fixed; inset: 0; z-index: 20; background: rgba(0, 0, 0, 0.72); color: #eee;
-        font-family: system-ui, sans-serif; display: flex; align-items: center; justify-content: center;
-    }
-    .mtile-overlay-panel { background: #161616; border: 1px solid #333; border-radius: 6px; padding: 1.2rem 1.4rem; }
-    .mtile-banner {
-        position: fixed; top: 0.6rem; left: 50%; transform: translateX(-50%); z-index: 20;
-        background: rgba(40, 30, 10, 0.9); color: #fc9; border: 1px solid #a86; border-radius: 4px;
-        padding: 0.35rem 0.8rem; font: 0.85rem system-ui, sans-serif;
+
+    .mtile-stageline { margin: 0.45rem 0 0.6rem; font-size: 0.94rem; }
+    .mtile-bad, .mtile-panel h2.mtile-bad { color: #ff8088; }
+    .mtile-error-inline {
+        margin: 0.65rem 0 0; padding: 0.55rem 0.8rem; border-radius: 6px;
+        background: rgba(180, 40, 55, 0.16); border: 1px solid #7d2f38;
+        color: #ff9ea4; font-size: 0.88rem;
     }
     .mtile-error {
-        white-space: pre-wrap; word-break: break-word; color: #f99;
-        background: #1b1b1b; border: 1px solid #333; border-radius: 4px;
-        padding: 0.6rem; max-height: 40vh; overflow: auto; font-size: 0.75rem;
+        white-space: pre-wrap; word-break: break-word; color: #ffb3b8;
+        background: #131720; border: 1px solid #3b2a2f; border-radius: 6px;
+        padding: 0.7rem; max-height: 40vh; overflow: auto;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.78rem;
     }
+    .mtile-mono-meta {
+        font: 500 0.75rem ui-monospace, SFMono-Regular, Menlo, monospace;
+        color: #93a2b8; background: #11161f; border: 1px solid #263142;
+        border-radius: 5px; padding: 0.45rem 0.65rem; word-break: break-all;
+    }
+
+    .mtile-spinner-row {
+        display: inline-flex; align-items: center; gap: 0.6rem;
+        font-size: 0.96rem; color: #dbe6f5; margin: 0.5rem 0;
+    }
+    .mtile-spinner-subtle { font-size: 0.86rem; color: #96a4b8; margin-top: 0.75rem; }
+    .mtile-spinner {
+        width: 16px; height: 16px; flex: 0 0 auto;
+        border: 2px solid rgba(132, 192, 255, 0.25);
+        border-top-color: #7cc0ff; border-radius: 50%;
+        animation: mtile-spin 0.8s linear infinite;
+    }
+
+    .mtile-controls-card { margin-top: 0.4rem; }
+    .mtile-controls-grid {
+        display: grid; grid-template-columns: repeat(auto-fit, minmax(11.5rem, 1fr));
+        gap: 0.8rem 1rem;
+    }
+    .mtile-ctrl-group h3 {
+        margin: 0 0 0.4rem; font-size: 0.78rem; text-transform: uppercase;
+        letter-spacing: 0.07em; color: #84c0ff;
+    }
+    .mtile-ctrl-row {
+        display: flex; align-items: baseline; gap: 0.35rem; flex-wrap: wrap;
+        font-size: 0.8rem; color: #c7d2e0; margin: 0.28rem 0;
+    }
+    .mtile-ctrl-row span { color: #9aa9be; margin-left: 0.15rem; }
+    .mtile-ctrl-row kbd {
+        background: #111720; color: #eef2f7; border: 1px solid #35455c;
+        border-bottom-width: 2px; border-radius: 4px; padding: 0.06rem 0.36rem;
+        font: 600 0.72rem ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    .mtile-overlay {
+        position: fixed; inset: 0; z-index: 25;
+        background: rgba(6, 9, 14, 0.76);
+        backdrop-filter: blur(2px);
+        color: #eef2f7;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        display: flex; align-items: center; justify-content: center;
+        padding: 1rem; box-sizing: border-box;
+    }
+    .mtile-overlay-panel {
+        width: min(34rem, 100%);
+        background: #151c26; border: 1px solid #314056; border-radius: 10px;
+        padding: 1.25rem 1.45rem;
+        box-shadow: 0 20px 56px rgba(0, 0, 0, 0.65);
+    }
+    .mtile-help-panel { width: min(44rem, 100%); }
+    .mtile-modal-head {
+        display: flex; align-items: center; justify-content: space-between;
+        margin-bottom: 0.8rem;
+    }
+
+    .mtile-banner {
+        position: fixed; top: 0.65rem; left: 50%; transform: translateX(-50%); z-index: 20;
+        background: rgba(38, 28, 12, 0.94); color: #ffd48a; border: 1px solid #9e7434;
+        border-radius: 6px; padding: 0.4rem 0.8rem;
+        font: 500 0.84rem system-ui, -apple-system, sans-serif;
+        display: inline-flex; align-items: center; gap: 0.65rem;
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+        max-width: 92vw;
+    }
+    .mtile-banner-bad {
+        background: rgba(48, 16, 22, 0.95); color: #ffb3ba; border-color: #a83c48;
+    }
+    .mtile-banner-info {
+        background: rgba(18, 28, 42, 0.92); color: #b9d9ff; border-color: #3d638f;
+    }
+    .mtile-banner-btn {
+        background: rgba(255, 255, 255, 0.1); color: inherit; border: 1px solid currentColor;
+        border-radius: 4px; padding: 0.18rem 0.55rem; font: 600 0.78rem system-ui, sans-serif;
+        cursor: pointer; white-space: nowrap;
+    }
+    .mtile-banner-btn:hover { background: rgba(255, 255, 255, 0.18); }
+
+    .mtile-hudbar {
+        position: fixed; right: 0.65rem; bottom: 0.55rem; z-index: 15;
+        display: inline-flex; align-items: center; gap: 0.35rem;
+        font-family: system-ui, -apple-system, sans-serif;
+        user-select: none; -webkit-user-select: none;
+    }
+    .mtile-hud-pill, .mtile-hud-btn {
+        background: rgba(14, 19, 27, 0.78);
+        color: #cfd9e6;
+        border: 1px solid rgba(110, 138, 175, 0.28);
+        border-radius: 5px;
+        padding: 0.24rem 0.55rem;
+        font: 500 0.74rem/1.2 system-ui, -apple-system, sans-serif;
+        display: inline-flex; align-items: center; gap: 0.35rem;
+        backdrop-filter: blur(3px);
+    }
+    .mtile-hud-btn { cursor: pointer; }
+    .mtile-hud-btn:hover {
+        background: rgba(28, 39, 55, 0.92); border-color: rgba(132, 192, 255, 0.55); color: #fff;
+    }
+    .mtile-hud-btn-quiet { color: #95a5bc; }
+.mtile-row-flush { margin-top: 0; }
+    .mtile-btn-lg { padding: 0.7rem 1.6rem; font-size: 1.05rem; }
+    .mtile-btn-danger { background: #6b1f28; border-color: #a83c48; color: #ffe3e6; }
+    .mtile-btn-danger:hover { background: #82262f; border-color: #c95561; }
+    .mtile-btn:disabled { opacity: 0.55; cursor: default; }
+    .mtile-qm-note { margin: 0.35rem 0 0; font-size: 0.82rem; }
+    .mtile-qm-found { font-size: 1.05rem; margin: 0.4rem 0; }
+    .mtile-qm-countdown { font-size: 1.6rem; font-weight: 700; color: #84c0ff; margin: 0.2rem 0 0.4rem; }
+    .mtile-qm-suggest {
+        margin-top: 0.6rem; padding: 0.6rem 0.8rem; border-radius: 6px;
+        background: rgba(76, 144, 219, 0.12); border: 1px solid #3d6b9c;
+    }
+    .mtile-good { color: #8fe8bc; }
+    .mtile-account {
+        display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.8rem;
+        font-size: 0.88rem; color: #d6e0ec; margin: 0 0 0.4rem;
+    }
+    .mtile-account-actions { display: inline-flex; gap: 0.35rem; margin-left: auto; }
+    .mtile-account-sub { flex-basis: 100%; font-size: 0.84rem; }
+    .mtile-account-danger { color: #ffb3ba; }
+    .mtile-account-name-form { display: flex; flex-direction: column; gap: 0.2rem; flex-basis: 100%; }
+    .mtile-account .mtile-error-inline { flex-basis: 100%; margin-top: 0.3rem; }
+    .mtile-textin {
+        background: #121720; color: #eef2f7; border: 1px solid #3a4c66; border-radius: 6px;
+        padding: 0.35rem 0.6rem; font: inherit; width: 12rem;
+    }
+    .mtile-textin:focus { outline: 2px solid #59a1f5; outline-offset: 1px; }
+    .mtile-spinner-xs { width: 10px; height: 10px; border-width: 2px; }
+    .mtile-warmup {
+        position: fixed; left: 50%; bottom: 0.55rem; transform: translateX(-50%); z-index: 16;
+        display: inline-flex; align-items: center; gap: 0.5rem; max-width: 70vw;
+        background: rgba(14, 19, 27, 0.85); color: #cfd9e6;
+        border: 1px solid rgba(110, 138, 175, 0.35); border-radius: 6px;
+        padding: 0.25rem 0.6rem; font: 500 0.78rem/1.2 system-ui, -apple-system, sans-serif;
+    }
+    .mtile-score {
+        position: fixed; top: 0.5rem; left: 50%; transform: translateX(-50%); z-index: 14;
+        display: inline-flex; align-items: center; gap: 0.6rem;
+        background: rgba(14, 19, 27, 0.82); color: #e6edf6;
+        border: 1px solid rgba(110, 138, 175, 0.35); border-radius: 6px;
+        padding: 0.3rem 0.8rem; font: 500 0.86rem/1.2 system-ui, -apple-system, sans-serif;
+        user-select: none; -webkit-user-select: none; white-space: nowrap;
+    }
+    .mtile-score-me { color: #95ccff; font-weight: 700; }
+    .mtile-score-kos { font-size: 1.05rem; font-weight: 700; }
+    .mtile-score-time { color: #96a4b8; font-variant-numeric: tabular-nums; }
+    .mtile-score-reason {
+        position: fixed; top: 2.6rem; left: 50%; transform: translateX(-50%); z-index: 14;
+        color: #96a4b8; font: 0.74rem system-ui, sans-serif; white-space: nowrap;
+    }
+    .mtile-score ~ .mtile-banner { top: 3.3rem; }
+    .mtile-result-score { font-size: 1.05rem; margin: 0.4rem 0; }
+    .mtile-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+    .mtile-dot-good { background: #4ade80; box-shadow: 0 0 6px rgba(74, 222, 128, 0.6); }
+    .mtile-dot-mid  { background: #facc15; }
+    .mtile-dot-warn { background: #fb923c; }
+    .mtile-dot-bad  { background: #f87171; }
 </style>

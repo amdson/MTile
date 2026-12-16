@@ -3,7 +3,7 @@
   "Type": "GrabbedSlash",
   "Skeleton": "biped_rabbit",
   "Duration": 0.16,
-  "Loop": true,
+  "Loop": false,
   "Region": "UpperBody",
   "SettleShare": 0.45,
   "Scene": {

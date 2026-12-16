@@ -104,6 +104,7 @@ public class TerrainCarriedState : MovementState
 
     public override int ActivePriority  => MovementPriorities.TerrainCarriedActive;
     public override int PassivePriority => MovementPriorities.TerrainCarriedPassive;
+    public override AnimTag AnimationTag => AnimTag.TerrainSurf;
 
     // The aggregate push velocity from every hard contact whose surface is
     // advancing INTO the body — the ENTRY evidence (an actual push starts a
@@ -259,6 +260,18 @@ public class TerrainCarriedState : MovementState
     private const float EnterSupport = 0.35f;
     private const float StaySupport  = 0.15f;
 
+    // True while the carried body still has a launchable avalanche surface
+    // underneath it — either live growing mass in the probe, or just-committed
+    // crest blocks still within leg reach right as the cascade ends. Used by
+    // JumpingState.HasGroundSource so riding proud of the crest (where
+    // ctx.Launching drops ctx.Legs) still fires a ground jump in the wave's
+    // frame instead of burning DoubleJump and resetting vy.
+    internal static bool HasRideSurface(EnvironmentContext ctx)
+    {
+        RideTarget(ctx, out _, out _, out float support);
+        return support >= StaySupport || ctx.LegsInReach;
+    }
+
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState abilities)
     {
         RideTarget(ctx, out _, out bool waveNearby, out float support);
@@ -287,8 +300,13 @@ public class TerrainCarriedState : MovementState
         // Exit when a jump preempts the ride. The rider floats AnchorStandoff
         // proud of the crest, so the jump's contact probe often finds nothing —
         // without this the launch frame is the world's and the carrier's
-        // vertical momentum is erased.
-        vars.JumpCarrySource = vars.CarryVelocity;
+        // vertical momentum is erased. If the rider jumped during the initial
+        // low-pass ramp, prefer the stronger live flow Y.
+        var carry = vars.CarryVelocity;
+        var raw = RideTarget(ctx, out _, out _, out float support);
+        if (support >= StaySupport && raw.Y < carry.Y)
+            carry.Y = raw.Y;
+        vars.JumpCarrySource = carry;
         vars.JumpCarryFrame  = ctx.CurrentFrame;
         vars.CarryVelocity = Vector2.Zero;
         vars.CarryHoldX    = 0f;
@@ -298,10 +316,9 @@ public class TerrainCarriedState : MovementState
     {
         vars.TimeInState += ctx.Dt;
 
-        var target = RideTarget(ctx, out _, out _, out float support);
-        target = Vector2.Lerp(vars.CarryVelocity, target, TargetSmoothing);
-        vars.CarryVelocity = target;
-        vars.CarryHoldX = support >= StaySupport || MathF.Abs(AggregateCarry(ctx.Body).X) > 1f
+        var rawTarget = RideTarget(ctx, out _, out _, out float support);
+        bool liveSupport = support >= StaySupport;
+        vars.CarryHoldX = liveSupport || MathF.Abs(AggregateCarry(ctx.Body).X) > 1f
             ? EvidenceGraceSeconds : vars.CarryHoldX - ctx.Dt;
 
         // Gravity hold (feedforward, the same baseline Standing runs) so the
@@ -313,21 +330,35 @@ public class TerrainCarriedState : MovementState
         // sag (not a state pop) is what releases the ride at the fringe.
         var force = new Vector2(0f, StandingState.FoldBaseline(ctx).Y * support);
 
-        // The one servo: acceleration-capped velocity tracking on both axes.
-        // X always runs — with a zero target it IS station friction, the
-        // pacing brake that keeps the rider in the next cell's catch zone.
-        // Y engages only while some volume actually projects a vertical
-        // field; otherwise vertical dynamics belong to gravity, the hold,
-        // and the contacts (servoing vy toward zero would cancel honest
-        // falls and jumps).
+        // The one servo: acceleration-capped velocity tracking on both axes,
+        // GATED ON LIVE SUPPORT. While growing mass is actually present
+        // (support >= StaySupport), track the smoothed flow target (with
+        // player steering as an X offset; Y engages only while rawTarget
+        // itself has a vertical component so honest falls/jumps aren't damped).
+        // During the grace tail after a cascade ends (support < StaySupport),
+        // disengage the servo and hand X to normal AirControl so the rider
+        // coasts off the wave with their launch momentum instead of getting
+        // braked to a standstill against a target decaying toward zero.
         var cfg = MovementConfig.Current;
         var m = ctx.Modifiers;
-        int dir = ctx.Intent.CurrentHorizontal;
-        float cap = cfg.GroundFriction;
-        float targetX = target.X + dir * cfg.MaxAirSpeed * m.MaxAirSpeed;
-        force.X += Math.Clamp((targetX - ctx.Body.Velocity.X) / ctx.Dt, -cap, cap);
-        if (MathF.Abs(target.Y) > 1f)
-            force.Y += Math.Clamp((target.Y - ctx.Body.Velocity.Y) / ctx.Dt, -cap, cap);
+        if (liveSupport)
+        {
+            var target = Vector2.Lerp(vars.CarryVelocity, rawTarget, TargetSmoothing);
+            vars.CarryVelocity = target;
+            int dir = ctx.Intent.CurrentHorizontal;
+            float cap = cfg.GroundFriction;
+            float targetX = target.X + dir * cfg.MaxAirSpeed * m.MaxAirSpeed;
+            force.X += Math.Clamp((targetX - ctx.Body.Velocity.X) / ctx.Dt, -cap, cap);
+            if (MathF.Abs(rawTarget.Y) > 1f)
+                force.Y += Math.Clamp((target.Y - ctx.Body.Velocity.Y) / ctx.Dt, -cap, cap);
+        }
+        else
+        {
+            force.X += AirControl.Apply(ctx,
+                cfg.AirAccel    * m.AirAccel,
+                cfg.MaxAirSpeed * m.MaxAirSpeed,
+                cfg.AirDrag     * m.AirDrag);
+        }
 
         ctx.Body.AppliedForce = force;
 

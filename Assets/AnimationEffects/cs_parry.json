@@ -1,0 +1,131 @@
+{
+ "frames": [
+  {
+   "filename": "cs_parry 0",
+   "frame": {
+    "x": 1,
+    "y": 1,
+    "w": 113,
+    "h": 145
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 6,
+    "y": 48,
+    "w": 113,
+    "h": 145
+   },
+   "sourceSize": {
+    "w": 184,
+    "h": 240
+   },
+   "duration": 25
+  },
+  {
+   "filename": "cs_parry 1",
+   "frame": {
+    "x": 115,
+    "y": 1,
+    "w": 158,
+    "h": 222
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 10,
+    "w": 158,
+    "h": 222
+   },
+   "sourceSize": {
+    "w": 184,
+    "h": 240
+   },
+   "duration": 65
+  },
+  {
+   "filename": "cs_parry 2",
+   "frame": {
+    "x": 274,
+    "y": 1,
+    "w": 173,
+    "h": 208
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 16,
+    "w": 173,
+    "h": 208
+   },
+   "sourceSize": {
+    "w": 184,
+    "h": 240
+   },
+   "duration": 60
+  },
+  {
+   "filename": "cs_parry 3",
+   "frame": {
+    "x": 448,
+    "y": 1,
+    "w": 111,
+    "h": 123
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 19,
+    "y": 59,
+    "w": 111,
+    "h": 123
+   },
+   "sourceSize": {
+    "w": 184,
+    "h": 240
+   },
+   "duration": 50
+  }
+ ],
+ "meta": {
+  "app": "scripts/build-clipsheet-vfx.py",
+  "image": "cs_parry.png",
+  "format": "RGBA8888",
+  "size": {
+   "w": 560,
+   "h": 224
+  },
+  "scale": "1",
+  "frameTags": [
+   {
+    "name": "cs_parry",
+    "from": 0,
+    "to": 3,
+    "direction": "forward"
+   }
+  ],
+  "slices": [
+   {
+    "name": "pivot",
+    "color": "#0000ffff",
+    "keys": [
+     {
+      "frame": 0,
+      "bounds": {
+       "x": 62,
+       "y": 120,
+       "w": 1,
+       "h": 1
+      },
+      "pivot": {
+       "x": 0,
+       "y": 0
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

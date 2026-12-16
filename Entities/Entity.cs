@@ -45,7 +45,11 @@ public class Entity : IHittable
         set
         {
             _rooted = value;
-            if (value) Body.IgnoreTiles = true;
+            if (value)
+            {
+                Body.IgnoreTiles   = true;
+                Body.FluidResponse = FluidResponse.None;
+            }
         }
     }
     private bool _rooted;
@@ -88,6 +92,8 @@ public class Entity : IHittable
     private int     _hitstopFrames;
     private bool    _holdingBody;
     private Vector2 _heldVelocity;
+    // HitId of the sticky attack (Hitbox.Stick) this entity is stuck to; 0 = none.
+    private int     _stuckHitId;
 
     public bool IsDead => Health <= 0f;
 
@@ -115,7 +121,13 @@ public class Entity : IHittable
     {
         Health -= hit.BodyDamage;
         var res = HitResolver.Resolve(in hit, KnockbackMass, Body.Velocity);
-        if (hit.LaunchDecay > 0f)
+        if (hit.Stick == StickPhase.Hold)
+        {
+            // Sticky contact: caught, not knocked away (OnStuck carries it from here).
+            AddHeldOrLive(HitResolver.Stick(in hit, KnockbackMass, _holdingBody ? _heldVelocity : Body.Velocity));
+            _stuckHitId = hit.HitId;
+        }
+        else if (hit.LaunchDecay > 0f)
         {
             // A decaying launch (Physics/Launch.cs), on whichever velocity is real.
             if (_holdingBody) LaunchSystem.Hit(Body, ref _heldVelocity, res.TargetDeltaV, hit.LaunchDecay, hit.LaunchImpactMass);
@@ -124,14 +136,11 @@ public class Entity : IHittable
         else if (_holdingBody) _heldVelocity += res.TargetDeltaV;
         else                   Body.Velocity += res.TargetDeltaV;
 
-        // Keyed on the hitbox's nominal strength, as the attacker's inbox is
-        // (CombatSystem), so both sides of the hit freeze for the same window — or,
-        // below CombatState.BigHitStrength, neither does. Immovable and rooted bodies
-        // have nothing to hold; grab erosion is exempt, as it is for the attacker.
-        LastHitStopSeconds = hit.HitstopSecondsOverride >= 0f
-            ? hit.HitstopSecondsOverride
-            : CombatState.HitstopSecondsFor(HitResolver.ImpactStrength(res.Impulse));
-        if (LastHitStopSeconds > 0f && Mass > 0f && !_rooted && hit.GrabStrengthDamage <= 0f)
+        // Keyed on the shared body-damage hitstop ladder (CombatState.HitstopSecondsForHit)
+        // so both sides of a hit freeze for the exact same window. Immovable and rooted
+        // bodies have nothing to hold; grab erosion returns 0.
+        LastHitStopSeconds = CombatState.HitstopSecondsForHit(in hit);
+        if (LastHitStopSeconds > 0f && Mass > 0f && !_rooted)
         {
             int frames = SimFrames.FromSeconds(LastHitStopSeconds, Simulation.FixedDt);
             if (frames > _hitstopFrames) _hitstopFrames = frames;
@@ -144,6 +153,48 @@ public class Entity : IHittable
         HitGeneration++;
 
         return res.Impulse;
+    }
+
+    private void AddHeldOrLive(Vector2 dv)
+    {
+        if (_holdingBody) _heldVelocity += dv;
+        else              Body.Velocity += dv;
+    }
+
+    // IHittable.OnStuck: the sticky attack this entity is stuck to still covers it.
+    // Carried on a Hold frame; on the Release frame thrown with that frame's collision -
+    // a second hit for the cues (HitGeneration) and the freeze, with no damage.
+    public virtual bool OnStuck(in Hitbox hit, in Hurtbox _)
+    {
+        if (_stuckHitId != hit.HitId || IsDead) return false;
+        var vel = _holdingBody ? _heldVelocity : Body.Velocity;
+        if (hit.Stick == StickPhase.Hold)
+        {
+            AddHeldOrLive(HitResolver.Stick(in hit, KnockbackMass, vel));
+            return false;
+        }
+
+        _stuckHitId = 0;
+        var res = HitResolver.Resolve(in hit, KnockbackMass, vel);
+        if (hit.LaunchDecay > 0f)
+        {
+            if (_holdingBody) LaunchSystem.Hit(Body, ref _heldVelocity, res.TargetDeltaV, hit.LaunchDecay, hit.LaunchImpactMass);
+            else              LaunchSystem.Hit(Body, ref Body.Velocity, res.TargetDeltaV, hit.LaunchDecay, hit.LaunchImpactMass);
+        }
+        else AddHeldOrLive(res.TargetDeltaV);
+
+        LastHitStopSeconds = CombatState.HitstopSecondsForHit(in hit);
+        if (LastHitStopSeconds > 0f && Mass > 0f && !_rooted)
+        {
+            int frames = SimFrames.FromSeconds(LastHitStopSeconds, Simulation.FixedDt);
+            if (frames > _hitstopFrames) _hitstopFrames = frames;
+        }
+        LastHitDir = res.TargetDeltaV.LengthSquared() > 1e-4f
+            ? Vector2.Normalize(res.TargetDeltaV)
+            : hit.StrikeDir;
+        LastHitImpulse = res.TargetDeltaV.Length();
+        HitGeneration++;
+        return true;
     }
 
     // Called before PhysicsWorld.StepSwept. Cancels (or amplifies) the global
@@ -229,6 +280,7 @@ public class Entity : IHittable
         d.HitstopFrames  = _hitstopFrames;
         d.HoldingBody    = _holdingBody;
         d.HeldVelocity   = _heldVelocity;
+        d.StuckHitId     = _stuckHitId;
         WriteState(ref d);
         world.Get<BodyStateComp>(Id).State = BodyState.Capture(Body);
     }
@@ -250,6 +302,7 @@ public class Entity : IHittable
         _hitstopFrames = d.HitstopFrames;
         _holdingBody   = d.HoldingBody;
         _heldVelocity  = d.HeldVelocity;
+        _stuckHitId    = d.StuckHitId;
         ReadState(in d);
         world.Get<BodyStateComp>(Id).State.RestoreInto(Body);
     }

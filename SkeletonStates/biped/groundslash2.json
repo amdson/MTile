@@ -25,6 +25,12 @@
       "Bone": "knife",
       "End": "End",
       "Role": "contact"
+    },
+    {
+      "Id": "aim_pivot",
+      "Bone": "aim_pivot",
+      "End": "End",
+      "Role": "vfx"
     }
   ],
   "ExtraBones": [
@@ -33,6 +39,13 @@
       "Parent": "arm_r_lower",
       "Rotation": 0,
       "Length": 0
+    },
+    {
+      "Name": "aim_pivot",
+      "Parent": "hip",
+      "Rotation": 0,
+      "Length": 0,
+      "Driver": "aim"
     }
   ],
   "Attachments": [
@@ -57,6 +70,15 @@
       "TrailEnd": 0.8,
       "TrailWidth": 1,
       "TrailOpacity": 0.8
+    },
+    {
+      "Point": "aim_pivot",
+      "Effect": "slash_crescent",
+      "Start": 0.278,
+      "End": 1.0,
+      "Scale": 1.05,
+      "Rotation": 0,
+      "OffsetX": 24.81
     }
   ],
   "Keyframes": [
@@ -599,5 +621,6 @@
         }
       ]
     }
-  ]
+  ],
+  "OffRegionWeight": 0.35
 }

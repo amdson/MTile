@@ -13,14 +13,42 @@ namespace MTile.Net;
 //
 // Fairness: raw PlayerInput only, 6-frame delayed opponent perception (HUD HP live),
 // <= 12 presses/s cap on LMB/Space, seeded System.Random, no mutable statics, no sim edits.
-public sealed class ApexBot : IRemoteInputSource, IAttackPacedBot
+public class ApexBot : IRemoteInputSource, IAttackPacedBot
 {
     public static readonly DuelBot Create = (self, seed) => new ApexBot(seed, self);
+    // The island version: the same brain plus VoidGuard (Net/Bot/VoidGuard.cs), so it stops
+    // at the rim, keeps its fort column on the stage, and recovers when knocked off.
+    public static readonly DuelBot CreateIsland = (self, seed) => new ApexBot(seed, self, voidAware: true);
 
     public readonly ApexSense  Sense = new();
     public readonly ApexGarden Garden;
     public readonly SpikeGuard Spikes = new();
+    public readonly VoidGuard  Void;     // null for stock Apex
+    // Island version only: use the rim (ring-outs, centre control, edge-guarding).
+    public bool EdgePlay = true;
+    public int  HomeRimTiles = 10;       // the fort column stays this far in from either rim
+    // Press (island version): an opponent who hangs back gets walked down. After
+    // PressPatience frames of them neither closing nor in footsies range, the fort column
+    // moves to PressGap in front of them — past the centre-hold margin, right up to the rim
+    // — so the fight happens with their back to the drop, where the rim throw, the
+    // launching stab and the clod's core launch are ring-outs. They shake it off only by
+    // coming forward for about a second.
+    public bool  Press = true;
+    public int   PressPatience = 45;
+    public float PressRange = 4f * Chunk.TileSize;     // nearer than this is already a fight
+    public float PressGap   = 8f * Chunk.TileSize;   // inside the 8.5-tile footsies band, so Locomote closes the rest
+    public float RimStandPx   = 2.5f * Chunk.TileSize;  // stop this far in from a rim ahead
+    public float PressSpacing = 80f;                    // px: stab tip and clod range, outside the ~56 px grab lunge
+    public bool  Pressing => _hangFrames > PressPatience;
+    private int  _hangFrames;
     public readonly HashSet<string> Disabled = new();
+    // Plant seeds (ApexGarden)? Default BotRoster.PlantsByDefault. Off, the things that
+    // waited on a garden (block charging, the long-range clod) stop waiting.
+    public bool Plants
+    {
+        get => Sense.Planting;
+        set { Sense.Planting = value; if (value) Disabled.Remove(nameof(ApexGarden)); else Disabled.Add(nameof(ApexGarden)); }
+    }
 
     public readonly Dictionary<string, int>   Starts = new();
     public readonly Dictionary<string, float> Dealt  = new(), Taken = new();
@@ -35,16 +63,20 @@ public sealed class ApexBot : IRemoteInputSource, IAttackPacedBot
     private readonly int               _selfIndex;
     private readonly BotView           _view = new();
     private readonly List<BotManeuver> _maneuvers;
-    private readonly ApexParry          _parry;
-    private readonly ApexSiegeDodge     _siegeDodge;
-    private readonly ApexCoverWall      _coverWall;
-    private readonly EscapeGrabManeuver _escapeGrab;
+    private readonly ApexParry                 _parry;
+    private readonly ApexClodDodge             _clodDodge;
+    private readonly ApexSiegeDodge            _siegeDodge;
+    private readonly ApexTntReact              _tntReact;
+    private readonly ApexCoverWall             _coverWall;
+    private readonly EscapeGrabManeuver        _escapeGrab;
+    private readonly AvalancheEdgePushManeuver _avalanche;
+    private readonly ThornRotBreachManeuver    _thornBreach;
 
     private BotManeuver _active;
     private PlayerInput _prev;
     private float _lastDamage;
     private int   _sinceAttack = int.MaxValue / 2, _sinceManeuver;
-    private int   _lastLmbPress = -100, _lastSpacePress = -100;
+    private int   _lastLmbPress = -100, _lastRmbPress = -100, _lastSpacePress = -100;
     private int   _jumpFrames, _jumpRelease, _stuck;
 
     // Fort / anti-stall state.
@@ -62,28 +94,40 @@ public sealed class ApexBot : IRemoteInputSource, IAttackPacedBot
     private string _lastName = "-";
     private float  _tHp = -1f, _myHp = -1f;
 
-    public ApexBot(int seed = 1, int selfIndex = 0)
+    public ApexBot(int seed = 1, int selfIndex = 0, bool voidAware = false)
     {
+        if (voidAware) { Void = new VoidGuard(); Sense.Void = Void; }
         _rng       = new Random(seed);
         _selfIndex = selfIndex;
         _view.Rng  = _rng;
 
         Garden      = new ApexGarden(Sense);
-        _parry      = new ApexParry(Sense);
-        _siegeDodge = new ApexSiegeDodge();
-        _coverWall  = new ApexCoverWall(Sense);
-        _escapeGrab = new EscapeGrabManeuver();
+        Plants      = BotRoster.PlantsByDefault;
+        _parry       = new ApexParry(Sense);
+        _clodDodge   = new ApexClodDodge(Sense);
+        _siegeDodge  = new ApexSiegeDodge();
+        _tntReact    = new ApexTntReact(Sense);
+        _coverWall   = new ApexCoverWall(Sense);
+        _escapeGrab  = new EscapeGrabManeuver();
+        _avalanche   = new AvalancheEdgePushManeuver(Sense);
+        _thornBreach = new ThornRotBreachManeuver(Sense);
 
         _maneuvers = new List<BotManeuver>
         {
             _escapeGrab,
             _siegeDodge,
+            _tntReact,
+            _clodDodge,
             _parry,
             new ApexGrab(Sense),
             new ApexAirCombat(Sense),
             _coverWall,
             new ApexCrouchSlash(Sense),
             new ApexStab(Sense),
+            new ApexClodThrow(Sense),
+            _avalanche,
+            _thornBreach,
+            new ApexBlockCharge(Sense, Garden),
             new ApexDashPunish(Sense),
             new ApexPlantBury(Sense),
             new ApexRetreat(Sense),
@@ -97,17 +141,61 @@ public sealed class ApexBot : IRemoteInputSource, IAttackPacedBot
         };
     }
 
+    // Ablation knobs by name (eval harness): turn a named behaviour on or off.
+    public virtual void Set(string knob, bool on)
+    {
+        switch (knob)
+        {
+            case "edge": EdgePlay = on; break;
+            case "plants": Plants = on; break;
+            case "press":  Press = on; break;
+            case "behind": Sense.CraterBehind = on; break;
+            case "throw":  Sense.EdgeThrow = on; break;
+            case "pin":    Sense.EdgePin = on; break;
+            case "guard":  Sense.EdgeGuard = on; break;
+            case "home":   HomeRimTiles = on ? 10 : -1; break;
+            case "clod": if (on) Disabled.Remove(nameof(ApexClodThrow)); else Disabled.Add(nameof(ApexClodThrow)); break;
+            case "avalanche": if (on) Disabled.Remove(nameof(AvalancheEdgePushManeuver)); else Disabled.Add(nameof(AvalancheEdgePushManeuver)); break;
+            case "thornbreach": if (on) Disabled.Remove(nameof(ThornRotBreachManeuver)); else Disabled.Add(nameof(ThornRotBreachManeuver)); break;
+            case "tnt": if (on) Disabled.Remove(nameof(ApexTntReact)); else Disabled.Add(nameof(ApexTntReact)); break;
+            default: throw new ArgumentException($"unknown Apex knob '{knob}'");
+        }
+    }
+
+    protected void AddManeuver(BotManeuver maneuver) => _maneuvers.Add(maneuver);
+
+    protected virtual float Score(BotManeuver m, BotView v)
+    {
+        // Don't let plain BreachManeuver knock off our own still-rooting thorn before it roots!
+        if (m is BreachManeuver)
+        {
+            var hit = v.FirstSolidAlong(v.Me, v.TargetPos);
+            if (hit.HasValue)
+            {
+                var c = BotView.Cell(hit.Value);
+                if (!v.Sim.Chunks.Rot.Has(c.X, c.Y) && ThornRotBreachManeuver.HasOwnRootingThornNear(v, c, 2, 2))
+                    return 0f;
+            }
+        }
+        return m.Score(v);
+    }
+
+    protected static bool IsSetup(BotManeuver m)
+        => m is ApexSpikeMoat or RampartCrystalWave or ApexBlockCharge or ApexGarden;
+
     private bool IsInterruptible(BotManeuver m)
-        => m != null && m != _escapeGrab && m != _siegeDodge && m != _parry && m != _coverWall;
+        => m != null && m != _escapeGrab && m != _siegeDodge && m != _tntReact && m != _clodDodge && m != _parry && m != _coverWall;
 
     public PlayerInput Poll(Simulation sim, int frame)
     {
         if (sim.Player == null || sim.SecondaryPlayers.Count < 1) return default;
         var v = Perceive(sim, frame);
+        if (!Sense.Ready) return default;
+        Plan(v);
         var input = new PlayerInput { MouseWorldPosition = Sense.Predicted(v, 2f) };
 
         float damage = v.Self.Combat.DamageTaken;
-        if (damage < _lastDamage) { _lastDamage = 0f; Sense.HomeSet = false; }   // respawned
+        if (damage < _lastDamage) { _lastDamage = 0f; Sense.HomeSet = false; _hangFrames = 0; }   // respawned
         if (damage > _lastDamage && _active != null && _active != _parry && _active != _escapeGrab)
         {
             _active.Abort(v, ref input);
@@ -127,10 +215,14 @@ public sealed class ApexBot : IRemoteInputSource, IAttackPacedBot
                 urgent = _escapeGrab;
             else if (!Disabled.Contains(_siegeDodge.Name) && _siegeDodge.CooldownLeft <= 0 && _siegeDodge.Score(v) > 0f)
                 urgent = _siegeDodge;
+            else if (!Disabled.Contains(_tntReact.Name) && _tntReact.CooldownLeft <= 0 && _tntReact.Score(v) >= 2.2f)
+                urgent = _tntReact;
+            else if (!Disabled.Contains(_clodDodge.Name) && _clodDodge.CooldownLeft <= 0 && _clodDodge.Score(v) > 0f)
+                urgent = _clodDodge;
             else if (!Disabled.Contains(_coverWall.Name) && _coverWall.CooldownLeft <= 0 && _coverWall.Score(v) >= 1.7f)
                 urgent = _coverWall;
             else if (!Disabled.Contains(_parry.Name) && _parry.CooldownLeft <= 0 && _parry.Score(v) >= 1.75f
-                     && _active is not ApexCrouchSlash && _active is not ApexGrab)
+                     && (_parry.Score(v) >= 2.1f || (_active is not ApexCrouchSlash && _active is not ApexGrab)))
                 urgent = _parry;
 
             if (urgent != null)
@@ -147,7 +239,10 @@ public sealed class ApexBot : IRemoteInputSource, IAttackPacedBot
             foreach (var m in _maneuvers)
             {
                 if (m.CooldownLeft > 0 || _pacing.Blocks(m.IsAttack) || Disabled.Contains(m.Name)) continue;
-                float sc = m.Score(v);
+                // Walking someone down (or guarding the rim they fell past) is not the
+                // time to stop and build: setup waits until the pressure is off.
+                if ((Pressing || Sense.TargetOffStage) && IsSetup(m)) continue;
+                float sc = Score(m, v);
                 if (sc > bestScore) { best = m; bestScore = sc; }
             }
             if (best != null) Start(best, v);
@@ -167,10 +262,26 @@ public sealed class ApexBot : IRemoteInputSource, IAttackPacedBot
             input.F = !v.Previous.F;
         }
 
+        FilterInput(v, ref input);
+
+        bool edge = (input.LeftClick && !_prev.LeftClick) || (input.RightClick && !_prev.RightClick);
+        _sinceAttack = edge ? 0 : _sinceAttack + 1;
+        _sinceManeuver++;
+        _prev = input;
+        return input;
+    }
+
+    protected virtual void FilterInput(BotView v, ref PlayerInput input)
+    {
+        int frame = v.Frame;
         // Human input rate cap: <= 12 presses/s per button (>= 5 frames between press edges).
         if (input.LeftClick && !_prev.LeftClick)
         {
             if (frame - _lastLmbPress < 5) input.LeftClick = false; else _lastLmbPress = frame;
+        }
+        if (input.RightClick && !_prev.RightClick)
+        {
+            if (frame - _lastRmbPress < 5) input.RightClick = false; else _lastRmbPress = frame;
         }
         if (input.Space && !_prev.Space)
         {
@@ -178,12 +289,7 @@ public sealed class ApexBot : IRemoteInputSource, IAttackPacedBot
         }
 
         Spikes.Apply(v, ref input);
-
-        bool edge = (input.LeftClick && !_prev.LeftClick) || (input.RightClick && !_prev.RightClick);
-        _sinceAttack = edge ? 0 : _sinceAttack + 1;
-        _sinceManeuver++;
-        _prev = input;
-        return input;
+        Void?.Apply(v, ref input);
     }
 
     private void Start(BotManeuver m, BotView v)
@@ -225,8 +331,44 @@ public sealed class ApexBot : IRemoteInputSource, IAttackPacedBot
         v.FramesSinceManeuver = _sinceManeuver;
 
         Sense.Record(v);
-        UpdateHome(v);
+        if (Sense.Ready && Void != null) UpdateEdge(v);
         return v;
+    }
+
+    protected virtual void Plan(BotView v)
+    {
+        UpdateHome(v);
+        if (Void != null)
+        {
+            UpdatePress(v);
+            Sense.HomeX = Void.ClampX(v, Sense.HomeX, EdgePlay && !Pressing ? HomeRimTiles : -1);
+        }
+    }
+
+    // Where the rims are relative to both players (void stages only).
+    private void UpdateEdge(BotView v)
+    {
+        var s = Sense;
+        s.RimLeft = s.RimRight = s.MyBack = s.TargetBack = float.PositiveInfinity;
+        s.TargetOffStage = false; s.OnVoidStage = false;
+        if (!EdgePlay || !VoidGuard.Active(v)) return;
+        s.OnVoidStage = true;
+        float feet = v.Self.Body.Bounds.Bottom, foot = feet - v.Me.Y;
+        s.RimLeft  = Void.RimDistance(v, v.Me.X, feet, -1);
+        s.RimRight = Void.RimDistance(v, v.Me.X, feet, 1);
+        s.MyBack   = v.Toward > 0 ? s.RimLeft : s.RimRight;
+        s.TargetOffStage = !VoidGuard.OverFloor(v, v.TargetPos.X, v.TargetPos.Y);
+        s.TargetBack = s.TargetOffStage ? 0f : Void.RimDistance(v, v.TargetPos.X, v.TargetPos.Y + foot, v.Toward);
+    }
+
+    private void UpdatePress(BotView v)
+    {
+        if (!EdgePlay || !Press || !VoidGuard.Active(v)) { _hangFrames = 0; return; }
+        // Our own siege pod is about to fire: UpdateHome is holding us clear of it.
+        foreach (var pod in v.SiegePods) if (pod.Owner == v.Self.Id) { _hangFrames = 0; return; }
+        bool hanging = !Sense.TargetOffStage && MathF.Abs(v.Dx) > PressRange && Sense.Closing(v) < 15f;
+        _hangFrames = hanging ? Math.Min(_hangFrames + 1, PressPatience + 60) : Math.Max(0, _hangFrames - 1);
+        if (Pressing) Sense.HomeX = v.TargetPos.X - v.Toward * PressGap;
     }
 
     private void UpdateHome(BotView v)
@@ -250,6 +392,17 @@ public sealed class ApexBot : IRemoteInputSource, IAttackPacedBot
             }
             _quiet = 0;
             return;
+        }
+
+        // If a visible TNT explosive is ticking near HomeX, nudge HomeX clear of its blast disc.
+        if (s.NearestTnt != null && s.NearestTnt.FuseRemaining <= 1.8f)
+        {
+            float safeR = s.NearestTnt.BlastRadius + PlayerCharacter.Radius + 24f;
+            if (MathF.Abs(s.HomeX - s.NearestTnt.Body.Position.X) < safeR)
+            {
+                int safeSide = v.Me.X >= s.NearestTnt.Body.Position.X ? 1 : -1;
+                s.HomeX = SafeHomeX(v, s.NearestTnt.Body.Position.X + safeSide * (safeR + Chunk.TileSize), safeSide);
+            }
         }
 
         // Never park HomeX on an opposing spike column!
@@ -318,16 +471,26 @@ public sealed class ApexBot : IRemoteInputSource, IAttackPacedBot
     }
 
     // Hybrid fort-holding + CrouchSlash-tip footsies locomotion.
-    private void Locomote(BotView v, ref PlayerInput input)
+    protected virtual int WalkDirection(BotView v)
     {
         float adx = MathF.Abs(v.Dx);
         int dir;
 
-        if (adx <= 8.5f * Chunk.TileSize && MathF.Abs(v.Dy) <= 3.5f * Chunk.TileSize)
+        if (Sense.TargetOffStage && Sense.EdgeGuard)
         {
-            // Close / footsies band: hold CrouchSlash tip distance (~56 px), step in on
-            // recovery/helpless, never walk into a live opposing swing!
-            float desired = (Sense.TargetHelpless || Sense.TargetRecovering) ? 44f : 58f;
+            // Edge-guard: walk to the rim they have to come back over (VoidGuard stops us there).
+            dir = adx > 2f * Chunk.TileSize ? v.Toward : 0;
+        }
+        else if (adx <= 8.5f * Chunk.TileSize && MathF.Abs(v.Dy) <= 3.5f * Chunk.TileSize)
+        {
+            // Close / footsies band: hold CrouchSlash tip distance (~58 px), step IN to
+            // lunge-grab range (~42 px) against a guarding or recovering opponent, and
+            // never walk into a live opposing swing!
+            float desired = (Sense.TargetHelpless || Sense.TargetRecovering || Sense.TargetGuarding) ? 42f : 58f;
+            // Pressing someone whose back is to the rim: the rim is in THEIR throw range
+            // too, so hold stab/clod spacing, outside a grab lunge, and step in only on
+            // the openings above.
+            if (desired > 50f && Pressing && Sense.TargetBack < ApexSense.PinnedPx) desired = PressSpacing;
             if (Sense.TargetAttacking && adx < 68f)
                 dir = Sense.WallBehind(v) ? 0 : -v.Toward;
             else if (adx > desired + 5f)
@@ -345,16 +508,41 @@ public sealed class ApexBot : IRemoteInputSource, IAttackPacedBot
             if (dir == v.Toward && adx < 3.5f * Chunk.TileSize) dir = 0;
         }
 
-        // Don't walk back into an imminent siege pod blast/lance!
-        if (dir != 0 && ApexSiegeDodge.IsImminentDanger(v, v.Me + new Vector2(dir * 16f, 0f)))
+        return dir;
+    }
+
+    private void Locomote(BotView v, ref PlayerInput input)
+    {
+        float adx = MathF.Abs(v.Dx);
+        int dir = WalkDirection(v);
+
+        // Don't walk back into an imminent siege pod blast/lance or pulsing TNT!
+        if (dir != 0 && (ApexSiegeDodge.IsImminentDanger(v, v.Me + new Vector2(dir * 16f, 0f))
+                         || ApexSense.IsImminentTntDanger(v, v.Me + new Vector2(dir * 16f, 0f))))
             dir = 0;
+
+        // At an outer void rim there is nowhere further to walk: stand and guard it. (Pushing on
+        // would only be masked by the void guard, read as "stuck", and turn into hopping.)
+        // Across a small internal fissure (e.g. fractured_island), hop deliberately instead!
+        bool fissureHop = false;
+        if (dir != 0)
+        {
+            float rimAhead = dir > 0 ? Sense.RimRight : Sense.RimLeft;
+            if (rimAhead < RimStandPx)
+            {
+                bool canHopGap = Void != null && !Sense.TargetOffStage && adx > 3f * Chunk.TileSize
+                    && Void.HasJumpableGap(v, v.Me.X, v.Self.Body.Bounds.Bottom, dir, out _, out _, out _);
+                if (canHopGap) fissureHop = rimAhead <= 2f * Chunk.TileSize;
+                else dir = 0;
+            }
+        }
 
         if (dir != 0) BotInput.Move(ref input, dir);
 
         if (dir != 0 && MathF.Abs(v.MyVel.X) < 8f) _stuck++; else _stuck = 0;
         if (_jumpFrames > 0) { input.Space = true; _jumpFrames--; if (_jumpFrames == 0) _jumpRelease = 4; }
         else if (_jumpRelease > 0) _jumpRelease--;
-        else if (v.Grounded && (_stuck >= 10 || (v.Dy < -2.2f * Chunk.TileSize && adx < 5f * Chunk.TileSize)))
+        else if (v.Grounded && (fissureHop || _stuck >= 10 || (v.Dy < -2.2f * Chunk.TileSize && adx < 5f * Chunk.TileSize)))
         {
             input.Space = true; _jumpFrames = 13; _stuck = 0;
         }

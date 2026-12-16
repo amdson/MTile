@@ -75,8 +75,10 @@ public class BlockPeelTests(ITestOutputHelper output)
     {
         var cfg  = MovementConfig.Current;
         bool prev = cfg.BlockPeelEnabled;
+        bool prevAuto = cfg.GrabAutoThrowOnBreakout;
         cfg.BlockPeelEnabled = enabled;
-        try { run(); } finally { cfg.BlockPeelEnabled = prev; }
+        cfg.GrabAutoThrowOnBreakout = false;
+        try { run(); } finally { cfg.BlockPeelEnabled = prev; cfg.GrabAutoThrowOnBreakout = prevAuto; }
     }
 
     // A free-hanging block has core-only glue, so one sweep — paint it, pull away,
@@ -364,5 +366,192 @@ public class BlockPeelTests(ITestOutputHelper output)
 
             Assert.Equal(before - expectedRipped, atRelease);
         });
+    }
+
+    // ── Directional push-into-blocks breakaway resistance ────────────────────────
+
+    // Two-tile-thick vertical wall at cols 8..9, rows 1..4, open air on both sides, floor at row 5.
+    private static ChunkMap TwoTileWall(TileType wallType = TileType.Stone)
+    {
+        var map = SimTerrain.FromAscii(@"
+            OOOOOOOOOOOOOOOOOOOO
+            OOOOOOOOXXOOOOOOOOOO
+            OOOOOOOOXXOOOOOOOOOO
+            OOOOOOOOXXOOOOOOOOOO
+            OOOOOOOOXXOOOOOOOOOO
+            XXXXXXXXXXXXXXXXXXXX
+            XXXXXXXXXXXXXXXXXXXX", originTileX: 0, originTileY: 0);
+        for (int r = 1; r <= 4; r++)
+        {
+            map.EditorSetCell(8, r, TileState.Solid, wallType);
+            map.EditorSetCell(9, r, TileState.Solid, wallType);
+        }
+        return map;
+    }
+
+    // Two-tile-thick horizontal platform at rows 3..4 with open air above (rows 0..2) and below (rows 5..7).
+    private static ChunkMap TwoTilePlatform(TileType topType = TileType.Dirt, TileType bottomType = TileType.Stone)
+    {
+        var map = SimTerrain.FromAscii(@"
+            OOOOOOOOOOOOOOOOOOOO
+            OOOOOOOOOOOOOOOOOOOO
+            OOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXXXXXXXXXXX
+            XXXXXXXXXXXXXXXXXXXX
+            OOOOOOOOOOOOOOOOOOOO
+            OOOOOOOOOOOOOOOOOOOO
+            OOOOOOOOOOOOOOOOOOOO", originTileX: 0, originTileY: 0);
+        for (int c = 0; c < 20; c++)
+        {
+            map.EditorSetCell(c, 3, TileState.Solid, topType);
+            map.EditorSetCell(c, 4, TileState.Solid, bottomType);
+        }
+        return map;
+    }
+
+    private static (bool brokeOut, bool snapped, int harvested) RunDirectionalPull(
+        ChunkMap terrain, Vector2 playerStart, Vector2 paintAt, Vector2 pullDir, float pullDistPx, int pullFrames = 45)
+    {
+        var cfg = MovementConfig.Current;
+        bool prevPeel = cfg.BlockPeelEnabled;
+        bool prevAuto = cfg.GrabAutoThrowOnBreakout;
+        cfg.BlockPeelEnabled = true;
+        cfg.GrabAutoThrowOnBreakout = true;
+        try
+        {
+            var pullTo = paintAt + Vector2.Normalize(pullDir) * pullDistPx;
+            var script = new InputScript()
+                .For(10, new PlayerInput { MouseWorldPosition = paintAt })
+                .For(15, new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = paintAt })
+                .For(pullFrames, new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = pullTo })
+                .Forever(new PlayerInput { MouseWorldPosition = pullTo });
+
+            bool brokeOut = false, snapped = false;
+            int harvested = 0;
+            SimRunner.RunMulti(Build(script, terrain, playerStart, frames: 35 + pullFrames),
+                onFrameEntities: (f, ps, es) =>
+                {
+                    foreach (var e in es)
+                    {
+                        if (e is PullPointEntity pt)
+                        {
+                            if (pt.Snapped) snapped = true;
+                            if (pt.HarvestBlocks > 0) { brokeOut = true; harvested = Math.Max(harvested, pt.HarvestBlocks); }
+                        }
+                        if (e is LobbedAreaProjectile) brokeOut = true;
+                    }
+                });
+            return (brokeOut, snapped, harvested);
+        }
+        finally
+        {
+            cfg.BlockPeelEnabled = prevPeel;
+            cfg.GrabAutoThrowOnBreakout = prevAuto;
+        }
+    }
+
+    // Pulling blocks on the near face of a 2-tile wall OUTWARD into open air breaks away
+    // cleanly; pulling the exact same blocks INTO the backing wall (cursor dragged through
+    // to far-side open air) resists strongly and fails to break away (or snaps).
+    [Theory]
+    [InlineData(TileType.Stone)]
+    [InlineData(TileType.Dirt)]
+    public void PushingIntoWall_ResistsBreakaway_WhilePullingOutwardBreaksCleanly(TileType mat)
+    {
+        float ts = Chunk.TileSize;
+        var playerStart = new Vector2(6f * ts + ts * 0.5f, 4f * ts);
+        var onWall      = new Vector2(8f * ts + ts * 0.5f, 2f * ts + ts * 0.5f);
+
+        // Outward pull (left, into open air) at 56 px: breaks out cleanly.
+        var outwardMap = TwoTileWall(mat);
+        var outward    = RunDirectionalPull(outwardMap, playerStart, onWall, new Vector2(-1f, 0f), pullDistPx: 56f);
+
+        // Inward pull (right, cursor in open air on far side of the 2-tile wall) at 56 px
+        // and even a much harder 80 px pull: blocked by col 9 behind col 8!
+        var inward56Map = TwoTileWall(mat);
+        int wallBefore  = SolidCount(inward56Map, 8, 9, 1, 4);
+        var inward56    = RunDirectionalPull(inward56Map, playerStart, onWall, new Vector2(1f, 0f), pullDistPx: 56f);
+        int wallAfter56 = SolidCount(inward56Map, 8, 9, 1, 4);
+
+        var inward80Map = TwoTileWall(mat);
+        var inward80    = RunDirectionalPull(inward80Map, playerStart, onWall, new Vector2(1f, 0f), pullDistPx: 80f);
+        int wallAfter80 = SolidCount(inward80Map, 8, 9, 1, 4);
+
+        output.WriteLine($"{mat}: outward(56px)=({outward.brokeOut},n={outward.harvested}) inward(56px)=({inward56.brokeOut},snap={inward56.snapped}) inward(80px)=({inward80.brokeOut},snap={inward80.snapped})");
+        Assert.True(outward.brokeOut, $"{mat} wall should break out cleanly when pulled outward into open air");
+        Assert.False(inward56.brokeOut, $"{mat} wall must NOT break out when pushed directly into backing blocks at 56px");
+        Assert.Equal(wallBefore, wallAfter56);
+        Assert.False(inward80.brokeOut, $"{mat} wall must resist even a hard 80px push directly into backing blocks");
+        Assert.Equal(wallBefore, wallAfter80);
+    }
+
+    // Pulling surface blocks on a 2-tile floor UPWARD into air breaks away cleanly; pulling
+    // the exact same blocks DOWNWARD into the backing row (cursor in air below the floor)
+    // fails to break away, even for Sand on Stone or freshly player-owned blocks.
+    [Theory]
+    [InlineData(TileType.Dirt,  TileType.Stone, false)]
+    [InlineData(TileType.Sand,  TileType.Stone, false)]
+    [InlineData(TileType.Stone, TileType.Stone, true)]    // freshly player-owned top row
+    public void PushingIntoFloorBelow_ResistsBreakaway_EvenForSandOrOwnedBlocks(TileType topType, TileType bottomType, bool ownTopRow)
+    {
+        float ts = Chunk.TileSize;
+        var playerStart = new Vector2(8f * ts + ts * 0.5f, 2f * ts);
+        var onFloor     = new Vector2(10f * ts + ts * 0.5f, 3f * ts + ts * 0.5f);
+
+        ChunkMap MakeMap()
+        {
+            var m = TwoTilePlatform(topType, bottomType);
+            if (ownTopRow)
+            {
+                for (int c = 8; c <= 12; c++)
+                    m.Ownership.Stamp(c, 3, BlockOwnership.Player1, m.TerrainFrame);
+            }
+            return m;
+        }
+
+        var upMap   = MakeMap();
+        var upward  = RunDirectionalPull(upMap, playerStart, onFloor, new Vector2(0f, -1f), pullDistPx: 50f);
+
+        var downMap = MakeMap();
+        int before  = SolidCount(downMap, 0, 19, 3, 4);
+        // Cursor dragged straight through the 2-tile floor into open air underneath (row 7).
+        var downward = RunDirectionalPull(downMap, playerStart, onFloor, new Vector2(0f, 1f), pullDistPx: 50f);
+        int after    = SolidCount(downMap, 0, 19, 3, 4);
+
+        var hardDownMap = MakeMap();
+        var hardDown    = RunDirectionalPull(hardDownMap, playerStart, onFloor, new Vector2(0f, 1f), pullDistPx: 80f);
+
+        output.WriteLine($"{topType}/{bottomType} own={ownTopRow}: up=({upward.brokeOut},n={upward.harvested}) down50={downward.brokeOut} down80={hardDown.brokeOut}");
+        Assert.True(upward.brokeOut, "pulling upward into open air should break out cleanly");
+        Assert.False(downward.brokeOut, "pushing straight down into solid backing blocks must not break out at 50px");
+        Assert.Equal(before, after);
+        Assert.False(hardDown.brokeOut, "pushing straight down into solid stone must resist even at 80px");
+    }
+
+    // Shallow-angle pull (~20° off a flat floor or vertical wall) must STILL break away
+    // cleanly thanks to the surface crater-lip relief.
+    [Fact]
+    public void ShallowAnglePull_OffFloorAndWall_StillBreaksAwayCleanly()
+    {
+        float ts = Chunk.TileSize;
+
+        // 1. Flat floor: pull up-right at +20° above horizontal.
+        var floorMap = TwoTilePlatform(TileType.Dirt, TileType.Stone);
+        var floorPlayer = new Vector2(5f * ts + ts * 0.5f, 2f * ts);
+        var onFloor     = new Vector2(7f * ts + ts * 0.5f, 3f * ts + ts * 0.5f);
+        float rad = MathHelper.ToRadians(20f);
+        var floorShallow = RunDirectionalPull(floorMap, floorPlayer, onFloor,
+            new Vector2(MathF.Cos(rad), -MathF.Sin(rad)), pullDistPx: 52f);
+
+        // 2. Vertical wall: pull up-left at 20° away from the wall face.
+        var wallMap    = TwoTileWall(TileType.Dirt);
+        var wallPlayer = new Vector2(6f * ts + ts * 0.5f, 4f * ts);
+        var onWall     = new Vector2(8f * ts + ts * 0.5f, 3f * ts + ts * 0.5f);
+        var wallShallow = RunDirectionalPull(wallMap, wallPlayer, onWall,
+            new Vector2(-MathF.Sin(rad), -MathF.Cos(rad)), pullDistPx: 52f);
+
+        output.WriteLine($"floor +20°: broke={floorShallow.brokeOut} n={floorShallow.harvested}; wall 20°: broke={wallShallow.brokeOut} n={wallShallow.harvested}");
+        Assert.True(floorShallow.brokeOut, "shallow +20° pull off a flat floor must still break away cleanly");
+        Assert.True(wallShallow.brokeOut,  "shallow 20° pull off a vertical wall must still break away cleanly");
     }
 }

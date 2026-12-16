@@ -214,7 +214,7 @@ public static class ImpactSpringField
                 if (!isSolid) { hp[i] = 0f; yield[i] = 0f; continue; }
                 anySolid = true;
                 var type = chunks.GetCellType(gtx, gty);
-                float maxHp = TileDamage.MaxHPFor(type);
+                float maxHp = chunks.MaxHPFor(gtx, gty, type);
                 hp[i] = MathF.Max(0f, maxHp - chunks.Damage.Get(gtx, gty));
                 // Yield is a property of the material, so it keys off full strength, not
                 // what is left. Scaling it to remaining HP instead would shrink the
@@ -347,6 +347,8 @@ public static class ImpactSpringField
         float consumed = 0f;
         float brokenHp = 0f;
         int broken = 0;
+        var unitDir = direction.LengthSquared() > 1e-6f ? Vector2.Normalize(direction) : Vector2.Zero;
+        float baseIntensity = MathHelper.Clamp(0.45f + MathF.Log2(1f + energyHp / 4f) * 0.24f, 0.45f, 1.25f);
         for (int ly = 0; ly < Span; ly++)
         {
             for (int lx = 0; lx < Span; lx++)
@@ -365,9 +367,27 @@ public static class ImpactSpringField
                 consumed += MathF.Min(energy[i], hp[i]);
                 if (energy[i] < yield[i]) continue;   // absorbed, but elastic — no scar
 
-                int gtx = gtx0 + lx - Radius;
-                int gty = gty0 + ly - Radius;
-                if (chunks.DamageCell(gtx, gty, energy[i])) { broken++; brokenHp += hp[i]; }
+                int dx = lx - Radius;
+                int dy = ly - Radius;
+                int gtx = gtx0 + dx;
+                int gty = gty0 + dy;
+                Vector2 breakDir;
+                float cellIntensity = baseIntensity;
+                if (dx == 0 && dy == 0)
+                {
+                    breakDir = unitDir;
+                }
+                else
+                {
+                    float dist = MathF.Sqrt(dx * dx + dy * dy);
+                    var radial = new Vector2(dx / dist, dy / dist);
+                    var blended = unitDir * 0.65f + radial * 0.50f;
+                    breakDir = blended.LengthSquared() > 1e-6f
+                        ? Vector2.Normalize(blended)
+                        : (unitDir.LengthSquared() > 1e-6f ? unitDir : radial);
+                    cellIntensity = baseIntensity * (1f - MathF.Min(dist / Radius, 1f) * 0.20f);
+                }
+                if (chunks.DamageCell(gtx, gty, energy[i], breakDir, cellIntensity)) { broken++; brokenHp += hp[i]; }
             }
         }
 

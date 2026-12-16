@@ -684,7 +684,7 @@
         },
         {
           "Bone": "leg_r_lower",
-          "Rotation": -0.6753
+          "Rotation": 0.0
         },
         {
           "Bone": "knife",
@@ -726,5 +726,6 @@
         }
       ]
     }
-  ]
+  ],
+  "OffRegionWeight": 0.35
 }

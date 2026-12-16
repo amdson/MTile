@@ -671,5 +671,12 @@
         }
       ]
     }
+  ],
+  "InFront": [
+    {
+      "Bone": "arm_l_upper",
+      "Start": 0,
+      "End": 1
+    }
   ]
 }

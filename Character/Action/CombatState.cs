@@ -62,10 +62,25 @@ public class CombatState
     // frame, with no hitstun flag - nothing else (flinch, entry windows, grab) reads it.
     public int     SlideExpireFrame;
     public bool    SlideActive(int currentFrame) => currentFrame < SlideExpireFrame;
-    public void    BeginSlide(int currentFrame, float dt)
+    public void    BeginSlide(int currentFrame, float dt, float seconds = GuardPushSlideSeconds)
     {
-        int expire = currentFrame + SimFrames.FromSeconds(GuardPushSlideSeconds, dt);
+        int expire = currentFrame + SimFrames.FromSeconds(seconds, dt);
         if (expire > SlideExpireFrame) SlideExpireFrame = expire;
+    }
+
+    // Attacker guard-recoil jump/dash lockout: when an attack is fully stopped by a guard
+    // (block or parry), the attacker rides a brief fast-decay launch away from the shield
+    // and cannot immediately jump or air-dash out of it. Deliberately separate from Hitstun /
+    // Stun / Launched so the attacker is not stunned (can still chain attacks) and never
+    // becomes Helpless (stays grabbable on every frame).
+    public bool    GuardRecoilJumpLocked;
+    public int     GuardRecoilExpireFrame;
+    public void    BeginGuardRecoil(int currentFrame, float seconds, float dt)
+    {
+        if (seconds <= 0f) return;
+        int expire = currentFrame + SimFrames.FromSeconds(seconds, dt);
+        if (!GuardRecoilJumpLocked || expire > GuardRecoilExpireFrame) GuardRecoilExpireFrame = expire;
+        GuardRecoilJumpLocked = true;
     }
     // Flying from a launching hit: set on the connect, cleared the frame the launch's
     // velocity share bleeds out (Body.Launch), mid-air included - or, for a throw, when
@@ -106,6 +121,9 @@ public class CombatState
     public bool    HoldingBody;       public Vector2 HeldVelocity;
 
     public float   LastHitImpulse;    public int LastHitFrame;
+    // Frame RegisterThrown fired — lets render-only audio distinguish a throw from a
+    // combat hit even though RegisterThrown routes through OnHitRegistered. Snapshotted.
+    public int     LastThrowFrame;
     // Direction the last hit's knockback pushed this player, for render-only cosmetics
     // (directional knockback cue, weapon flash) that need more than the magnitude
     // LastHitImpulse already carries. Set by PlayerCharacter.OnHit from the resolved
@@ -115,6 +133,19 @@ public class CombatState
     // Hitstop the last hit earned, in seconds (0 = below BigHitStrength). Stamped by
     // OnHitRegistered alongside LastHitFrame; HitFeelSystem shakes off it.
     public float   LastHitStopSeconds;
+    // HitId of the sticky attack (Hitbox.Stick) this player is stuck to; 0 = none. Set when
+    // a Hold hit registers in full, cleared by its release. HitIds are never reused, so a
+    // value whose attack ended without a release is inert.
+    public int     StuckHitId;
+    // True when the last landed hit came from a sweet-spot / PerfectCharge hitbox
+    // (Hitbox.SweetSpot). Stamped by PlayerCharacter.OnHit alongside LastHitFrame.
+    public bool    LastHitWasSweet;
+
+    // Render-only cue stamps for an armored hit (dv < ArmorProfile): armor still
+    // avoids hitstun/flinch and leaves LastHitFrame untouched, so these let
+    // HitFeelSystem and GameAudio react distinctly to a tanked blow. Snapshotted.
+    public int     LastArmorHitFrame;
+    public Vector2 LastArmorHitDir;
 
     // Cumulative HP this player has lost within the current life — every source
     // (a landed hit, a crush impact) adds to it, and only a KO/respawn resets it.
@@ -181,10 +212,11 @@ public class CombatState
     // field fires every frame it acts, so a freeze would re-arm each frame and the
     // body hold would eat the fling the field is delivering.
     private const float ThrowImpulse     = 340f;   // hitstun scaling only (0.70s cap)
-    public  const float ThrowStunSeconds = 0.25f;
+    public  const float ThrowStunSeconds = 0.15f;   // 9f; was 0.25 (15f) before the 2026-12-15 stun cut
     public void RegisterThrown(int frame, float dt)
     {
         OnHitRegistered(frame, ThrowImpulse, dt, hitstop: false, stunSeconds: ThrowStunSeconds);
+        LastThrowFrame = frame;
         Launched = true;
         Thrown   = true;
     }
@@ -206,7 +238,7 @@ public class CombatState
     // TumbleState while the launch lasts (inside its hitstun), which outranks the jump
     // states, so the heavies keep their ride. Wall cling / ledge grab stay blocked for the whole window so knockback
     // near terrain is still pressure.
-    public bool BlocksJump   => StunActive || GrabbedActive;
+    public bool BlocksJump   => StunActive || GrabbedActive || GuardRecoilJumpLocked;
     // Unlatchable by a grab: flying from a hit, stunned, or still in a throw's hitstun.
     public bool Helpless     => Launched || StunActive || (HitstunActive && Thrown);
 
@@ -221,12 +253,11 @@ public class CombatState
     public MovementCapability BlockedCapabilities =>
         (StunActive || GrabbedActive)
             ? MovementCapability.Jump | MovementCapability.WallCling | MovementCapability.LedgeGrab
-            : HitstunActive
-                ? MovementCapability.WallCling | MovementCapability.LedgeGrab
-                : MovementCapability.None;
+            : (HitstunActive ? MovementCapability.WallCling | MovementCapability.LedgeGrab : MovementCapability.None)
+              | (GuardRecoilJumpLocked ? MovementCapability.Jump : MovementCapability.None);
 
-    // Guard (parry) — roadmap §1.5. GuardActive is the moment-to-moment "Shift
-    // held + no L/R" gate, written by GuardAction.Enter/Exit. GuardCharged is the
+    // Guard (parry) — roadmap §1.5. GuardActive is the moment-to-moment ground Shift
+    // stance gate, written by GuardAction.Enter/Exit. GuardCharged is the
     // window in which a successful low-damage parry has armed GuardRetaliate.
     public bool    GuardActive;
     public bool    GuardCharged;     public int GuardChargedExpireFrame;
@@ -311,18 +342,112 @@ public class CombatState
     // every hitstop (ApplyHitstop pushes the frozen side's expiries out).
     public  const float GuardBlockHitstopSeconds     = MinHitstopSeconds;   // 4f
     public  const float GuardParryHitstopSeconds     = MaxHitstopSeconds;   // 10f
-    // Pushback when a guard stops a hit (2026-11-06), px/s added to each body along the hit
-    // line: the attacker is shoved back off the shield, the blocker gives a little ground on
-    // a block and holds it on a parry. The attacker's share rides the recoil inbox
-    // (CombatSystem.AddRecoil -> the attack's ApplyActionForces).
-    public  const float GuardBlockPushbackAttacker   = 100f;
-    public  const float GuardBlockPushbackVictim     = 50f;
-    public  const float GuardParryPushbackAttacker   = 160f;
+    // Pushback & recoil bounce when a guard stops a hit (block or parry):
+    // - Defender: on held block, PlayerCharacter.OnHit already applies the hit's proportional
+    //   chip shove (res.TargetDeltaV * GuardBlockKnockbackScale * kbScale), so extra victim
+    //   pushback stays 0 to keep misspaced grounded attackers inside shield-grab range.
+    // - Attacker: forward momentum into the shield is halted, and a fast-decay Launch pushes
+    //   them back along the deflection vector (small horizontal recoil on ground so shield-grab
+    //   still punishes misspaced slashes; larger 2D shield-angle reflection in air). Jump and
+    //   air-dash are locked for the recoil duration without stunning or setting Helpless.
+    public  const float GuardBlockPushbackVictim     = 0f;
     public  const float GuardParryPushbackVictim     = 0f;
+    public  const float GuardGroundBlockBaseSpeed    = 60f;
+    public  const float GuardGroundBlockKbScale      = 0.14f;
+    public  const float GuardGroundBlockMinSpeed     = 75f;
+    public  const float GuardGroundBlockMaxSpeed     = 115f;
+    public  const float GuardGroundBlockDecay        = 750f;
+    public  const float GuardGroundParryBaseSpeed    = 110f;
+    public  const float GuardGroundParryKbScale      = 0.22f;
+    public  const float GuardGroundParryMinSpeed     = 130f;
+    public  const float GuardGroundParryMaxSpeed     = 190f;
+    public  const float GuardGroundParryDecay        = 850f;
+    public  const float GuardAirBlockBaseSpeed       = 110f;
+    public  const float GuardAirBlockKbScale         = 0.30f;
+    public  const float GuardAirBlockMinSpeed        = 140f;
+    public  const float GuardAirBlockMaxSpeed        = 230f;
+    public  const float GuardAirBlockDecay           = 950f;
+    public  const float GuardAirParryBaseSpeed       = 150f;
+    public  const float GuardAirParryKbScale         = 0.35f;
+    public  const float GuardAirParryMinSpeed        = 180f;
+    public  const float GuardAirParryMaxSpeed        = 280f;
+    public  const float GuardAirParryDecay           = 1000f;
+    public  const float GuardRecoilMinLockSeconds    = 0.14f;   // ~8–9f post-thaw minimum jump/dash lockout
+    public  const float GuardRecoilMaxLockSeconds    = 0.26f;   // ~15–16f cap for heavy aerial bounces
     // How long a pushed body SLIDES: the hitstun control-mute scalars (accel, friction,
-    // PreserveExternalVelocity) apply without any hitstun, so the shove is not braked to
-    // nothing by the ground states' 2250 px/s² friction cap on the very next frame. 7f.
+    // PreserveExternalVelocity) apply without any hitstun, so the shove carries cleanly.
     public  const float GuardPushSlideSeconds        = 0.12f;
+
+    // Speed, linear decay, and jump-lockout duration for an attacker bounced off a guard.
+    public static (float speed, float decay, float lockSeconds) GuardBounceParams(
+        float hitKnockbackDv, bool isParry, bool attackerGrounded)
+    {
+        float dv = MathF.Max(0f, hitKnockbackDv);
+        float speed, decay;
+        if (attackerGrounded)
+        {
+            if (isParry)
+            {
+                speed = Math.Clamp(GuardGroundParryBaseSpeed + dv * GuardGroundParryKbScale,
+                                   GuardGroundParryMinSpeed, GuardGroundParryMaxSpeed);
+                decay = GuardGroundParryDecay;
+            }
+            else
+            {
+                speed = Math.Clamp(GuardGroundBlockBaseSpeed + dv * GuardGroundBlockKbScale,
+                                   GuardGroundBlockMinSpeed, GuardGroundBlockMaxSpeed);
+                decay = GuardGroundBlockDecay;
+            }
+        }
+        else
+        {
+            if (isParry)
+            {
+                speed = Math.Clamp(GuardAirParryBaseSpeed + dv * GuardAirParryKbScale,
+                                   GuardAirParryMinSpeed, GuardAirParryMaxSpeed);
+                decay = GuardAirParryDecay;
+            }
+            else
+            {
+                speed = Math.Clamp(GuardAirBlockBaseSpeed + dv * GuardAirBlockKbScale,
+                                   GuardAirBlockMinSpeed, GuardAirBlockMaxSpeed);
+                decay = GuardAirBlockDecay;
+            }
+        }
+        float lockSeconds = Math.Clamp(speed / decay, GuardRecoilMinLockSeconds, GuardRecoilMaxLockSeconds);
+        return (speed, decay, lockSeconds);
+    }
+
+    // Physical deflection direction for an attacker bounced off a shield:
+    // - Airborne: blends specular reflection of incomingHitDir across shieldNormal (65%) with
+    //   the outward shieldNormal (35%), so tilting the shield visibly steers the bounce while
+    //   always pushing cleanly away from the defender.
+    // - Grounded: projects horizontally away from the shield so grounded pokes stay on the
+    //   floor and inside shield-grab reach rather than popping into the air.
+    public static Vector2 ComputeGuardBounceDir(Vector2 incomingHitDir, Vector2 shieldNormal, bool attackerGrounded)
+    {
+        var n = shieldNormal.LengthSquared() > 1e-6f
+            ? Vector2.Normalize(shieldNormal)
+            : incomingHitDir.LengthSquared() > 1e-6f
+                ? -Vector2.Normalize(incomingHitDir)
+                : new Vector2(-1f, 0f);
+        var d = incomingHitDir.LengthSquared() > 1e-6f
+            ? Vector2.Normalize(incomingHitDir)
+            : -n;
+        // Ensure d points into the shield (opposing outward normal n) for specular reflection.
+        if (Vector2.Dot(d, n) > 0f) d = -d;
+
+        var reflected = d - 2f * Vector2.Dot(d, n) * n;
+        var blended   = reflected * 0.65f + n * 0.35f;
+        var dir = blended.LengthSquared() > 1e-6f ? Vector2.Normalize(blended) : n;
+
+        if (attackerGrounded)
+        {
+            float sx = MathF.Abs(n.X) > 1e-4f ? n.X : (MathF.Abs(dir.X) > 1e-4f ? dir.X : -d.X);
+            return new Vector2(sx >= 0f ? 1f : -1f, 0f);
+        }
+        return dir;
+    }
     private const float GuardFalloffSeconds          = 0.60f;
     private const float GuardMaxDamagePenetration    = 0.75f;
     private const float GuardMaxKnockbackPenetration = 0.50f;
@@ -377,12 +502,20 @@ public class CombatState
     // 210 through the knockback passes) made every launcher, every creature shove over
     // the line and every billed crush landing a 36f stun, and a second stunning hit
     // refreshed it indefinitely. Now: GuardRetaliate and the AirHammer sweet spot carry
-    // DefaultStunSeconds, a throw carries ThrowStunSeconds, a wall slam off a launch
+    // PlayerStunSeconds (creatures DefaultStunSeconds), a throw carries ThrowStunSeconds, a wall slam off a launch
     // carries PlayerCharacter.CrushStunSeconds; launchers (Stab, kick, S3) carry none -
     // launch + hitstun is their ride. First-wins while active, then StunImmunitySeconds
     // during which no new stun lands, so the only way to keep someone helpless is to
     // re-launch them.
     public  const float DefaultStunSeconds   = 0.6f;
+    // The stun a PLAYER attack declares (2026-12-15, designer: "lower stun lengths across
+    // the board"): ~40% under DefaultStunSeconds (0.6 s = 36f -> 0.36 s = ~22f). Matches
+    // were running 40-80f stuns, long enough that most damage landed on a player who
+    // could not act. Split off DefaultStunSeconds so creature / enemy / tutorial stuns,
+    // which share that constant, keep their tuning. Carried by GuardRetaliate and the
+    // AirHammer sweet spot; ThrowStunSeconds and PlayerCharacter.CrushStunSeconds were
+    // cut by the same ~40%.
+    public  const float PlayerStunSeconds    = 0.36f;
     private const float StunImmunitySeconds  = 0.5f;
 
     // Creature stun line for the publish sites whose impulse is DATA, not a constant: the
@@ -425,13 +558,42 @@ public class CombatState
     // hitting a heavy body hard freezes harder. 280 → 210, same rescale as the stun line.
     public const float BigHitStrength = 210f;
 
-    // THE hitstop curve — shared by the victim paths (OnHitRegistered, Entity.OnHit)
-    // and CombatSystem's attacker-side inbox, so both parties freeze for the same
-    // window. 0 below BigHitStrength.
+    // THE legacy impulse-keyed hitstop curve — kept for clanks, crushes, and direct
+    // OnHitRegistered callers that don't carry a Hitbox. 0 below BigHitStrength.
     public static float HitstopSecondsFor(float strength)
         => strength < BigHitStrength
             ? 0f
             : Math.Clamp(strength * HitstopSecondsPerImpulse, MinHitstopSeconds, MaxHitstopSeconds);
+
+    // Body-damage-keyed hitstop ladder (todo.txt N.1 + O sweet-spot tier).
+    // Replaces the impulse >= BigHitStrength cliff on combat hitboxes so hits scale
+    // smoothly by weight: pokes (3f), mids (5f), finishers (8f), heavies (12f), and
+    // sweet-spot / PerfectCharge blows (15f). Shared by victim paths (PlayerCharacter.OnHit,
+    // Entity.OnHit) and attacker inbox (CombatSystem.Apply) via HitstopSecondsForHit.
+    public const float PokeHitstopSeconds      =  3f / 60f;
+    public const float MidHitstopSeconds       =  5f / 60f;
+    public const float FinisherHitstopSeconds  =  8f / 60f;
+    public const float HeavyHitstopSeconds     = 12f / 60f;
+    public const float SweetSpotHitstopSeconds = 15f / 60f;
+    public const float ArmorHitstopSeconds     =  2f / 60f;
+
+    public static float HitstopSecondsForBodyDamage(float bodyDamage, bool sweetSpot = false)
+    {
+        if (sweetSpot)           return SweetSpotHitstopSeconds;
+        if (bodyDamage <= 0f)    return 0f;
+        if (bodyDamage <= 0.30f) return PokeHitstopSeconds;
+        if (bodyDamage <= 0.55f) return MidHitstopSeconds;
+        if (bodyDamage <= 0.75f) return FinisherHitstopSeconds;
+        if (bodyDamage <= 1.25f) return HeavyHitstopSeconds;
+        return SweetSpotHitstopSeconds;
+    }
+
+    public static float HitstopSecondsForHit(in Hitbox hit)
+    {
+        if (hit.GrabStrengthDamage > 0f) return 0f;
+        if (hit.HitstopSecondsOverride >= 0f) return hit.HitstopSecondsOverride;
+        return HitstopSecondsForBodyDamage(hit.BodyDamage, hit.SweetSpot);
+    }
 
     // While hitstunned, the victim's self-control is muted so knockback actually
     // displaces (COMBAT_FEEL_PLAN Phase 1). Applied by PlayerCharacter.Update as
@@ -455,10 +617,12 @@ public class CombatState
                                 float hitstunSecondsOverride = -1f, bool muteControl = true,
                                 bool hitstop = true, float hitstopStrength = -1f,
                                 float stunSeconds = 0f, bool chains = true,
-                                float hitstopSecondsOverride = -1f)
+                                float hitstopSecondsOverride = -1f,
+                                bool sweetSpot = false)
     {
         LastHitImpulse   = impulse;
         LastHitFrame     = currentFrame;
+        LastHitWasSweet  = sweetSpot;
         // How big this hit was on the hitstop scale (0 = light), stamped whether or not
         // the freeze is actually applied — a crush landing or a throw never freezes the
         // player but can still be big enough to shake the screen.
@@ -530,6 +694,7 @@ public class CombatState
         if (GuardActive)   GuardStartFrame         += added;
         if (GuardCharged)  GuardChargedExpireFrame += added;
         if (SlideExpireFrame > currentFrame) SlideExpireFrame += added;
+        if (GuardRecoilJumpLocked) GuardRecoilExpireFrame += added;
         _hitstopShift += added;
         return added;
     }
@@ -550,6 +715,7 @@ public class CombatState
         Thrown              = false;
         StunActive          = false;
         Launched            = false;
+        GuardRecoilJumpLocked = false;
         int expire = currentFrame + SimFrames.FromSeconds(invulnSeconds, dt);
         if (expire > InvulnExpireFrame) InvulnExpireFrame = expire;
     }
@@ -575,6 +741,7 @@ public class CombatState
         // Break recovery needs BOTH halves: the countdown, and the button back up.
         if (GuardBroken && currentFrame >= GuardBreakExpireFrame && !guardHeld) GuardBroken = false;
         if (HitstopActive && currentFrame >= HitstopExpireFrame) HitstopActive = false;
+        if (GuardRecoilJumpLocked && currentFrame >= GuardRecoilExpireFrame) GuardRecoilJumpLocked = false;
     }
 
     // Bring the stance up, stamping the frame the timing window is measured from.
@@ -709,13 +876,18 @@ public class CombatState
         HitstunActive = o.HitstunActive; HitstunExpireFrame = o.HitstunExpireFrame;
         HitstunMutesControl = o.HitstunMutesControl; HitstunChain = o.HitstunChain;
         SlideExpireFrame = o.SlideExpireFrame;
+        GuardRecoilJumpLocked = o.GuardRecoilJumpLocked; GuardRecoilExpireFrame = o.GuardRecoilExpireFrame;
         Launched = o.Launched; Thrown = o.Thrown;
         StunActive = o.StunActive; StunExpireFrame = o.StunExpireFrame;
         StunImmuneExpireFrame = o.StunImmuneExpireFrame;
         HitstopActive = o.HitstopActive; HitstopExpireFrame = o.HitstopExpireFrame;
         HoldingBody = o.HoldingBody; HeldVelocity = o.HeldVelocity;
         LastHitImpulse = o.LastHitImpulse; LastHitFrame = o.LastHitFrame;
+        LastThrowFrame = o.LastThrowFrame;
         LastHitDir = o.LastHitDir; LastHitStopSeconds = o.LastHitStopSeconds;
+        LastHitWasSweet = o.LastHitWasSweet;
+        StuckHitId = o.StuckHitId;
+        LastArmorHitFrame = o.LastArmorHitFrame; LastArmorHitDir = o.LastArmorHitDir;
         DamageTaken = o.DamageTaken;
         InvulnExpireFrame = o.InvulnExpireFrame;
         GrabbedActive = o.GrabbedActive; GrabbedExpireFrame = o.GrabbedExpireFrame;

@@ -69,7 +69,7 @@
         },
         {
           "Bone": "chest",
-          "Rotation": -1.5971,
+          "Rotation": -1.78,
           "Stretch": 0.9569
         },
         {
@@ -164,7 +164,7 @@
         },
         {
           "Bone": "chest",
-          "Rotation": -1.55272,
+          "Rotation": -1.84,
           "Stretch": 0.9728
         },
         {
@@ -354,7 +354,7 @@
         },
         {
           "Bone": "chest",
-          "Rotation": -1.02646
+          "Rotation": -0.94
         },
         {
           "Bone": "head",
@@ -446,7 +446,7 @@
         },
         {
           "Bone": "chest",
-          "Rotation": -0.9778
+          "Rotation": -0.9
         },
         {
           "Bone": "head",
@@ -709,5 +709,6 @@
         }
       ]
     }
-  ]
+  ],
+  "OffRegionWeight": 0.35
 }

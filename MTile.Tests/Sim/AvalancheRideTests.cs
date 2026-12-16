@@ -382,4 +382,130 @@ public class AvalancheRideTests(ITestOutputHelper output)
         Assert.True(finalState is "StandingState" or "FallingState" or "CrouchedState",
             $"expected the ride to decay back into ordinary locomotion, ended in {finalState}");
     }
+
+    // ── End-of-cascade coast: once the wave stops growing, the rider must keep
+    //    their launch momentum instead of being servo-braked to zero during the
+    //    grace tail. ──────────────────────────────────────────────────────────
+    [Theory]
+    [InlineData(20f, 60f, false)]
+    [InlineData(45f, 60f, false)]
+    [InlineData(45f, 60f, true)]
+    [InlineData(75f, 60f, false)]
+    [InlineData(45f,  6f, false)]
+    public void EndOfWave_PreservesMomentumIntoCoast(float angleDeg, float budget, bool holdRight)
+    {
+        float rad = angleDeg * MathF.PI / 180f;
+        float speed = 25f * Ts;
+        var origin = OriginAt(PlayerCol, FloorRow);
+        var terrain = AvalancheHarness.BuildFlatFloor(Cols, Rows, FloorRow);
+        var player = AvalancheHarness.SpawnStandingAt(PlayerCol, FloorRow);
+        var wave = new ScriptedWave(origin, rad, speed, budget);
+        var waveDir = Vector2.Normalize(wave.Velocity);
+
+        var samples = AvalancheHarness.RunScriptedRide(
+            terrain, player, wave, waveDir, SweepFrames,
+            holdRight ? (_ => new PlayerInput { Right = true }) : null);
+
+        // Last frame on which any growing volume still existed.
+        int lastFront = samples.FindLastIndex(s => s.FrontProj != null);
+        Assert.True(lastFront >= 0, "wave never produced growing volumes");
+        int lastCarried = samples.FindLastIndex(s => s.State == "TerrainCarriedState");
+        Assert.True(lastCarried >= 0, "player never entered TerrainCarriedState");
+
+        for (int i = Math.Max(0, lastFront - 8); i <= Math.Min(samples.Count - 1, lastFront + 18); i++)
+        {
+            var s = samples[i];
+            float along = Vector2.Dot(s.Vel, waveDir);
+            output.WriteLine($"  f{s.Frame,3}{(i == lastFront ? "*" : " ")} {s.State,-20} vel=({s.Vel.X,6:F1},{s.Vel.Y,6:F1}) along={along,6:F1} force=({s.Force.X,7:F0},{s.Force.Y,7:F0}) front={(s.FrontProj.HasValue ? "Y" : ".")}");
+        }
+
+        // Release velocity at the last active front frame, and coast velocity
+        // 6 frames later (0.1 s — previously braked near zero by the grace servo).
+        var atEnd = samples[lastFront];
+        int probeIdx = Math.Min(samples.Count - 1, lastFront + 6);
+        var afterEnd = samples[probeIdx];
+        float endVx = atEnd.Vel.X;
+        if (endVx > 30f)
+        {
+            // Under AirDrag (300 px/s²) for 0.1 s, horizontal speed drops by at
+            // most ~30 px/s (0 px/s when holding right). Never a ~150+ px/s slam.
+            Assert.True(afterEnd.Vel.X >= endVx - 40f,
+                $"horizontal momentum was braked too hard after cascade end: f{lastFront} vx={endVx:F1} -> f{probeIdx} vx={afterEnd.Vel.X:F1}");
+        }
+        // Vertical force must not apply artificial downward braking after the
+        // front ends (only gravity should decelerate upward velocity).
+        for (int i = lastFront + 1; i <= Math.Min(samples.Count - 1, lastFront + 12); i++)
+        {
+            if (samples[i].State == "TerrainCarriedState")
+                Assert.True(samples[i].Force.Y <= 1f,
+                    $"unexpected downward servo force during grace at f{i}: Force.Y={samples[i].Force.Y:F1}");
+        }
+    }
+
+    // ── Jumping during / just before the end of an avalanche uses the moving
+    //    surface as its base frame: enters JumpingState (never DoubleJump or
+    //    WallJump) and adds a full JumpTopSpeed boost on top of carrier vy. ──
+    [Theory]
+    [InlineData(20f, -2, true)]
+    [InlineData(45f, -2, false)]
+    [InlineData(45f, -2, true)]
+    [InlineData(45f,  0, true)]
+    [InlineData(75f, -2, false)]
+    [InlineData(75f, -6, false)]
+    public void JumpNearEndOfWave_AddsJumpOntoAvalancheVelocity(float angleDeg, int offsetFromLastFront, bool holdRight)
+    {
+        float rad = angleDeg * MathF.PI / 180f;
+        float speed = 25f * Ts;
+        const float budget = 60f;
+        var origin = OriginAt(PlayerCol, FloorRow);
+        var waveDir = Vector2.Normalize(new Vector2(MathF.Cos(rad), -MathF.Sin(rad)));
+
+        // Probe ride without jump to locate the last active front frame.
+        var probeTerrain = AvalancheHarness.BuildFlatFloor(Cols, Rows, FloorRow);
+        var probePlayer = AvalancheHarness.SpawnStandingAt(PlayerCol, FloorRow);
+        var probeWave = new ScriptedWave(origin, rad, speed, budget);
+        var probeSamples = AvalancheHarness.RunScriptedRide(
+            probeTerrain, probePlayer, probeWave, waveDir, SweepFrames,
+            holdRight ? (_ => new PlayerInput { Right = true }) : null);
+        int lastFront = probeSamples.FindLastIndex(s => s.FrontProj != null);
+        Assert.True(lastFront >= 5, "probe wave did not live long enough");
+        int jf = lastFront + offsetFromLastFront;
+        Assert.Equal("TerrainCarriedState", probeSamples[jf - 1].State);
+
+        var terrain = AvalancheHarness.BuildFlatFloor(Cols, Rows, FloorRow);
+        var player = AvalancheHarness.SpawnStandingAt(PlayerCol, FloorRow);
+        var wave = new ScriptedWave(origin, rad, speed, budget);
+        var samples = AvalancheHarness.RunScriptedRide(
+            terrain, player, wave, waveDir, SweepFrames,
+            f => new PlayerInput { Right = holdRight, Space = f >= jf && f < jf + 7 });
+
+        for (int i = Math.Max(0, jf - 2); i <= Math.Min(samples.Count - 1, jf + 10); i++)
+        {
+            var s = samples[i];
+            output.WriteLine($"  f{s.Frame,3}{(i == jf ? ">" : " ")} {s.State,-20} vel=({s.Vel.X,6:F1},{s.Vel.Y,6:F1}) force=({s.Force.X,7:F0},{s.Force.Y,7:F0})");
+        }
+
+        // Must enter JumpingState / RunningJumpState — never DoubleJump or WallJump.
+        string jumpState = samples[jf].State;
+        Assert.True(jumpState is "JumpingState" or "RunningJumpState",
+            $"expected JumpingState/RunningJumpState at f{jf} (offset {offsetFromLastFront}), got {jumpState}");
+
+        float carrierVy = samples[jf - 1].Vel.Y;
+        float carrierVx = samples[jf - 1].Vel.X;
+        float bestVy = float.PositiveInfinity;
+        for (int i = jf; i < Math.Min(jf + 7, samples.Count); i++)
+            bestVy = MathF.Min(bestVy, samples[i].Vel.Y);
+
+        // Flat-ground held jump adds ~145 px/s; in the avalanche's frame the jump
+        // channel should add at least ~100 px/s on top of carrierVy.
+        float addedUp = carrierVy - bestVy;
+        output.WriteLine($"carrier=({carrierVx:F1},{carrierVy:F1}) -> bestVy={bestVy:F1} (added {addedUp:F1} px/s up)");
+        Assert.True(addedUp >= 100f,
+            $"jump did not add full boost on top of avalanche vy: carrierVy={carrierVy:F1}, bestVy={bestVy:F1}, added={addedUp:F1}");
+
+        // Horizontal speed is carried into the jump rather than braked away.
+        if (holdRight)
+            Assert.True(samples[jf + 3].Vel.X >= carrierVx - 10f,
+                $"horizontal momentum lost during avalanche jump: {carrierVx:F1} -> {samples[jf + 3].Vel.X:F1}");
+    }
 }

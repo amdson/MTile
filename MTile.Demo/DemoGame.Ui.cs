@@ -50,10 +50,10 @@ public sealed partial class DemoGame
         float menuH = MenuBar();
         float h = ImGui.GetIO().DisplaySize.Y, w = ImGui.GetIO().DisplaySize.X;
         ClipsPanel(menuH, h);
-        // The right column is split: clip properties on top, the scene list under it.
-        float split = menuH + (h - menuH) * 0.58f;
+        // The right column is split: clip properties on top, unified Bindings & Scene under it.
+        float split = menuH + (h - menuH) * 0.28f;
         InspectorPanel(menuH, w, split);
-        ScenePanel(w, split, h);
+        BindingsAndScenePanel(w, split, h);
         TimelinePanel(menuH, w, h);
         EndpointPopup();
         ArcEditorWindow();
@@ -78,7 +78,8 @@ public sealed partial class DemoGame
 
         if (ImGui.BeginMenu("File"))
         {
-            if (ImGui.MenuItem("Save all", "Ctrl+S", false, _dirty || _skelDirty)) SaveAll();
+            if (ImGui.MenuItem("Save all", "Ctrl+S", false, AnyClipDirty || _skelDirty)) SaveAll();
+            if (ImGui.MenuItem("Save vfx.json", null, false, _dirtyVfxKeys.Count > 0)) SaveVfxCatalog();
             ImGui.Separator();
             if (ImGui.MenuItem("New clip", "N")) NewAnimation();
             if (ImGui.MenuItem("Clone clip", "C", false, doc != null)) CloneAnimation();
@@ -125,6 +126,12 @@ public sealed partial class DemoGame
             if (ImGui.MenuItem("Physics body", "O", _preview.ShowBody)) _preview.ShowBody = !_preview.ShowBody;
             if (ImGui.MenuItem("Tile grid", "`", _preview.ShowGrid)) _preview.ShowGrid = !_preview.ShowGrid;
             ImGui.Separator();
+            if (ImGui.MenuItem($"Cycle VFX style ({VfxVariants.Style})", "Shift+\\"))
+            {
+                VfxVariants.ToggleStyle();
+                ResetSparkPreview();
+            }
+            ImGui.Separator();
             if (ImGui.MenuItem("Follow view", null, _placement.FollowView)) _placement.FollowView = !_placement.FollowView;
             if (ImGui.MenuItem("Continuous loop preview", null, _placement.ContinuousLoop)) _placement.ContinuousLoop = !_placement.ContinuousLoop;
             if (ImGui.MenuItem("Frame scene/path (fit)", null, false, Doc != null)) FrameScene();
@@ -148,13 +155,20 @@ public sealed partial class DemoGame
         string state = _playing        ? $"playing  t={_scrubT:0.00}"
                      : _activeKey >= 0 ? $"key {_activeKey}  t={_scrubT:0.00}"
                                        : $"interpolated  t={_scrubT:0.00}  (K samples)";
-        string tag = (_dirty && _skelDirty) ? "  *unsaved anim+rig*"
-                   : _dirty                 ? "  *unsaved*"
-                   : _skelDirty             ? "  *unsaved rig*" : "";
-        string status = $"{(doc != null ? $"[{doc.Type}] {doc.Name}" : "(no clip)")}   {state}{tag}";
+        bool clipDirty = AnyClipDirty;
+        bool vfxDirty = _dirtyVfxKeys.Count > 0;
+        var tags = new List<string>(3);
+        if (clipDirty) tags.Add("anim");
+        if (_skelDirty) tags.Add("rig");
+        if (vfxDirty) tags.Add("vfx");
+        string tag = tags.Count > 0 ? $"  *unsaved {string.Join("+", tags)}*" : "";
+        string poolTag = _clipPool == ClipPool.Drafts ? "[DRAFT] " : "";
+        string status = $"{poolTag}{(doc != null ? $"[{doc.Type}] {doc.Name}" : "(no clip)")}   {state}{tag}";
         float pad = ImGui.CalcTextSize(status).X + 24f;
         ImGui.SameLine(MathF.Max(0f, ImGui.GetWindowWidth() - pad));
-        ImGui.TextColored(tag.Length > 0 ? Rgba(255, 170, 70) : Rgba(200, 205, 215), status);
+        ImGui.TextColored(tag.Length > 0 ? Rgba(255, 170, 70)
+                        : _clipPool == ClipPool.Drafts ? Rgba(140, 215, 255)
+                        : Rgba(200, 205, 215), status);
         ImGui.EndMainMenuBar();
         return height;
     }
@@ -231,25 +245,57 @@ public sealed partial class DemoGame
         ImGui.SetNextWindowSize(new NVec2(LeftW, screenH - menuH), ImGuiCond.Always);
         if (!ImGui.Begin("Clips", Fixed)) { ImGui.End(); return; }
 
+        // Pool switcher: live SkeletonStates/<rig>/ vs drafts SkeletonDrafts/<rig>/.
+        float btnW = MathF.Max(40f, (ImGui.GetContentRegionAvail().X - ImGui.GetStyle().ItemSpacing.X) * 0.5f);
+        bool statesDirty = _clipPool == ClipPool.States ? _dirty : _statesDirty;
+        bool draftsDirty = _clipPool == ClipPool.Drafts ? _dirty : _draftsDirty;
+        DrawPoolButton($"States ({_stateDocs.Count}){(statesDirty ? "*" : "")}##poolS",
+                       _clipPool == ClipPool.States, btnW, () => SwitchClipPool(ClipPool.States));
+        ImGui.SameLine();
+        DrawPoolButton($"Drafts ({_draftDocs.Count}){(draftsDirty ? "*" : "")}##poolD",
+                       _clipPool == ClipPool.Drafts, btnW, () => SwitchClipPool(ClipPool.Drafts));
+
         ImGui.SetNextItemWidth(-1f);
         ImGui.InputTextWithHint("##filter", "filter", ref _clipFilter, 64);
         ImGui.Separator();
 
-        string lastType = null;
-        for (int i = 0; i < _docs.Count; i++)
+        // Scrollable child pins the [States | Drafts] pool switcher + filter box at the top.
+        if (ImGui.BeginChild("##cliplist", new NVec2(0f, 0f)))
         {
-            var d = _docs[i];
-            if (_clipFilter.Length > 0
-                && d.Name.IndexOf(_clipFilter, StringComparison.OrdinalIgnoreCase) < 0
-                && (d.Type ?? "").IndexOf(_clipFilter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+            if (_docs.Count == 0)
+            {
+                ImGui.TextDisabled(_clipPool == ClipPool.Drafts
+                    ? $"no drafts in SkeletonDrafts/{_baseSkeleton.Name}/"
+                    : $"no clips in SkeletonStates/{_baseSkeleton.Name}/");
+            }
+            else
+            {
+                string lastType = null;
+                for (int i = 0; i < _docs.Count; i++)
+                {
+                    var d = _docs[i];
+                    if (_clipFilter.Length > 0
+                        && d.Name.IndexOf(_clipFilter, StringComparison.OrdinalIgnoreCase) < 0
+                        && (d.Type ?? "").IndexOf(_clipFilter, StringComparison.OrdinalIgnoreCase) < 0) continue;
 
-            if (d.Type != lastType) { ImGui.SeparatorText(d.Type ?? "(untyped)"); lastType = d.Type; }
-            if (ImGui.Selectable($"{d.Name}##clip{i}", i == _selected)) SelectAnimation(i);
-            ImGui.SameLine();
-            ImGui.TextDisabled($"{d.Keyframes.Count}kf");
-            if (_scrollToSelected && i == _selected) { ImGui.SetScrollHereY(0.5f); _scrollToSelected = false; }
+                    if (d.Type != lastType) { ImGui.SeparatorText(d.Type ?? "(untyped)"); lastType = d.Type; }
+                    if (ImGui.Selectable($"{d.Name}##clip{i}", i == _selected)) SelectAnimation(i);
+                    ImGui.SameLine();
+                    ImGui.TextDisabled($"{d.Keyframes.Count}kf");
+                    if (_scrollToSelected && i == _selected) { ImGui.SetScrollHereY(0.5f); _scrollToSelected = false; }
+                }
+            }
         }
+        ImGui.EndChild();
         ImGui.End();
+    }
+
+    private static void DrawPoolButton(string label, bool active, float width, Action onClick)
+    {
+        ImGui.PushStyleColor(ImGuiCol.Button,        active ? Rgba(55, 118, 178) : Rgba(42, 46, 56));
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, active ? Rgba(70, 136, 198) : Rgba(58, 64, 78));
+        if (ImGui.Button(label, new NVec2(width, 0f))) onClick();
+        ImGui.PopStyleColor(2);
     }
 
     // ── inspector ───────────────────────────────────────────────────────────────────
@@ -263,7 +309,10 @@ public sealed partial class DemoGame
         if (doc == null) { ImGui.TextDisabled("no clip selected"); ImGui.End(); return; }
 
         ImGui.TextUnformatted(doc.Name);
-        ImGui.TextDisabled($"{_skeleton.Name}   {doc.Keyframes.Count} keyframes");
+        ImGui.SameLine();
+        ImGui.TextColored(_clipPool == ClipPool.Drafts ? Rgba(130, 210, 255) : Rgba(150, 165, 185),
+                          _clipPool == ClipPool.Drafts ? "[Drafts]" : "[States]");
+        ImGui.TextDisabled($"{_skeleton.Name}   {doc.Keyframes.Count} kf   zoom {_placement.Zoom * 100f:0}%%");
         ImGui.Separator();
 
         int type = Array.IndexOf(_typeOptions, doc.Type);
@@ -278,34 +327,26 @@ public sealed partial class DemoGame
 
         bool loop = doc.Loop;
         if (ImGui.Checkbox("loop", ref loop)) { doc.Loop = loop; _dirty = true; }
+        ImGui.SameLine();
+        bool ik = _ikMode;
+        if (ImGui.Checkbox("IK drag", ref ik)) { _ikMode = ik; if (!_ikMode) _ikDrag = null; }
+        ImGui.SameLine();
+        ImGui.TextDisabled($"mode:{_editMode}");
 
         var regions = Enum.GetNames<AnimRegion>();
         int region = (int)doc.Region;
         ImGui.SetNextItemWidth(-90f);
         if (ImGui.Combo("region", ref region, regions, regions.Length)) { doc.Region = (AnimRegion)region; _dirty = true; }
 
-        ImGui.Separator();
         var m = _placement.Motion;
         string motion = m == null ? "-" : m.Source switch
         {
-            MotionSource.InPlace => m.Explicit ? "in place" : "stationary (no body_path yet)",
-            MotionSource.Track   => $"body_path, {BodyPathKeys(doc)} keys",
+            MotionSource.InPlace => m.Explicit ? "in place" : "stationary",
+            MotionSource.Track   => $"body_path ({BodyPathKeys(doc)}k)",
             _                    => "",
         };
-        ImGui.TextWrapped($"path: {motion}");
-        ImGui.TextWrapped($"scene: {doc.Scene?.Guides.Count ?? 0} guides");
+        ImGui.TextDisabled($"path: {motion}  |  guides: {doc.Scene?.Guides.Count ?? 0}");
 
-        ImGui.Separator();
-        ImGui.TextDisabled($"view: zoom {_placement.Zoom * 100f:0}%  —  wheel zooms at the cursor, middle-drag pans");
-        ImGui.TextUnformatted($"edit mode: {_editMode}");
-        bool ik = _ikMode;
-        if (ImGui.Checkbox("IK drag", ref ik)) { _ikMode = ik; if (!_ikMode) _ikDrag = null; }
-        if (_selectedEndpoint >= 0 && _selectedEndpoint < _skeleton.Count)
-            ImGui.TextWrapped($"endpoint: {_skeleton.Bones[_selectedEndpoint].Name} (right-click a joint for its menu)");
-        if (_selectedAttachment != null)
-            ImGui.TextWrapped($"element: {_selectedAttachment.Effect} on {_selectedAttachment.Point} "
-                            + $"[{_selectedAttachment.Start:0.00}-{_selectedAttachment.End:0.00}]"
-                            + "  — drag its timeline bar (ends retime, body slides), U/I trim to playhead, Delete removes");
         if (_selectedPointId != null) ImGui.TextWrapped($"point: {_selectedPointId}  (Del removes)");
 
         // The warnings that used to run off the header as one long line.
@@ -320,20 +361,549 @@ public sealed partial class DemoGame
         ImGui.End();
     }
 
-    // ── scene list ──────────────────────────────────────────────────────────────────
-    // A layers list over the clip's scene: authored guides (ground/blocks) you can select,
-    // hide, lock and delete, then the display-only overlays. Adding a block drops one at the
-    // view centre already selected — the old flow was "open the menu, arm a tool mode, drag
-    // to size", which is three steps for the common case. Drag-to-size stays as a mode for
-    // when the size matters up front.
-    private void ScenePanel(float screenW, float top, float screenH)
+    // ── unified bindings & scene ────────────────────────────────────────────────────
+    private void BindingsAndScenePanel(float screenW, float top, float screenH)
     {
         ImGui.SetNextWindowPos(new NVec2(screenW - RightW, top), ImGuiCond.Always);
         ImGui.SetNextWindowSize(new NVec2(RightW, screenH - top), ImGuiCond.Always);
-        if (!ImGui.Begin("Scene", Fixed)) { ImGui.End(); return; }
+        if (!ImGui.Begin("Bindings & Scene", Fixed)) { ImGui.End(); return; }
 
         var doc = Doc;
         if (doc == null) { ImGui.TextDisabled("no clip selected"); ImGui.End(); return; }
+
+        string bindTitle = _dirtyVfxKeys.Count > 0 ? "Bindings *###bindingshdr" : "Bindings###bindingshdr";
+        if (ImGui.CollapsingHeader(bindTitle, ImGuiTreeNodeFlags.DefaultOpen))
+            DrawBindingsSection(doc);
+
+        if (ImGui.CollapsingHeader("Scene###scenehdr"))
+            DrawSceneSection(doc);
+
+        ImGui.End();
+    }
+
+    private static readonly string[] VfxStyleLabels = { "Clipsheet", "Sprites", "Sparks" };
+    private static readonly VfxRenderStyle[] VfxStyleOrder = { VfxRenderStyle.Clipsheet, VfxRenderStyle.Sprites, VfxRenderStyle.Sparks };
+    private static readonly string[] DriverOptions = { "aim", "upright", "(none)" };
+
+    private void DrawBindingsSection(AnimationDocument doc)
+    {
+        // Pure preview controls (never mutate clip data; drive preview parameters in viewport).
+        int styleIdx = Array.IndexOf(VfxStyleOrder, VfxVariants.Style);
+        if (styleIdx < 0) styleIdx = 0;
+        ImGui.SetNextItemWidth(-64f);
+        if (ImGui.Combo("VfxStyle", ref styleIdx, VfxStyleLabels, VfxStyleLabels.Length))
+        {
+            VfxVariants.Style = VfxStyleOrder[styleIdx];
+            ResetSparkPreview();
+        }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Shift+\\ cycles Clipsheet / Sprites / Sparks");
+
+        float aimDeg = _previewAimDeg;
+        ImGui.SetNextItemWidth(-102f);
+        if (ImGui.SliderFloat("Aim##previewaim", ref aimDeg, -180f, 180f, "%.0f deg"))
+        {
+            _previewAimDeg = aimDeg;
+            ResetSparkPreview();
+        }
+        ImGui.SameLine();
+        if (ImGui.SmallButton("0 deg##resetaim")) { _previewAimDeg = 0f; ResetSparkPreview(); }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Preview aim angle for Driver:\"aim\" frames & Aim spans");
+
+        ImGui.Separator();
+
+        // Count all clip-authored bindings.
+        int nVfx = doc.Attachments?.Count ?? 0;
+        int nAim = doc.Aims?.Count ?? 0;
+        bool hasLegacyAim = nAim == 0 && (!string.IsNullOrEmpty(doc.AimFrom) || !string.IsNullOrEmpty(doc.AimTo));
+        int nContact = doc.Contacts?.Count ?? 0;
+        int nFront = doc.InFront?.Count ?? 0;
+        int nDriver = 0;
+        if (doc.ExtraBones != null)
+            foreach (var eb in doc.ExtraBones)
+                if (!string.IsNullOrEmpty(eb.Driver)) nDriver++;
+        int total = nVfx + nAim + (hasLegacyAim ? 1 : 0) + nContact + nFront + nDriver;
+
+        ImGui.TextUnformatted($"Bindings ({total})");
+        ImGui.SameLine(RightW - 76f);
+        if (ImGui.SmallButton("+ Add")) ImGui.OpenPopup("##addbinding");
+        if (ImGui.BeginPopup("##addbinding"))
+        {
+            if (ImGui.MenuItem("+ VFX Attachment")) AddVfxAttachmentBinding(doc);
+            if (ImGui.MenuItem("+ Aim"))            AddAimBinding(doc);
+            if (ImGui.MenuItem("+ Contact"))        AddContactBinding(doc);
+            if (ImGui.MenuItem("+ InFront"))        AddInFrontBinding(doc);
+            ImGui.Separator();
+            if (ImGui.MenuItem("+ Driven Frame (aim_pivot)")) AddDrivenAimPivot();
+            ImGui.EndPopup();
+        }
+
+        // Scrollable scannable list of every binding on this clip.
+        float listH = Math.Clamp(Math.Max(total, 1) * 21f + 10f, 44f, 128f);
+        if (ImGui.BeginChild("##bindlist", new NVec2(0f, listH), ImGuiChildFlags.Borders))
+        {
+            if (total == 0)
+            {
+                ImGui.TextDisabled("no bindings — click + Add to attach VFX, Aim, Contact, InFront, or Driver");
+            }
+            else
+            {
+                int row = 0;
+                if (doc.Attachments != null)
+                    foreach (var a in doc.Attachments)
+                    {
+                        bool sel = ReferenceEquals(_selectedAttachment, a);
+                        DrawBindingRow("[VFX]", Rgba(95, 220, 255),
+                                       $"{a.Effect} @ {a.Point} [{a.Start:0.##}-{a.End:0.##}]",
+                                       sel, row++, () => SelectAttachment(a));
+                    }
+                if (doc.Aims != null)
+                    foreach (var am in doc.Aims)
+                    {
+                        bool sel = ReferenceEquals(_selectedAim, am);
+                        string toList = am.To != null && am.To.Count > 0 ? string.Join(",", am.To) : "?";
+                        DrawBindingRow("[Aim]", Rgba(255, 210, 95),
+                                       $"{am.Param}: {am.From ?? "?"} -> {toList}  [{am.Start:0.00}-{am.End:0.00}]",
+                                       sel, row++, () => SelectAim(am));
+                    }
+                if (hasLegacyAim)
+                {
+                    ImGui.TextColored(Rgba(210, 180, 100), "[Aim]");
+                    ImGui.SameLine();
+                    ImGui.TextDisabled($"{doc.AimFrom ?? "?"} -> {doc.AimTo ?? "?"}");
+                    ImGui.SameLine();
+                    if (ImGui.SmallButton("Convert##legaim")) ConvertLegacyAimToSpan(doc);
+                }
+                if (doc.Contacts != null)
+                    foreach (var cs in doc.Contacts)
+                    {
+                        bool sel = ReferenceEquals(_selectedContact, cs);
+                        DrawBindingRow("[Contact]", Rgba(95, 225, 130),
+                                       $"{cs.Point} ({cs.Source})  [{cs.Start:0.00}-{cs.End:0.00}]",
+                                       sel, row++, () => SelectContact(cs));
+                    }
+                if (doc.InFront != null)
+                    foreach (var cf in doc.InFront)
+                    {
+                        bool sel = ReferenceEquals(_selectedInFront, cf);
+                        DrawBindingRow("[InFront]", Rgba(195, 165, 255),
+                                       $"{cf.Bone}  [{cf.Start:0.00}-{cf.End:0.00}]",
+                                       sel, row++, () => SelectInFront(cf));
+                    }
+                if (doc.ExtraBones != null)
+                    foreach (var eb in doc.ExtraBones)
+                    {
+                        if (string.IsNullOrEmpty(eb.Driver)) continue;
+                        bool sel = ReferenceEquals(_selectedDriver, eb);
+                        DrawBindingRow("[Driver]", Rgba(255, 145, 95),
+                                       $"{eb.Name} <- {eb.Driver} (on {eb.Parent})",
+                                       sel, row++, () => SelectDriver(eb));
+                    }
+            }
+        }
+        ImGui.EndChild();
+
+        // Inline inspector for the selected binding.
+        if (_selectedAttachment != null && doc.Attachments?.Contains(_selectedAttachment) == true)
+            DrawAttachmentInspector(doc, _selectedAttachment);
+        else if (_selectedAim != null && doc.Aims?.Contains(_selectedAim) == true)
+            DrawAimInspector(doc, _selectedAim);
+        else if (_selectedContact != null && doc.Contacts?.Contains(_selectedContact) == true)
+            DrawContactInspector(doc, _selectedContact);
+        else if (_selectedInFront != null && doc.InFront?.Contains(_selectedInFront) == true)
+            DrawInFrontInspector(doc, _selectedInFront);
+        else if (_selectedDriver != null && doc.ExtraBones?.Contains(_selectedDriver) == true)
+            DrawDriverInspector(doc, _selectedDriver);
+        else
+            ImGui.TextDisabled("click a binding row above to edit it");
+    }
+
+    private static void DrawBindingRow(string badge, System.Numerics.Vector4 badgeCol, string summary,
+                                       bool selected, int id, Action onSelect)
+    {
+        ImGui.PushID(id);
+        ImGui.TextColored(badgeCol, badge);
+        ImGui.SameLine();
+        if (ImGui.Selectable($"{summary}##row", selected)) onSelect();
+        ImGui.PopID();
+    }
+
+    // ── inline binding inspectors ───────────────────────────────────────────────────
+    private void DrawAttachmentInspector(AnimationDocument doc, AnimAttachment a)
+    {
+        ImGui.SeparatorText($"VFX: {a.Effect}");
+        ImGui.SameLine(RightW - 68f);
+        if (ImGui.SmallButton("Delete##delatt")) { RemoveAttachment(a); return; }
+
+        // Effect dropdown (all vfx.json catalog entries + legacy strips).
+        ImGui.SetNextItemWidth(-64f);
+        if (ImGui.BeginCombo("Effect##atteff", a.Effect ?? ""))
+        {
+            foreach (var eff in _effectChoices)
+            {
+                bool sel = string.Equals(eff, a.Effect, StringComparison.OrdinalIgnoreCase);
+                if (ImGui.Selectable(eff, sel)) { a.Effect = eff; _dirty = true; ResetSparkPreview(); }
+            }
+            ImGui.EndCombo();
+        }
+
+        // Point dropdown (rig points + clip points + skeleton bones).
+        var pts = CollectPointChoices(doc);
+        ImGui.SetNextItemWidth(-64f);
+        if (ImGui.BeginCombo("Point##attpt", a.Point ?? ""))
+        {
+            foreach (var pt in pts)
+            {
+                bool sel = string.Equals(pt, a.Point, StringComparison.OrdinalIgnoreCase);
+                if (ImGui.Selectable(pt, sel)) { a.Point = pt; _dirty = true; }
+            }
+            ImGui.EndCombo();
+        }
+
+        var win = new NVec2(a.Start, a.End);
+        ImGui.SetNextItemWidth(-64f);
+        if (ImGui.DragFloat2("Start/End##attwin", ref win, 0.005f, 0f, 1f, "%.3f"))
+        {
+            a.Start = MathHelper.Clamp(win.X, 0f, 0.99f);
+            a.End   = MathHelper.Clamp(MathF.Max(win.Y, a.Start + 0.01f), 0.01f, 1f);
+            _dirty = true;
+        }
+
+        var off = new NVec2(a.OffsetX, a.OffsetY);
+        ImGui.SetNextItemWidth(-64f);
+        if (ImGui.DragFloat2("Offset XY##attoff", ref off, 0.25f, -300f, 300f, "%.1f"))
+        { a.OffsetX = off.X; a.OffsetY = off.Y; _dirty = true; ResetSparkPreview(); }
+
+        float scale = a.Scale;
+        ImGui.SetNextItemWidth(118f);
+        if (ImGui.DragFloat("Scale##attsc", ref scale, 0.02f, 0.05f, 10f, "%.2f"))
+        { a.Scale = MathF.Max(0.05f, scale); _dirty = true; ResetSparkPreview(); }
+        ImGui.SameLine();
+        bool mirror = a.Mirror;
+        if (ImGui.Checkbox("Mirror##attmir", ref mirror)) { a.Mirror = mirror; _dirty = true; ResetSparkPreview(); }
+
+        float rotDeg = MathHelper.ToDegrees(a.Rotation);
+        ImGui.SetNextItemWidth(-64f);
+        if (ImGui.DragFloat("Rot deg##attrot", ref rotDeg, 1f, -180f, 180f, "%.0f deg"))
+        { a.Rotation = MathHelper.ToRadians(rotDeg); _dirty = true; ResetSparkPreview(); }
+
+        // Collapsible vfx.json Asset editor for the resolved catalog entry (live-updates
+        // SpriteAttachmentRenderer & VfxPlayer immediately on drag).
+        if (_attachments?.Catalog != null && !string.IsNullOrEmpty(a.Effect))
+        {
+            string resolvedKey = VfxVariants.ResolveForStyle(a.Effect, _attachments.Catalog);
+            if (_attachments.TryGetDefinition(resolvedKey, out var def) && def != null)
+            {
+                bool keyDirty = _dirtyVfxKeys.Contains(resolvedKey);
+                string hdr = $"vfx.json: {resolvedKey}{(keyDirty ? "*" : "")}###vfxasset";
+                if (ImGui.CollapsingHeader(hdr, ImGuiTreeNodeFlags.DefaultOpen))
+                {
+                    float pxSize = def.PixelSize;
+                    ImGui.SetNextItemWidth(-64f);
+                    if (ImGui.DragFloat("PixelSize", ref pxSize, 0.002f, 0.005f, 2f, "%.3f"))
+                    { def.PixelSize = MathF.Max(0.005f, pxSize); MarkVfxKeyDirty(resolvedKey, def); }
+
+                    var vOff = new NVec2(def.OffsetX, def.OffsetY);
+                    ImGui.SetNextItemWidth(-64f);
+                    if (ImGui.DragFloat2("Asset Off", ref vOff, 0.25f, -200f, 200f, "%.1f"))
+                    { def.OffsetX = vOff.X; def.OffsetY = vOff.Y; MarkVfxKeyDirty(resolvedKey, def); }
+
+                    var sheet = _sheets?.Get(def.Sheet);
+                    int[] seq = sheet?.Data.Sequence(def.Tag);
+                    float effSec = def.Seconds ?? (sheet != null && seq != null ? sheet.Data.Duration(seq) : VfxPlayer.DefaultSwingWindowSeconds);
+                    float sec = effSec;
+                    ImGui.SetNextItemWidth(112f);
+                    if (ImGui.DragFloat("Seconds", ref sec, 0.005f, 0.01f, 2f, "%.3f s"))
+                    { def.Seconds = MathF.Max(0.01f, sec); MarkVfxKeyDirty(resolvedKey, def); }
+                    ImGui.SameLine();
+                    ImGui.TextDisabled($"{sec * 60f:0.0}f{(def.Seconds.HasValue ? "" : " auto")}");
+                    if (def.Seconds.HasValue)
+                    {
+                        ImGui.SameLine();
+                        if (ImGui.SmallButton("auto##clrsec")) { def.Seconds = null; MarkVfxKeyDirty(resolvedKey, def); }
+                    }
+
+                    float artFwd = def.ArtForward;
+                    ImGui.SetNextItemWidth(-64f);
+                    if (ImGui.DragFloat("ArtFwd", ref artFwd, 1f, -180f, 180f, "%.0f deg"))
+                    { def.ArtForward = artFwd; MarkVfxKeyDirty(resolvedKey, def); }
+
+                    float glow = def.Glow;
+                    ImGui.SetNextItemWidth(-64f);
+                    if (ImGui.SliderFloat("Glow", ref glow, 0f, 1f, "%.2f"))
+                    { def.Glow = Math.Clamp(glow, 0f, 1f); MarkVfxKeyDirty(resolvedKey, def); }
+
+                    int alignIdx = Array.FindIndex(VfxCatalogWriter.AlignOptions,
+                        opt => string.Equals(opt, def.Align, StringComparison.OrdinalIgnoreCase));
+                    if (alignIdx < 0) alignIdx = 0;
+                    ImGui.SetNextItemWidth(-64f);
+                    if (ImGui.Combo("Align", ref alignIdx, VfxCatalogWriter.AlignOptions, VfxCatalogWriter.AlignOptions.Length))
+                    { def.Align = VfxCatalogWriter.AlignOptions[alignIdx]; MarkVfxKeyDirty(resolvedKey, def); }
+
+                    string info = sheet != null
+                        ? $"sheet: {def.Sheet}  {seq?.Length ?? 0}f  {sheet.Data.Canvas.X}x{sheet.Data.Canvas.Y}"
+                        : $"sheet: {def.Sheet ?? "(none)"}  (missing)";
+                    ImGui.TextDisabled(info);
+
+                    if (ImGui.Button("Reload sheets")) ReloadVfxSheets();
+                    ImGui.SameLine();
+                    bool anyVfxDirty = _dirtyVfxKeys.Count > 0;
+                    if (!anyVfxDirty) ImGui.BeginDisabled();
+                    if (anyVfxDirty)
+                    {
+                        ImGui.PushStyleColor(ImGuiCol.Button,        Rgba(185, 115, 35));
+                        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, Rgba(210, 135, 45));
+                    }
+                    if (ImGui.Button(anyVfxDirty ? "Save vfx.json*" : "Save vfx.json")) SaveVfxCatalog();
+                    if (anyVfxDirty) ImGui.PopStyleColor(2);
+                    if (!anyVfxDirty) ImGui.EndDisabled();
+
+                    if (!string.IsNullOrEmpty(_vfxStatus)) ImGui.TextDisabled(_vfxStatus);
+                }
+            }
+        }
+    }
+
+    private void DrawAimInspector(AnimationDocument doc, AimSpan aim)
+    {
+        ImGui.SeparatorText("Aim Span");
+        ImGui.SameLine(RightW - 68f);
+        if (ImGui.SmallButton("Delete##delaim")) { RemoveAim(aim); return; }
+
+        string param = aim.Param ?? "aim";
+        ImGui.SetNextItemWidth(-64f);
+        if (ImGui.InputText("Param##aimp", ref param, 32)) { aim.Param = param; _dirty = true; }
+
+        var pts = CollectPointChoices(doc);
+        ImGui.SetNextItemWidth(-64f);
+        if (ImGui.BeginCombo("From##aimfrom", aim.From ?? ""))
+        {
+            foreach (var pt in pts)
+                if (ImGui.Selectable(pt, string.Equals(pt, aim.From, StringComparison.OrdinalIgnoreCase)))
+                { aim.From = pt; _dirty = true; }
+            ImGui.EndCombo();
+        }
+
+        aim.To ??= new List<string>();
+        ImGui.TextDisabled("To targets:");
+        int dropIdx = -1;
+        for (int i = 0; i < aim.To.Count; i++)
+        {
+            ImGui.PushID(i);
+            ImGui.SetNextItemWidth(-96f);
+            if (ImGui.BeginCombo($"##aimto{i}", aim.To[i] ?? ""))
+            {
+                foreach (var pt in pts)
+                    if (ImGui.Selectable(pt, string.Equals(pt, aim.To[i], StringComparison.OrdinalIgnoreCase)))
+                    { aim.To[i] = pt; _dirty = true; }
+                ImGui.EndCombo();
+            }
+            ImGui.SameLine();
+            if (ImGui.SmallButton("x##rmto")) dropIdx = i;
+            ImGui.PopID();
+        }
+        if (dropIdx >= 0) { aim.To.RemoveAt(dropIdx); _dirty = true; }
+        if (ImGui.SmallButton("+ Add target"))
+        {
+            string fallback = _skeleton.IndexOf("arm_r_lower") >= 0 ? "arm_r_lower" : _skeleton.Bones[^1].Name;
+            aim.To.Add(fallback);
+            _dirty = true;
+        }
+
+        var win = new NVec2(aim.Start, aim.End);
+        ImGui.SetNextItemWidth(-64f);
+        if (ImGui.DragFloat2("Start/End##aimwin", ref win, 0.005f, 0f, 1f, "%.3f"))
+        {
+            aim.Start = MathHelper.Clamp(win.X, 0f, 0.99f);
+            aim.End   = MathHelper.Clamp(MathF.Max(win.Y, aim.Start + 0.01f), 0.01f, 1f);
+            _dirty = true;
+        }
+
+        float w = aim.Weight;
+        ImGui.SetNextItemWidth(-64f);
+        if (ImGui.SliderFloat("Weight##aimw", ref w, 0f, 1f, "%.2f")) { aim.Weight = w; _dirty = true; }
+    }
+
+    private void DrawContactInspector(AnimationDocument doc, ContactSpan cs)
+    {
+        ImGui.SeparatorText($"Contact: {cs.Point}");
+        ImGui.SameLine(RightW - 68f);
+        if (ImGui.SmallButton("Delete##delcon")) { RemoveContact(cs); return; }
+
+        var pts = CollectPointChoices(doc);
+        ImGui.SetNextItemWidth(-64f);
+        if (ImGui.BeginCombo("Point##conpt", cs.Point ?? ""))
+        {
+            foreach (var pt in pts)
+                if (ImGui.Selectable(pt, string.Equals(pt, cs.Point, StringComparison.OrdinalIgnoreCase)))
+                { cs.Point = pt; _dirty = true; }
+            ImGui.EndCombo();
+        }
+
+        var sources = Enum.GetNames<ContactSource>();
+        int srcIdx = (int)cs.Source;
+        ImGui.SetNextItemWidth(-64f);
+        if (ImGui.Combo("Source##consrc", ref srcIdx, sources, sources.Length))
+        { cs.Source = (ContactSource)srcIdx; _dirty = true; }
+
+        var win = new NVec2(cs.Start, cs.End);
+        ImGui.SetNextItemWidth(-64f);
+        if (ImGui.DragFloat2("Start/End##conwin", ref win, 0.005f, 0f, 2f, "%.3f"))
+        {
+            cs.Start = MathHelper.Clamp(win.X, 0f, 0.999f);
+            cs.End   = MathHelper.Clamp(MathF.Max(win.Y, cs.Start + 0.01f), 0.01f, 2f);
+            _dirty = true;
+        }
+    }
+
+    private void DrawInFrontInspector(AnimationDocument doc, ClipFront cf)
+    {
+        ImGui.SeparatorText($"InFront: {cf.Bone}");
+        ImGui.SameLine(RightW - 68f);
+        if (ImGui.SmallButton("Delete##delfront")) { RemoveInFront(cf); return; }
+
+        ImGui.SetNextItemWidth(-64f);
+        if (ImGui.BeginCombo("Bone##frontb", cf.Bone ?? ""))
+        {
+            for (int i = 0; i < _skeleton.Count; i++)
+            {
+                string bn = _skeleton.Bones[i].Name;
+                if (ImGui.Selectable(bn, string.Equals(bn, cf.Bone, StringComparison.OrdinalIgnoreCase)))
+                { cf.Bone = bn; _dirty = true; }
+            }
+            ImGui.EndCombo();
+        }
+
+        var win = new NVec2(cf.Start, cf.End);
+        ImGui.SetNextItemWidth(-64f);
+        if (ImGui.DragFloat2("Start/End##frontwin", ref win, 0.005f, 0f, 1f, "%.3f"))
+        {
+            cf.Start = MathHelper.Clamp(win.X, 0f, 0.99f);
+            cf.End   = MathHelper.Clamp(MathF.Max(win.Y, cf.Start + 0.01f), 0.01f, 1f);
+            _dirty = true;
+        }
+    }
+
+    private void DrawDriverInspector(AnimationDocument doc, SkeletonBoneRecord drv)
+    {
+        ImGui.SeparatorText($"Driver: {drv.Name}");
+        ImGui.SameLine(RightW - 68f);
+        if (ImGui.SmallButton("Delete##deldrv")) { RemoveDriver(drv); return; }
+
+        ImGui.SetNextItemWidth(-64f);
+        if (ImGui.BeginCombo("Parent##drvpar", drv.Parent ?? ""))
+        {
+            for (int i = 0; i < _baseSkeleton.Count; i++)
+            {
+                string bn = _baseSkeleton.Bones[i].Name;
+                if (ImGui.Selectable(bn, string.Equals(bn, drv.Parent, StringComparison.OrdinalIgnoreCase)))
+                { drv.Parent = bn; RebuildWorkingRig(); _dirty = true; }
+            }
+            ImGui.EndCombo();
+        }
+
+        int drvIdx = string.Equals(drv.Driver, "aim", StringComparison.OrdinalIgnoreCase) ? 0
+                   : string.Equals(drv.Driver, "upright", StringComparison.OrdinalIgnoreCase) ? 1 : 2;
+        ImGui.SetNextItemWidth(-64f);
+        if (ImGui.Combo("Driver##drvkind", ref drvIdx, DriverOptions, DriverOptions.Length))
+        {
+            drv.Driver = drvIdx == 0 ? "aim" : drvIdx == 1 ? "upright" : null;
+            RebuildWorkingRig();
+            _dirty = true;
+        }
+
+        float len = drv.Length;
+        ImGui.SetNextItemWidth(-64f);
+        if (ImGui.DragFloat("Length##drvlen", ref len, 0.25f, 0f, 100f, "%.1f"))
+        { drv.Length = MathF.Max(0f, len); RebuildWorkingRig(); _dirty = true; }
+
+        float rotDeg = MathHelper.ToDegrees(drv.Rotation);
+        ImGui.SetNextItemWidth(-64f);
+        if (ImGui.DragFloat("Rot deg##drvrot", ref rotDeg, 1f, -180f, 180f, "%.0f deg"))
+        { drv.Rotation = MathHelper.ToRadians(rotDeg); RebuildWorkingRig(); _dirty = true; }
+    }
+
+    private List<string> CollectPointChoices(AnimationDocument doc)
+    {
+        var list = new List<string>();
+        void AddUnique(string s) { if (!string.IsNullOrEmpty(s) && !list.Contains(s)) list.Add(s); }
+        if (doc?.Points != null) foreach (var p in doc.Points) AddUnique(p.Id);
+        foreach (var p in _skeleton.Points) AddUnique(p.Id);
+        for (int i = 0; i < _skeleton.Count; i++) AddUnique(_skeleton.Bones[i].Name);
+        return list;
+    }
+
+    private void AddVfxAttachmentBinding(AnimationDocument doc)
+    {
+        string point = doc.Points?.Find(p => string.Equals(p.Id, "aim_pivot", StringComparison.OrdinalIgnoreCase))?.Id
+                    ?? (_selectedEndpoint >= 0 && _selectedEndpoint < _skeleton.Count
+                        ? EnsureContactPoint(_selectedEndpoint).Id
+                        : _skeleton.Bones[0].Name);
+        string effect = Array.IndexOf(_effectChoices, "slash_crescent") >= 0
+                      ? "slash_crescent"
+                      : (_effectChoices.Length > 0 ? _effectChoices[0] : "knife");
+        var att = new AnimAttachment { Point = point, Effect = effect, Start = MathHelper.Clamp(_scrubT, 0f, 0.9f), End = 1f };
+        doc.Attachments ??= new List<AnimAttachment>();
+        doc.Attachments.Add(att);
+        SelectAttachment(att);
+        _dirty = true;
+    }
+
+    private void AddAimBinding(AnimationDocument doc)
+    {
+        string from = _skeleton.IndexOf("chest") >= 0 ? "chest" : _skeleton.Bones[0].Name;
+        string to   = _skeleton.IndexOf("arm_r_lower") >= 0 ? "arm_r_lower" : _skeleton.Bones[^1].Name;
+        var aim = new AimSpan { Param = "aim", From = from, To = new List<string> { to }, Start = 0f, End = 1f, Weight = 1f };
+        doc.Aims ??= new List<AimSpan>();
+        doc.Aims.Add(aim);
+        SelectAim(aim);
+        _dirty = true;
+    }
+
+    private void ConvertLegacyAimToSpan(AnimationDocument doc)
+    {
+        var to = new List<string>();
+        if (!string.IsNullOrEmpty(doc.AimTo))  to.Add(doc.AimTo);
+        if (!string.IsNullOrEmpty(doc.AimTo2)) to.Add(doc.AimTo2);
+        var aim = new AimSpan { Param = "aim", From = doc.AimFrom ?? "chest", To = to, Start = 0f, End = 1f, Weight = 1f };
+        doc.Aims ??= new List<AimSpan>();
+        doc.Aims.Add(aim);
+        doc.AimFrom = null; doc.AimTo = null; doc.AimTo2 = null;
+        SelectAim(aim);
+        _dirty = true;
+    }
+
+    private void AddContactBinding(AnimationDocument doc)
+    {
+        int b = _selectedEndpoint >= 0 && _selectedEndpoint < _skeleton.Count
+              ? _selectedEndpoint
+              : Math.Max(0, _skeleton.IndexOf("leg_r_lower"));
+        string pt = EnsureContactPoint(b).Id;
+        var (start, end) = NewSpanRange();
+        var cs = new ContactSpan { Point = pt, Start = start, End = end, Source = ContactSource.SelfPlant };
+        doc.Contacts ??= new List<ContactSpan>();
+        doc.Contacts.Add(cs);
+        doc.Contacts.Sort((x, y) => x.Start.CompareTo(y.Start));
+        SelectContact(cs);
+        _dirty = true;
+    }
+
+    private void AddInFrontBinding(AnimationDocument doc)
+    {
+        string bone = _selectedEndpoint >= 0 && _selectedEndpoint < _skeleton.Count
+                    ? _skeleton.Bones[_selectedEndpoint].Name
+                    : (_skeleton.IndexOf("leg_r_upper") >= 0 ? "leg_r_upper" : _skeleton.Bones[0].Name);
+        var cf = new ClipFront { Bone = bone, Start = MathHelper.Clamp(_scrubT, 0f, 0.9f), End = 1f };
+        doc.InFront ??= new List<ClipFront>();
+        doc.InFront.Add(cf);
+        SelectInFront(cf);
+        _dirty = true;
+    }
+
+    // ── scene list ──────────────────────────────────────────────────────────────────
+    // A layers list over the clip's scene: authored guides (ground/blocks) you can select,
+    // hide, lock and delete, then the display-only overlays.
+    private void DrawSceneSection(AnimationDocument doc)
+    {
 
         if (ImGui.Button("+ Block")) AddBlockAtView();
         ImGui.SameLine();
@@ -382,7 +952,6 @@ public sealed partial class DemoGame
         if (scene == null)
         {
             ImGui.TextWrapped("no scene yet — add a ground line, a block or an overlay to start one.");
-            ImGui.End();
             return;
         }
 
@@ -459,7 +1028,6 @@ public sealed partial class DemoGame
             if (dropOverlay != null) { SceneGuideOps.RemoveOverlay(scene, dropOverlay); _dirty = true; }
             ImGui.TextDisabled("hover lines come from the live movement config; trajectories from the named document");
         }
-        ImGui.End();
     }
 
     // Scene-space point at the middle of the canvas — where a freshly added guide lands.
@@ -579,7 +1147,7 @@ public sealed partial class DemoGame
                 bestDy = dy;
                 _dragContactSpan = cs; _dragSpanPart = part; _dragSpanTail = tail;
                 _dragSpanOffset = XToTime(mouseX) + (tail ? 1f : 0f) - cs.Start;
-                _selectedContact = cs; _selectedAttachment = null; _selectedPointId = null;
+                SelectContact(cs);
             }
             for (int i = 0; i < attachments.Count && _dragContactSpan == null && _dragAttachSpan == null; i++)
             {
@@ -589,7 +1157,7 @@ public sealed partial class DemoGame
                 if (part == SpanPart.None) continue;
                 _dragAttachSpan = a; _dragSpanPart = part;
                 _dragSpanOffset = XToTime(mouseX) - a.Start;
-                _selectedAttachment = a; _selectedContact = null; _selectedPointId = null;
+                SelectAttachment(a);
             }
             if (_dragAttachSpan == null && _dragContactSpan == null)
             {
@@ -624,6 +1192,24 @@ public sealed partial class DemoGame
 
         var dl = ImGui.GetWindowDrawList();
         dl.AddLine(new NVec2(x0, y), new NVec2(x1, y), Col(80, 85, 100), 2f);
+
+        // Clip-owned AimSpan (gold) & InFront (lavender) indicator bars along the track.
+        if (doc.Aims != null)
+            foreach (var am in doc.Aims)
+            {
+                float sx = TimeToX(am.Start), ex = TimeToX(am.End);
+                bool sel = ReferenceEquals(_selectedAim, am);
+                dl.AddLine(new NVec2(sx, y - 9f), new NVec2(ex, y - 9f),
+                           sel ? Col(255, 235, 140) : Col(255, 200, 80, 190), sel ? 3.5f : 2f);
+            }
+        if (doc.InFront != null)
+            foreach (var cf in doc.InFront)
+            {
+                float sx = TimeToX(cf.Start), ex = TimeToX(cf.End);
+                bool sel = ReferenceEquals(_selectedInFront, cf);
+                dl.AddLine(new NVec2(sx, y - 5f), new NVec2(ex, y - 5f),
+                           sel ? Col(220, 195, 255) : Col(185, 155, 240, 190), sel ? 3.5f : 2f);
+            }
 
         // Contact spans — draggable, through the same SpanHit/DrawSpan pair the attachments
         // use. One row per contact identity, so a foot's successive stances share a lane and

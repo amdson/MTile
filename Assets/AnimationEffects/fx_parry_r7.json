@@ -1,0 +1,131 @@
+{
+ "frames": [
+  {
+   "filename": "fx_parry_r7 0",
+   "frame": {
+    "x": 1,
+    "y": 1,
+    "w": 106,
+    "h": 249
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 63,
+    "y": 63,
+    "w": 106,
+    "h": 249
+   },
+   "sourceSize": {
+    "w": 235,
+    "h": 348
+   },
+   "duration": 25
+  },
+  {
+   "filename": "fx_parry_r7 1",
+   "frame": {
+    "x": 109,
+    "y": 1,
+    "w": 235,
+    "h": 348
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 0,
+    "w": 235,
+    "h": 348
+   },
+   "sourceSize": {
+    "w": 235,
+    "h": 348
+   },
+   "duration": 65
+  },
+  {
+   "filename": "fx_parry_r7 2",
+   "frame": {
+    "x": 346,
+    "y": 1,
+    "w": 190,
+    "h": 340
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 25,
+    "y": 5,
+    "w": 190,
+    "h": 340
+   },
+   "sourceSize": {
+    "w": 235,
+    "h": 348
+   },
+   "duration": 60
+  },
+  {
+   "filename": "fx_parry_r7 3",
+   "frame": {
+    "x": 538,
+    "y": 1,
+    "w": 108,
+    "h": 191
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 62,
+    "y": 84,
+    "w": 108,
+    "h": 191
+   },
+   "sourceSize": {
+    "w": 235,
+    "h": 348
+   },
+   "duration": 50
+  }
+ ],
+ "meta": {
+  "app": "scripts/import-strip.py",
+  "image": "fx_parry_r7.png",
+  "format": "RGBA8888",
+  "size": {
+   "w": 647,
+   "h": 350
+  },
+  "scale": "0.5",
+  "frameTags": [
+   {
+    "name": "fx_parry_r7",
+    "from": 0,
+    "to": 3,
+    "direction": "forward"
+   }
+  ],
+  "slices": [
+   {
+    "name": "pivot",
+    "color": "#0000ffff",
+    "keys": [
+     {
+      "frame": 0,
+      "bounds": {
+       "x": 70,
+       "y": 173,
+       "w": 1,
+       "h": 1
+      },
+      "pivot": {
+       "x": 0,
+       "y": 0
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

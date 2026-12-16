@@ -150,7 +150,7 @@ public class PlayerCharacter : IHittable
     // A HELD body's slam line (= GrabAction.SlamReleaseImpulse, the body's bounce threshold):
     // the hold releases, the body bounces, and this stuns it for the follow-up.
     private const float HeldSlamImpulse    = 300f;
-    private const float CrushStunSeconds  = 0.33f;   // ~20f: a punish window, not the combat stun
+    private const float CrushStunSeconds  = 0.2f;    // 12f (was 0.33 = ~20f, cut ~40% 2026-12-15): a punish window, not the combat stun
     // Sprout crush (a growing block wedged us against terrain, so physics destroyed it).
     // Flat HP per destroyed cell — one cell costs the same as taking a stock slash,
     // punishing enough that being walled in is a real threat, survivable enough that a
@@ -161,6 +161,7 @@ public class PlayerCharacter : IHittable
     // over CrushImpulseThreshold, so it reads as a solid hit and nothing more.
     private const float SproutCrushImpulseFeel = 750f;
     private int _lastCrushFrame = int.MinValue / 2;
+    public  int LastCrushFrame => _lastCrushFrame;
     // Wall-pin crush (todo #2): an avalanche drove us into a wall/roof — a growing
     // wave sprout pushing on one side, a static surface opposing it (PhysicsBody.
     // WavePinned). The solver usually still resolves it (we squeeze out along the free
@@ -174,6 +175,7 @@ public class PlayerCharacter : IHittable
     private const float WavePinDamage          = 1.5f;
     private const float WavePinCooldownSeconds = 0.5f;
     private int _lastWavePinFrame = int.MinValue / 2;
+    public  int LastWavePinFrame => _lastWavePinFrame;
     // The last frame this player lost HP from ANY source — a landed hit or a crush.
     // Anchors the regen delay below. Separate from _lastCrushFrame, which is the
     // crush path's own re-bill cooldown and must not be pushed forward by an
@@ -223,8 +225,9 @@ public class PlayerCharacter : IHittable
                                                    _abilities.Facing, _frame, _dt);
         if (guard.Absorbed)
         {
+            float parryDv = HitResolver.Resolve(in hit, Mass, Body.Velocity).TargetDeltaV.Length();
             GuardStoppedHit(in hit, CombatState.GuardParryHitstopSeconds,
-                            CombatState.GuardParryPushbackAttacker, CombatState.GuardParryPushbackVictim);
+                            CombatState.GuardParryPushbackVictim, parryDv, isParry: true);
             return hit.KnockbackImpulse;
         }
 
@@ -263,7 +266,7 @@ public class PlayerCharacter : IHittable
         {
             AddKnockback(res.TargetDeltaV * guard.KnockbackScale * MovementConfig.Current.KnockbackSpeedScale);
             GuardStoppedHit(in hit, CombatState.GuardBlockHitstopSeconds,
-                            CombatState.GuardBlockPushbackAttacker, CombatState.GuardBlockPushbackVictim);
+                            CombatState.GuardBlockPushbackVictim, res.TargetDeltaV.Length(), isParry: false);
             return res.Impulse;
         }
         // How hard this hit actually moves us, px/s — what armor, stun and hitstun read.
@@ -273,14 +276,26 @@ public class PlayerCharacter : IHittable
         float kbScale = MovementConfig.Current.KnockbackSpeedScale;
 
         // Superarmor (Plans/HIT_AIRLOCK_PLAN.md §4): the live action may tank
-        // hits below its armor threshold. Percent still accrued above (armor
-        // takes the damage), attacker recoil unchanged, but knockback is scaled
-        // way down and the hit never REGISTERS — no hitstun, no stun, and
-        // therefore no flinch eviction (RecoveryAction keys off LastHitFrame).
+        // hits below its armor threshold. HP still deducted above (armor takes
+        // the damage), attacker recoil unchanged, knockback is scaled way down,
+        // and the hit never registers hitstun/flinch (LastHitFrame stays untouched).
+        // Stamp LastArmorHitFrame/Dir + a brief 2f symmetric micro-freeze so tanked
+        // blows give crisp feedback without ever evicting the armored action.
         float armor = _currentAction?.ArmorProfile(in _actionVars) ?? 0f;
         if (armor > 0f && dv < armor)
         {
             AddKnockback(res.TargetDeltaV * ArmorKnockbackScale * guard.KnockbackScale * kbScale);
+            _abilities.Combat.LastArmorHitFrame = _frame;
+            _abilities.Combat.LastArmorHitDir = res.TargetDeltaV.LengthSquared() > 1e-4f
+                ? Vector2.Normalize(res.TargetDeltaV)
+                : hit.StrikeDir.LengthSquared() > 1e-4f
+                    ? Vector2.Normalize(hit.StrikeDir)
+                    : hit.KnockbackImpulse.LengthSquared() > 1e-4f
+                        ? Vector2.Normalize(hit.KnockbackImpulse)
+                        : Vector2.Zero;
+            _abilities.Combat.ApplyHitstop(_frame, CombatState.ArmorHitstopSeconds, _dt);
+            _abilities.Condition.ShiftExpiries(_abilities.Combat.TakeHitstopShift());
+            CombatSystem?.NotifyArmorHit(in hit, CombatState.ArmorHitstopSeconds);
             return res.Impulse;
         }
 
@@ -291,8 +306,16 @@ public class PlayerCharacter : IHittable
         // No grounded reduction (todo K3 removed 2026-11-13): a standing victim used to
         // take 0.8x horizontally and 0.5x upward, which made a launcher from below barely
         // lift them. A grounded and an airborne victim now take the same velocity.
-        if (hit.LaunchDecay > 0f) Launch(applied, in hit);
-        else                      AddKnockback(applied);
+        if (hit.Stick == StickPhase.Hold)
+        {
+            // Sticky contact: caught, not knocked away. Everything else about the hit
+            // (damage above, hitstun / hitstop below, the armor gate) read the collision
+            // as usual; only the velocity differs. OnStuck carries us from here.
+            AddKnockback(HitResolver.Stick(in hit, Mass, KnockbackVelocity));
+            _abilities.Combat.StuckHitId = hit.HitId;
+        }
+        else if (hit.LaunchDecay > 0f) Launch(applied, in hit);
+        else                           AddKnockback(applied);
 
         // For render-only cosmetics (directional knockback cue, weapon flash) that
         // want more than LastHitImpulse's magnitude. Falls back to the hit's launch
@@ -313,44 +336,95 @@ public class PlayerCharacter : IHittable
         // projectile alike (the creature sites were audited 2026-11-24; the ones whose
         // impulse is spec data ask CombatState.CreatureStunFor at publish). A leaky
         // guard does not cancel a declared stun.
+        // Environmental hazard ticks (spikes, crystal shards: Source == EntityId.None)
+        // never freeze the player unless an explicit override/sweetSpot is declared.
+        float hitstopSeconds = hit.Source.IsNone && hit.HitstopSecondsOverride < 0f && !hit.SweetSpot
+            ? 0f
+            : CombatState.HitstopSecondsForHit(in hit);
         _abilities.Combat.OnHitRegistered(_frame, dv * guard.KnockbackScale, _dt,
                                           hit.HitstunSecondsOverride,
                                           hitstopStrength: HitResolver.ImpactStrength(res.Impulse),
                                           stunSeconds: hit.StunSeconds,
                                           chains: !hit.Source.IsNone,
-                                          hitstopSecondsOverride: hit.HitstopSecondsOverride);
+                                          hitstopSecondsOverride: hitstopSeconds,
+                                          sweetSpot: hit.SweetSpot);
         // Hitstop is frame-neutral: the freeze also pushes this player's own recovery /
         // combo stamps out, as it did the hitstun window inside ApplyHitstop.
         _abilities.Condition.ShiftExpiries(_abilities.Combat.TakeHitstopShift());
         return res.Impulse;
     }
 
-    // A guard stopped this hit (2026-11-06 pacing pass): freeze both players for `seconds`
-    // (frame-neutral, like a connect's hitstop) and shove them apart along the hit line.
-    // The victim's share is applied here; the attacker's rides CombatSystem's recoil and
-    // hitstop inboxes, which its attack reads next frame (the same path a connect uses).
+    // A guard stopped this hit (held block or perfect parry): freeze both players for
+    // `seconds` (frame-neutral), keep the blocker stable/slightly bumped, and bounce the
+    // attacker off the shield along the hit/shield deflection angle via OnGuardStopped.
     // Nothing registers as a hit: no hitstun, no LastHitFrame, so no flinch on either side.
-    private void GuardStoppedHit(in Hitbox hit, float seconds, float attackerPush, float victimPush)
+    private void GuardStoppedHit(in Hitbox hit, float seconds, float victimPush,
+                                 float hitKnockbackDv, bool isParry)
     {
-        var fromAttacker = -hit.KnockbackImpulse;
-        if (fromAttacker.LengthSquared() > 1e-6f) fromAttacker.Normalize();
-        OnGuardStopped(-fromAttacker * victimPush, seconds, CombatState.GuardPushSlideSeconds);
-        CombatSystem?.NotifyAttackerGuardStopped(in hit, fromAttacker * attackerPush, seconds,
-                                                 CombatState.GuardPushSlideSeconds);
+        var incomingHitDir = hit.StrikeDir.LengthSquared() > 1e-6f
+            ? hit.StrikeDir
+            : hit.KnockbackImpulse;
+        var shieldNormal = _abilities.Combat.GuardDir.LengthSquared() > 1e-6f
+            ? _abilities.Combat.GuardDir
+            : new Vector2(_abilities.Facing == 0 ? 1 : _abilities.Facing, 0f);
+
+        // Defender half: optional push + slide + hitstop, never jump-locked.
+        var pushDir = incomingHitDir.LengthSquared() > 1e-6f
+            ? Vector2.Normalize(incomingHitDir)
+            : -Vector2.Normalize(shieldNormal);
+        if (victimPush > 0f) AddKnockback(pushDir * victimPush);
+        _abilities.Combat.BeginSlide(_frame, _dt);
+        if (seconds > 0f)
+        {
+            _abilities.Combat.ApplyHitstop(_frame, seconds, _dt);
+            _abilities.Condition.ShiftExpiries(_abilities.Combat.TakeHitstopShift());
+        }
+
+        // Attacker half: halt momentum into the shield, fast-decay bounce, temporary jump lock.
+        CombatSystem?.NotifyAttackerGuardStopped(in hit, incomingHitDir, shieldNormal,
+                                                 hitKnockbackDv, seconds, isParry);
     }
 
-    // Either side of a guarded exchange (IHittable): shove, freeze, slide. The shove lands in
-    // Body.Velocity now; PreStep's hitstop hold stashes it and releases it on the thaw, so the
-    // bodies part as the picture unfreezes. The slide keeps the ground states from braking
-    // the shove to nothing on its first frame.
-    public void OnGuardStopped(Vector2 push, float hitstopSeconds, float slideSeconds)
+    // Attacker side of a guarded exchange (IHittable): halt velocity into the shield, apply
+    // a fast-decay Launch along the deflection angle (without setting CombatState.Launched so
+    // the attacker stays grabbable), lock Jump/Dash for the recoil window without stunning,
+    // and match the defender's hitstop freeze.
+    public void OnGuardStopped(Vector2 incomingHitDir, Vector2 shieldNormal, float hitKnockbackDv,
+                               float hitstopSeconds, bool isParry)
     {
-        if (push.LengthSquared() > 0f) AddKnockback(push);
-        if (slideSeconds > 0f) _abilities.Combat.BeginSlide(_frame, _dt);
+        bool grounded = IsGrounded
+                     || (_currentState?.GroundedForActions == true)
+                     || (_currentState is FallingState && _actionVars.IsGrounded && MathF.Abs(Body.Velocity.Y) <= 90f);
+        var bounceDir = CombatState.ComputeGuardBounceDir(incomingHitDir, shieldNormal, grounded);
+        var (speed, decay, lockSeconds) = CombatState.GuardBounceParams(hitKnockbackDv, isParry, grounded);
+
+        var c = _abilities.Combat;
+        ref var vel = ref (c.HoldingBody ? ref c.HeldVelocity : ref Body.Velocity);
+
+        // Guarantee forward/inward momentum into the shield is halted before applying recoil.
+        if (grounded)
+        {
+            if (vel.X * bounceDir.X < 0f) vel.X = 0f;
+        }
+        else
+        {
+            var n = shieldNormal.LengthSquared() > 1e-6f ? Vector2.Normalize(shieldNormal) : bounceDir;
+            float inward = Vector2.Dot(vel, n);
+            if (inward < 0f) vel -= inward * n;
+            // Damp leftover tangential entry drift so the shield-deflection trajectory reads cleanly.
+            vel *= 0.35f;
+        }
+
+        // Fast-decay Launch without setting CombatState.Launched (keeps Helpless = false so
+        // shield-grab can still latch on any frame, and keeps attacks/chains unobstructed).
+        LaunchSystem.Hit(Body, ref vel, bounceDir * speed, decay, impactMass: 1f, bounce: 0f);
+
+        c.BeginSlide(_frame, _dt, lockSeconds);
+        c.BeginGuardRecoil(_frame, lockSeconds, _dt);
         if (hitstopSeconds > 0f)
         {
-            _abilities.Combat.ApplyHitstop(_frame, hitstopSeconds, _dt);
-            _abilities.Condition.ShiftExpiries(_abilities.Combat.TakeHitstopShift());
+            c.ApplyHitstop(_frame, hitstopSeconds, _dt);
+            _abilities.Condition.ShiftExpiries(c.TakeHitstopShift());
         }
     }
 
@@ -370,6 +444,7 @@ public class PlayerCharacter : IHittable
         _lastDamageFrame = int.MinValue / 2;
         _abilities.Combat.HoldingBody  = false;
         _abilities.Combat.HeldVelocity = Vector2.Zero;
+        _abilities.Combat.GuardRecoilJumpLocked = false;
     }
 
     // Hitstop body hold, run by the sim right before the physics step (after
@@ -392,6 +467,42 @@ public class PlayerCharacter : IHittable
 
     // Knockback lands in the hitstop stash while the body is held, so a second hit
     // during the freeze isn't wiped by the next PreStep.
+    // IHittable.OnStuck: the sticky attack we are stuck to still covers us.
+    public bool OnStuck(in Hitbox hit, in Hurtbox myHurtbox)
+    {
+        var c = _abilities.Combat;
+        if (c.StuckHitId != hit.HitId || !IsAlive) return false;
+
+        if (hit.Stick == StickPhase.Hold)
+        {
+            AddKnockback(HitResolver.Stick(in hit, Mass, KnockbackVelocity));
+            return false;
+        }
+
+        // Release: the throw. A registered hit in every way but damage - launch, hitstun,
+        // hitstop, and the LastHitFrame stamp the hit cues and sound key off.
+        c.StuckHitId = 0;
+        var res = HitResolver.Resolve(in hit, Mass, KnockbackVelocity);
+        var applied = res.TargetDeltaV * MovementConfig.Current.KnockbackSpeedScale;
+        if (hit.LaunchDecay > 0f) Launch(applied, in hit);
+        else                      AddKnockback(applied);
+        c.LastHitDir = res.TargetDeltaV.LengthSquared() > 1e-4f
+            ? Vector2.Normalize(res.TargetDeltaV)
+            : hit.StrikeDir;
+        c.OnHitRegistered(_frame, res.TargetDeltaV.Length(), _dt,
+                          hit.HitstunSecondsOverride,
+                          hitstopStrength: HitResolver.ImpactStrength(res.Impulse),
+                          stunSeconds: hit.StunSeconds,
+                          hitstopSecondsOverride: CombatState.HitstopSecondsForHit(in hit),
+                          sweetSpot: hit.SweetSpot);
+        _abilities.Condition.ShiftExpiries(c.TakeHitstopShift());
+        return true;
+    }
+
+    // The velocity a knockback lands on: the parked one while hitstop holds the body.
+    private Vector2 KnockbackVelocity
+        => _abilities.Combat.HoldingBody ? _abilities.Combat.HeldVelocity : Body.Velocity;
+
     private void AddKnockback(Vector2 dv)
     {
         if (_abilities.Combat.HoldingBody) _abilities.Combat.HeldVelocity += dv;
@@ -560,6 +671,7 @@ public class PlayerCharacter : IHittable
         // Tuning lives in impact_profiles.json under the "player" key —
         // see Physics/ImpactProfiles.cs for defaults + load semantics.
         Body.Impact = ImpactProfiles.Build(ImpactProfiles.Player);
+        Body.FluidResponse = FluidResponse.Character;
         Sprite = Sprites.Player(Radius);
         Health = MaxHealth;
         _getState  = GetPreviousState;
@@ -586,7 +698,7 @@ public class PlayerCharacter : IHittable
         _actionRegistry.Add(new DownAirSlash());      // 30/52  — air click in the bottom sextant → pogo chop
         _actionRegistry.Add(new AirWhipKick());       // 30/35  — air backward-swipe whip kick
         _actionRegistry.Add(new AirHammerAction());   // 30/36  — air down-swipe → two-fisted hammer
-        _actionRegistry.Add(new GuardAction());       // 35/40  — Shift held on the ground, no L/R, parry posture
+        _actionRegistry.Add(new GuardAction());       // 35/40  — Shift held on the ground, parry posture (facing locked, slow walk)
         _actionRegistry.Add(new DashSlash());         // 30/53  — LMB press during a dash (Shift or not) → fast cut, long end-lag
         _actionRegistry.Add(new GuardRetaliateAction()); // 30/55 — click during GuardCharged
         // LobbedAreaAction (Shift+RMB charge) deactivated in COMBAT_FEEL_PLAN Phase 6
@@ -594,6 +706,7 @@ public class PlayerCharacter : IHittable
         // is free again — re-add the line to restore the ranged eruption. (Its
         // projectile is still live: BlockGrabAction throws one.)
         _actionRegistry.Add(new BlockGrabAction());      // 46/46 — Shift+LMB on terrain → drag-rip → orb → throw
+        _actionRegistry.Add(new TntSummonAction());      // 42/46 — RMB held + LMB in open air → charge & toss TNT
         _actionRegistry.Add(new GrabAction());           // 48/48 — Shift+LMB hold on a victim → grab → throw
         _actionRegistry.Add(new GrabbedSlash());         // 36/36 — struggle (exempt while grabbed)
         _nullAction    = _actionRegistry[0];
@@ -605,6 +718,7 @@ public class PlayerCharacter : IHittable
         _stateRegistry.Add(new GrabbedState());
         _stateRegistry.Add(new StandingState());
         _stateRegistry.Add(new CrouchedState());
+        _stateRegistry.Add(new SwimmingState());
         _stateRegistry.Add(new TerrainCarriedState());
         _stateRegistry.Add(new JumpingState());
         _stateRegistry.Add(new RunningJumpState());
@@ -873,6 +987,7 @@ public class PlayerCharacter : IHittable
         ctx.CorridorScratchMinus1 = _corridorScratchMinus1;
         ctx.Corrector             = _correctorScratch;
         ctx.Gravity               = Gravity;
+        ctx.ExternalAccel         = Vector2.Zero;
 
         // Facing tracks the last non-zero horizontal input so standstill actions
         // (slash from a stop) still have a direction. Movement code doesn't read this.
@@ -880,18 +995,25 @@ public class PlayerCharacter : IHittable
         // Air-direction changes route through AirTurnSlash / AirWhipKick, which flip
         // Facing themselves on Enter. A held player turns freely too: the struggle slash
         // is aimed by facing, and the grabber can be on either side.
-        if ((IsGrounded || _currentState is GrabbedState) && ctx.Intent.CurrentHorizontal != 0)
+        // GuardAction locks facing for its whole duration so the player can walk backwards
+        // while shielding forwards without turning around.
+        int  preStepFacing = _abilities.Facing;
+        bool wasGuarding   = _currentAction is GuardAction;
+        if ((IsGrounded || _currentState is GrabbedState or SwimmingState)
+            && !wasGuarding
+            && ctx.Intent.CurrentHorizontal != 0)
             _abilities.Facing = ctx.Intent.CurrentHorizontal;
+        ctx.Facing = _abilities.Facing;
 
-        if (IsGrounded)
+        if (IsGrounded || _currentState is SwimmingState)
         {
             _abilities.HasDoubleJumped = false;
         }
         // The air dash comes back on anything the feet or hands can reset off —
-        // ground, a wall slide, a ledge hang — the same surfaces that refresh the
+        // ground, water, a wall slide, a ledge hang — the same surfaces that refresh the
         // double jump (those reset it inside the movement states, which must not
         // know about actions, so the dash's refresh lives here).
-        if (IsGrounded || _currentState is WallSlidingState || _currentState is LedgeGrabState)
+        if (IsGrounded || _currentState is WallSlidingState or LedgeGrabState or SwimmingState)
             _abilities.HasDashed = false;
 
         // The resource layer (Plans/MOVEMENT_RESOURCE_MODEL.md §3.2/§3.3): a
@@ -952,12 +1074,40 @@ public class PlayerCharacter : IHittable
         // same frame. Action.Update still runs after Movement.Update (below).
         // This frame's movement state is already chosen; actions may read it.
         ctx.CurrentMovement = _currentState;
+        // Passive step-off counter for grounded superarmor coyote grace (StabAction,
+        // GroundSlash3): walking across a 1-tile lip into FallingState counts up from 0;
+        // any intentional or forced airborne transition invalidates it until landing.
+        if (_currentState.GroundedForActions)
+        {
+            _abilities.PassiveAirFrames = 0;
+        }
+        else if (_currentState is FallingState
+            && !_abilities.Combat.Launched
+            && !_abilities.Combat.HitstunActive
+            && !_abilities.Combat.StunActive
+            && !Body.Launch.Active
+            && _abilities.PassiveAirFrames < int.MaxValue)
+        {
+            if (!hitstopFrozen) _abilities.PassiveAirFrames++;
+        }
+        else
+        {
+            _abilities.PassiveAirFrames = int.MaxValue;
+        }
+        ctx.PassiveAirFrames = _abilities.PassiveAirFrames;
         if (!_currentAction.CheckConditions(ctx, _abilities, ref _actionVars))
         {
             _currentAction.Exit(ctx, _abilities, ref _actionVars);
             _currentAction = _nullAction;
             if (SimTrace.Enabled) SimTrace.Write($"[action] -> {_currentAction.GetType().Name}");
             _currentAction.Enter(ctx, _abilities, ref _actionVars);
+            // Guard dropped because Shift was released (not a parry-refund re-raise while Shift
+            // stays held): unlock ground facing immediately so an action entered this same frame
+            // (e.g. Shift release + Left + LMB) reads the new horizontal direction.
+            if (wasGuarding && !ctx.Input.Shift
+                && (IsGrounded || _currentState is GrabbedState)
+                && ctx.Intent.CurrentHorizontal != 0)
+                _abilities.Facing = ctx.Intent.CurrentHorizontal;
         }
 
         // Refresh AFTER the natural-exit handling so RecoveryAction's entry cases
@@ -988,10 +1138,27 @@ public class PlayerCharacter : IHittable
         }
         if (bestAction != null)
         {
+            // Entering Guard locks the facing the player already had before this frame's
+            // horizontal input, so pressing Shift+Left from a right-facing standstill
+            // shields right and walks backward rather than flipping left first.
+            if (bestAction is GuardAction && preStepFacing != 0)
+                _abilities.Facing = preStepFacing;
             _currentAction.Exit(ctx, _abilities, ref _actionVars);
             _currentAction = bestAction;
             if (SimTrace.Enabled) SimTrace.Write($"[action] -> {_currentAction.GetType().Name}");
             _currentAction.Enter(ctx, _abilities, ref _actionVars);
+        }
+        if (_currentAction is GuardAction)
+        {
+            // Keep facing locked even if a movement state wrote Facing on Enter (e.g. stairs).
+            if (_actionVars.Facing != 0) _abilities.Facing = _actionVars.Facing;
+        }
+        else if (wasGuarding && bestAction == null
+            && (IsGrounded || _currentState is GrabbedState)
+            && ctx.Intent.CurrentHorizontal != 0)
+        {
+            // Guard exited to neutral (e.g. broke while Shift stayed held): unlock facing.
+            _abilities.Facing = ctx.Intent.CurrentHorizontal;
         }
 
         // The current action declares its modifier scalars for this frame, then
@@ -1013,6 +1180,28 @@ public class PlayerCharacter : IHittable
             ctx.Modifiers.PreserveExternalVelocity = true;
         }
 
+        // Pre-movement ambient force bucket: compute effective gravity (GravityScale
+        // × descent-only FallGravityScale) and continuous non-gravity ambient accel
+        // (FallDrag; future wind/buoyancy) BEFORE MovementState.Update so FoldBaseline,
+        // DashState, and PathTracker.FreeRollout all roll out under the same field
+        // physics will integrate — without giving the solver any knowledge of individual
+        // force sources. Kept separate from movement selection above so BallisticPredictor
+        // (which models FallGravityScale per-tick) still sees raw Gravity during preconditions.
+        //
+        // The FallGravityScale gate is physical — airborne, moving down, not surface-
+        // attached — matching BallisticPredictor. Surface-attached states (hang, pull,
+        // wall slide, terrain ride) keep full gravity since their dynamics are tuned on it.
+        float gravityScale = ctx.Modifiers.GravityScale;
+        var fluid = ctx.Fluid;
+        if (fluid.InWater)
+            gravityScale *= MathF.Max(0f, 1f - MovementConfig.Current.WaterBuoyancy * fluid.Submersion);
+        if (Body.Velocity.Y > 0f && fluid.Submersion < 0.25f
+            && !ctx.TryGetGround(out _) && !SurfaceAttached(_currentState))
+            gravityScale *= MovementConfig.Current.FallGravityScale;
+        ctx.Facing        = _abilities.Facing;
+        ctx.Gravity       = Gravity * gravityScale;
+        ctx.ExternalAccel = new Vector2(0f, FallDrag(Body.Velocity.Y, Gravity.Y, ctx.Modifiers.FallTerminalSpeed));
+
         // The ambient corrector (Character/AmbientCorrector.cs) runs INSIDE the
         // state's Update — every state ends its Update with an ApplyAmbient call
         // (see MovementState.ApplyAmbient), so the active forces (redirect,
@@ -1020,32 +1209,20 @@ public class PlayerCharacter : IHittable
         _currentState.Update(ctx, _abilities, ref _moveVars);
 
         // Action gets to augment the body's force AFTER movement has written it but
-        // BEFORE Action.Update — keeps Update free for FSM logic, lets the physics
-        // augmentation live in its own dedicated hook. Hitstop freezes this hook (no
-        // recoil/lunge assist while frozen) and the action's own Update below (no
-        // hitbox progression) — see the hitstopFrozen comment above for why nothing
-        // else is gated.
+        // BEFORE Action.Update — action lunges, slams, recoil and pogo stack directly
+        // on top of the solver's output rather than being fought by Drive/LegServo.
+        // Hitstop freezes this hook (no recoil/lunge assist while frozen) and the
+        // action's own Update below (no hitbox progression).
         if (!hitstopFrozen) _currentAction.ApplyActionForces(ctx, in _actionVars);
 
-        // Apply gravity-scale modifier as a counter-force, identical in shape to
-        // Entity.PreStep. With GravityScale = 1 this is a no-op; with 0.3 the body
-        // experiences only 30% of gravity → floaty mid-air feel during charge.
-        // ...times the descent-only fall scale (MovementConfig.FallGravityScale): airborne
-        // in a free-flight state and moving down. Multiplicative with the action's scale,
-        // kept OUT of ctx.Modifiers so BallisticPredictor can apply its own per-tick
-        // version of the same rule rather than seeing a folded constant.
-        // The gate is physical - airborne and moving down - so the corrector's predictors
-        // (BallisticPredictor applies the same vel.Y > 0 rule) see exactly what the sim
-        // does in free flight; a state-based gate left the sim at full g for a frame or two
-        // at a lip while the predictor was already at 0.7, and the fold pulled up against
-        // it. Surface-attached states (a hang, a pull, a wall slide, a terrain ride) are
-        // not flight and keep full gravity - their own dynamics were tuned on it.
-        float gravityScale = ctx.Modifiers.GravityScale;
-        if (Body.Velocity.Y > 0f && !ctx.TryGetGround(out _) && !SurfaceAttached(_currentState))
-            gravityScale *= MovementConfig.Current.FallGravityScale;
+        // Apply the pre-computed ambient bucket onto AppliedForce (since movement states
+        // overwrite AppliedForce with their own baseline + solver tick 0). With
+        // gravityScale = 1 and ExternalAccel = 0 this is a no-op; otherwise PhysicsWorld
+        // adds raw Gravity on top of these deltas to yield exact effective Gravity + ExternalAccel.
         if (gravityScale != 1f)
             Body.AppliedForce += Gravity * (gravityScale - 1f);
-        Body.AppliedForce.Y += FallDrag(Body.Velocity.Y, Gravity.Y, ctx.Modifiers.FallTerminalSpeed);
+        if (ctx.ExternalAccel != Vector2.Zero)
+            Body.AppliedForce += ctx.ExternalAccel;
 
         if (!hitstopFrozen) _currentAction.Update(ctx, _abilities, ref _actionVars);
         // A frozen action publishes no hitbox, which would otherwise read to CombatSystem
@@ -1091,6 +1268,7 @@ public class PlayerCharacter : IHittable
     }
 
     public bool IsGrounded => _currentState is StandingState || _currentState is CrouchedState;
+    public bool IsSwimming => _currentState is SwimmingState;
 
     // This frame's seed-crouch request: a pure function of this frame's input, the latch
     // (snapshotted) and sim state. Latched at an RMB press edge on the seed bar while on the

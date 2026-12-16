@@ -1,0 +1,175 @@
+{
+ "frames": [
+  {
+   "filename": "cs_slash_heavy 0",
+   "frame": {
+    "x": 1,
+    "y": 1,
+    "w": 75,
+    "h": 86
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 30,
+    "y": 36,
+    "w": 75,
+    "h": 86
+   },
+   "sourceSize": {
+    "w": 184,
+    "h": 136
+   },
+   "duration": 15
+  },
+  {
+   "filename": "cs_slash_heavy 1",
+   "frame": {
+    "x": 77,
+    "y": 1,
+    "w": 115,
+    "h": 114
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 32,
+    "y": 16,
+    "w": 115,
+    "h": 114
+   },
+   "sourceSize": {
+    "w": 184,
+    "h": 136
+   },
+   "duration": 17
+  },
+  {
+   "filename": "cs_slash_heavy 2",
+   "frame": {
+    "x": 193,
+    "y": 1,
+    "w": 158,
+    "h": 124
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 16,
+    "y": 6,
+    "w": 158,
+    "h": 124
+   },
+   "sourceSize": {
+    "w": 184,
+    "h": 136
+   },
+   "duration": 67
+  },
+  {
+   "filename": "cs_slash_heavy 3",
+   "frame": {
+    "x": 352,
+    "y": 1,
+    "w": 123,
+    "h": 121
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 49,
+    "y": 5,
+    "w": 123,
+    "h": 121
+   },
+   "sourceSize": {
+    "w": 184,
+    "h": 136
+   },
+   "duration": 34
+  },
+  {
+   "filename": "cs_slash_heavy 4",
+   "frame": {
+    "x": 476,
+    "y": 1,
+    "w": 68,
+    "h": 107
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 107,
+    "y": 4,
+    "w": 68,
+    "h": 107
+   },
+   "sourceSize": {
+    "w": 184,
+    "h": 136
+   },
+   "duration": 34
+  },
+  {
+   "filename": "cs_slash_heavy 5",
+   "frame": {
+    "x": 545,
+    "y": 1,
+    "w": 32,
+    "h": 97
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 123,
+    "y": 14,
+    "w": 32,
+    "h": 97
+   },
+   "sourceSize": {
+    "w": 184,
+    "h": 136
+   },
+   "duration": 33
+  }
+ ],
+ "meta": {
+  "app": "scripts/build-clipsheet-vfx.py",
+  "image": "cs_slash_heavy.png",
+  "format": "RGBA8888",
+  "size": {
+   "w": 578,
+   "h": 126
+  },
+  "scale": "1",
+  "frameTags": [
+   {
+    "name": "cs_slash_heavy",
+    "from": 0,
+    "to": 5,
+    "direction": "forward"
+   }
+  ],
+  "slices": [
+   {
+    "name": "pivot",
+    "color": "#0000ffff",
+    "keys": [
+     {
+      "frame": 0,
+      "bounds": {
+       "x": 38,
+       "y": 68,
+       "w": 1,
+       "h": 1
+      },
+      "pivot": {
+       "x": 0,
+       "y": 0
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

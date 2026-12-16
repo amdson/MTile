@@ -63,14 +63,16 @@ public class CombatGroundAdvantageTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void GroundedVictim_TakesLessKnockback_AndBarelyPopsUp()
+    public void GroundedVictim_TakesSameVelocityAsAirborne_AfterK3Removal()
     {
+        // Todo K3 grounded knockback reduction was deliberately removed on 2026-11-13
+        // (PlayerCharacter.OnHit): grounded and airborne victims now take the same launch velocity.
         var air = HitOnce(grounded: false);
         var gnd = HitOnce(grounded: true);
         output.WriteLine($"air dv=({air.vx:F1},{air.vy:F1}) grounded dv=({gnd.vx:F1},{gnd.vy:F1})");
         Assert.True(air.vx > 0f && air.vy < 0f, "The airborne reference hit should push right and up.");
-        Assert.True(gnd.vx < air.vx, "Grounded horizontal knockback should be reduced.");
-        Assert.True(gnd.vy > air.vy * 0.6f, "Grounded upward knockback should be cut hard (GroundKnockbackRiseScale).");
+        Assert.InRange(gnd.vx, air.vx - 5f, air.vx + 5f);
+        Assert.InRange(gnd.vy, air.vy - 5f, air.vy + 5f);
     }
 
     // Descent-only gravity: a body dropped from rest must fall slower than the full-g

@@ -82,15 +82,25 @@ public sealed partial class DemoGame : Game
     // follows the cursor while com marker and ground stay put — "place the body against the
     // ground", the control for authoring the com arc.
 
-    private string                   _dir;
+    private enum ClipPool { States, Drafts }
+    private string                   _dir;          // active pool's directory
+    private string                   _statesDir;
+    private string                   _draftsDir;
+    private string                   _effectsDir;
+    private ClipPool                 _clipPool = ClipPool.States;
+    private List<AnimationDocument>  _stateDocs = new();
+    private List<AnimationDocument>  _draftDocs = new();
     private List<AnimationDocument>  _docs = new();
     private int  _selected = -1;
+    private int  _selectedState = -1, _selectedDraft = -1;
     private string[] _typeOptions;       // T cycles Doc.Type through these
 
     private float _scrubT;               // playhead position [0,1]
     private int   _activeKey = -1;       // editable keyframe index, or -1 (interpolated)
-    private bool  _dirty;                // any AnimationDocument unsaved
+    private bool  _dirty;                // active pool unsaved
+    private bool  _statesDirty, _draftsDirty;
     private bool  _skelDirty;            // rig (bind translation/scale) unsaved — written on Ctrl-S
+    private bool AnyClipDirty => _dirty || _statesDirty || _draftsDirty;
 
     private int           _dragBone = -1, _hoverBone = -1;
     private int           _dragBar  = -1;     // keyframe bar being moved
@@ -119,8 +129,30 @@ public sealed partial class DemoGame : Game
     private enum NameTarget { None, Addition, Bone, Effect, Point }
     private string _effectBone;
     private AnimAttachment _selectedAttachment;
+    private AimSpan        _selectedAim;
+    private ClipFront      _selectedInFront;
+    private SkeletonBoneRecord _selectedDriver;
+    private SpriteSheetLibrary _sheets;
+    private VfxPlayer _sparkVfx;
     private SpriteAttachmentRenderer _attachments;
+    private string _vfxCatalogPath;
+    private string[] _effectChoices = Array.Empty<string>();
+    private readonly HashSet<string> _dirtyVfxKeys = new(StringComparer.OrdinalIgnoreCase);
+    private string _vfxStatus;
+    private float _previewAimDeg;            // pure preview parameter (-180..+180 deg) for "aim" drivers / AimSpans
+    private float _lastSparkT = -1f, _lastSparkAim = float.NaN;
+    private VfxRenderStyle _lastSparkStyle;
     private readonly List<AttachmentSample> _attachmentSamples = new();
+
+    // Direct canvas manipulation gizmo for `_selectedAttachment` (Move / Rotate / Scale).
+    private enum VfxGizmoPart { None, Move, Rotate, Scale }
+    private VfxGizmoPart _vfxGizmoDrag = VfxGizmoPart.None;
+    private VfxGizmoPart _vfxGizmoHover = VfxGizmoPart.None;
+    private Vector2 _vfxGizmoStartOffset;
+    private Vector2 _vfxGizmoGrabDeltaLocal;
+    private float _vfxGizmoStartRot, _vfxGizmoStartScale;
+    private float _vfxGizmoStartMouseAngle, _vfxGizmoStartDist;
+    private readonly Stack<(AnimAttachment Att, float Ox, float Oy, float Rot, float Scale)> _vfxGizmoUndo = new();
     private NameTarget   _naming = NameTarget.None;
     private string       _nameBuffer = "";
     private AnimAddition _pendingAddition;
@@ -159,12 +191,14 @@ public sealed partial class DemoGame : Game
     // biped_rabbit. Clips apply by bone name (bones a clip doesn't mention stay at rest),
     // and Ctrl-S rig saves write back to the rig's OWN file (keyed on its Name field).
     private readonly string _rigArg;
+    private readonly bool   _openDrafts;
 
-    public DemoGame(string openClip = null, string binding = null, string rig = null)
+    public DemoGame(string openClip = null, string binding = null, string rig = null, bool openDrafts = false)
     {
         _openClip = openClip;
         _bindingArg = binding;
         _rigArg = rig;
+        _openDrafts = openDrafts;
         _graphics = new GraphicsDeviceManager(this)
         {
             PreferredBackBufferWidth  = 1040,
@@ -199,19 +233,27 @@ public sealed partial class DemoGame : Game
         // Default rig is biped — the one actually being authored. --rig biped_rabbit
         // opens the strutted rig and its own SkeletonStates/biped_rabbit/ clip dir.
         _baseSkeleton = SkeletonExamples.Load(_rigArg ?? SkeletonExamples.BipedName);
-        _dir = Path.Combine(FindStatesDir(), _baseSkeleton.Name);
+        string statesRoot = FindStatesDir();
+        string repoRoot = Path.GetDirectoryName(statesRoot) ?? ".";
+        _statesDir = Path.Combine(statesRoot, _baseSkeleton.Name);
+        _draftsDir = Path.Combine(FindDraftsDir(), _baseSkeleton.Name);
+        _dir = _openDrafts ? _draftsDir : _statesDir;
         // Derived overlays (SceneReferences: the hover lines) read the game's live tuning, so
         // load the same movement config Game1 does — otherwise they would draw code defaults.
         try
         {
-            string cfg = Path.Combine(Path.GetDirectoryName(FindStatesDir()) ?? ".", "configs", "movement_config.json");
+            string cfg = Path.Combine(repoRoot, "configs", "movement_config.json");
             if (File.Exists(cfg)) MovementConfig.Load(cfg);
         }
         catch { /* the overlays fall back to code defaults; never block startup on tuning */ }
-        _attachments = new SpriteAttachmentRenderer(GraphicsDevice,
-            Path.GetFullPath(Path.Combine(_dir, "..", "..", "Assets", "AnimationEffects")));
-        _elements = new CharacterElements(GraphicsDevice,
-            Path.GetFullPath(Path.Combine(_dir, "..", "..", "Assets", "AnimationEffects")));
+        _effectsDir = Path.GetFullPath(Path.Combine(repoRoot, "Assets", "AnimationEffects"));
+        _vfxCatalogPath = Path.Combine(_effectsDir, "vfx.json");
+        ApplyInitialVfxStyle(repoRoot);
+        _sheets = new SpriteSheetLibrary(GraphicsDevice, _effectsDir);
+        _sparkVfx = new VfxPlayer(GraphicsDevice, _sheets, _vfxCatalogPath);
+        _attachments = new SpriteAttachmentRenderer(GraphicsDevice, _effectsDir, _sheets) { SparkSink = _sparkVfx };
+        RebuildEffectChoices();
+        _elements = new CharacterElements(GraphicsDevice, _effectsDir);
         if (_bindingArg != null)
         {
             string path = ResolveBindingPath(_bindingArg);
@@ -237,22 +279,76 @@ public sealed partial class DemoGame : Game
         UpdateRoot();
 
         _typeOptions = BuildTypeOptions();
-        _docs = AnimationStore.LoadAll(_dir);
-        if (_docs.Count > 0)
+        _stateDocs = AnimationStore.LoadAll(_statesDir);
+        _draftDocs = AnimationStore.LoadAll(_draftsDir);
+
+        _clipPool = _openDrafts ? ClipPool.Drafts : ClipPool.States;
+        _docs = _clipPool == ClipPool.Drafts ? _draftDocs : _stateDocs;
+        _dir  = _clipPool == ClipPool.Drafts ? _draftsDir : _statesDir;
+
+        int open = 0;
+        if (!string.IsNullOrEmpty(_openClip))
         {
-            int open = 0;
-            if (!string.IsNullOrEmpty(_openClip))
+            int found = _docs.FindIndex(d =>
+                string.Equals(d.Name, _openClip, StringComparison.OrdinalIgnoreCase));
+            if (found >= 0)
             {
-                int found = _docs.FindIndex(d =>
-                    string.Equals(d.Name, _openClip, StringComparison.OrdinalIgnoreCase));
-                if (found >= 0) open = found;
-                else Console.WriteLine($"clip '{_openClip}' not found; opening '{_docs[0].Name}'. " +
-                                       $"Available: {string.Join(", ", _docs.ConvertAll(d => d.Name))}");
+                open = found;
             }
-            SelectAnimation(open);
+            else
+            {
+                // Automatic fallback across States <-> Drafts pools so opening a draft clip
+                // by CLI arg works without needing --drafts.
+                var altPool = _clipPool == ClipPool.States ? ClipPool.Drafts : ClipPool.States;
+                var altDocs = altPool == ClipPool.Drafts ? _draftDocs : _stateDocs;
+                int altFound = altDocs.FindIndex(d =>
+                    string.Equals(d.Name, _openClip, StringComparison.OrdinalIgnoreCase));
+                if (altFound >= 0)
+                {
+                    _clipPool = altPool;
+                    _docs = altDocs;
+                    _dir = altPool == ClipPool.Drafts ? _draftsDir : _statesDir;
+                    open = altFound;
+                    Console.WriteLine($"clip '{_openClip}' loaded from {altPool} ({_dir})");
+                }
+                else
+                {
+                    Console.WriteLine($"clip '{_openClip}' not found in States or Drafts; opening first clip.");
+                }
+            }
+        }
+        else if (_docs.Count == 0 && (_clipPool == ClipPool.States ? _draftDocs : _stateDocs).Count > 0)
+        {
+            _clipPool = _clipPool == ClipPool.States ? ClipPool.Drafts : ClipPool.States;
+            _docs = _clipPool == ClipPool.Drafts ? _draftDocs : _stateDocs;
+            _dir  = _clipPool == ClipPool.Drafts ? _draftsDir : _statesDir;
         }
 
-        Console.WriteLine($"Animation editor - states in: {_dir}");
+        if (_docs.Count > 0)
+        {
+            SelectAnimation(open);
+            string shotTEnv = Environment.GetEnvironmentVariable("MTILE_SHOT_T");
+            if (shotTEnv != null && float.TryParse(shotTEnv, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out float shotT))
+            {
+                Scrub(MathHelper.Clamp(shotT, 0f, 1f));
+            }
+            string shotAimEnv = Environment.GetEnvironmentVariable("MTILE_SHOT_AIM");
+            if (shotAimEnv != null && float.TryParse(shotAimEnv, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out float shotAim))
+            {
+                _previewAimDeg = MathHelper.Clamp(shotAim, -180f, 180f);
+            }
+            string shotSelEnv = Environment.GetEnvironmentVariable("MTILE_SHOT_SELECT");
+            if (!string.IsNullOrWhiteSpace(shotSelEnv) && Doc?.Attachments != null)
+            {
+                var foundAtt = Doc.Attachments.Find(a =>
+                    string.Equals(a.Effect, shotSelEnv, StringComparison.OrdinalIgnoreCase));
+                if (foundAtt != null) SelectAttachment(foundAtt);
+            }
+        }
+
+        Console.WriteLine($"Animation editor - states: {_statesDir} ({_stateDocs.Count}), drafts: {_draftsDir} ({_draftDocs.Count}), VFX style: {VfxVariants.Style}");
         Console.WriteLine("Controls cheatsheet: MTile.Demo/CONTROLS.md");
         Console.WriteLine("Tab cycle edit mode | M+click mark | F flip | K sample | Space play | Del | [ ] dur | L loop | Ctrl-S | N new | C clone");
         Console.WriteLine("Skeleton Bones");
@@ -282,6 +378,16 @@ public sealed partial class DemoGame : Game
         if (!uiKeys && Pressed(kb, Keys.Escape))
         {
             if (_arcEdit != null) CloseArcEditor(save: false);
+            else if (_vfxGizmoDrag != VfxGizmoPart.None && _selectedAttachment != null)
+            {
+                _selectedAttachment.OffsetX  = _vfxGizmoStartOffset.X;
+                _selectedAttachment.OffsetY  = _vfxGizmoStartOffset.Y;
+                _selectedAttachment.Rotation = _vfxGizmoStartRot;
+                _selectedAttachment.Scale    = _vfxGizmoStartScale;
+                if (_vfxGizmoUndo.Count > 0) _vfxGizmoUndo.Pop();
+                _vfxGizmoDrag = VfxGizmoPart.None;
+                ResetSparkPreview();
+            }
             else if (_ikDrag != null && _dragBone >= 0)
             {
                 // Cancel the IK drag: back to the drag-start pose (the drag itself ends).
@@ -320,15 +426,20 @@ public sealed partial class DemoGame : Game
             SamplePose(_scrubT);
         }
 
+        ApplyPreviewDrivers();
         var world = _pose.ComputeWorld(_root);
         // ONE pick for the hover highlight and the press (PickCanvas): the highlighted joint is
         // exactly what a left-click will grab, never a guide or arc handle under it.
         bool anyDrag = _dragBone >= 0 || _dragAdd >= 0 || _dragRoot || _guides.Dragging
+                    || _vfxGizmoDrag != VfxGizmoPart.None
                     || (_arcEdit != null && _arcEdit.Dragging);
         int pickJoint = -1, pickAdd = -1; bool pickTip = false;
+        VfxGizmoPart pickGizmo = VfxGizmoPart.None;
         var target = (!_playing && onCanvas && !anyDrag)
-            ? PickCanvas(world, mp, guideFrame, groundY, out pickJoint, out pickAdd, out pickTip)
+            ? PickCanvas(world, mp, guideFrame, groundY, out pickJoint, out pickAdd, out pickTip, out pickGizmo)
             : CanvasTarget.None;
+        _vfxGizmoHover = _vfxGizmoDrag != VfxGizmoPart.None ? _vfxGizmoDrag
+                       : target == CanvasTarget.VfxGizmo ? pickGizmo : VfxGizmoPart.None;
         _hoverBone = _dragBone >= 0 ? _dragBone
                    : target is CanvasTarget.Joint or CanvasTarget.Root ? pickJoint : -1;
 
@@ -351,6 +462,10 @@ public sealed partial class DemoGame : Game
             {
                 case CanvasTarget.Arc:
                     PickArcSession(mp);   // arms the session's DragKey/DragHandle
+                    break;
+                case CanvasTarget.VfxGizmo:
+                    BeginVfxGizmoDrag(world, pickGizmo, mp);
+                    _selectedAdd = -1;
                     break;
                 case CanvasTarget.Placement:
                 case CanvasTarget.Guide:
@@ -390,6 +505,10 @@ public sealed partial class DemoGame : Game
         if (leftDown && _arcEdit != null && _arcEdit.Dragging)
         {
             DragArcSession(mp);
+        }
+        else if (leftDown && _vfxGizmoDrag != VfxGizmoPart.None)
+        {
+            DragVfxGizmo(world, mp);
         }
         else if (leftDown && _guides.Dragging)
         {
@@ -453,6 +572,7 @@ public sealed partial class DemoGame : Game
             // (The timeline's own drags end with its widget — see TimelinePanel.)
             if (_dragBone >= 0 && Vector2.Distance(mp, _pressPos) < 3f) _selectedEndpoint = _dragBone;
             _ikDrag = null;
+            _vfxGizmoDrag = VfxGizmoPart.None;
             _arcEdit?.EndDrag();
             _dragBone = -1; _dragAdd = -1; _dragRoot = false; _guides.Release(groundY);
         }
@@ -482,6 +602,7 @@ public sealed partial class DemoGame : Game
         }
 
         if (ctrl && Pressed(kb, Keys.S)) SaveAll();
+        if (ctrl && Pressed(kb, Keys.Z)) UndoVfxGizmo();
         if (Pressed(kb, Keys.N)) NewAnimation();
         if (Pressed(kb, Keys.C)) CloneAnimation();
         if (Pressed(kb, Keys.K)) SampleKeyframe();
@@ -494,6 +615,14 @@ public sealed partial class DemoGame : Game
             if (_guides.Tool == GuideTool.Select && _guides.Selected(Doc) != null) _guides.DeleteSelected(Doc, ref _dirty);
             else if (_selectedAttachment != null && Doc?.Attachments?.Contains(_selectedAttachment) == true)
                 RemoveAttachment(_selectedAttachment);
+            else if (_selectedAim != null && Doc?.Aims?.Contains(_selectedAim) == true)
+                RemoveAim(_selectedAim);
+            else if (_selectedInFront != null && Doc?.InFront?.Contains(_selectedInFront) == true)
+                RemoveInFront(_selectedInFront);
+            else if (_selectedDriver != null && Doc?.ExtraBones?.Contains(_selectedDriver) == true)
+                RemoveDriver(_selectedDriver);
+            else if (_selectedContact != null && Doc?.Contacts?.Contains(_selectedContact) == true)
+                RemoveContact(_selectedContact);
             else if (_selectedPointId != null) RemoveSelectedPoint();
             else if (_selectedAdd >= 0) RemoveSelectedAddition();
             else DeleteActiveKeyframe();
@@ -548,6 +677,12 @@ public sealed partial class DemoGame : Game
         if (Pressed(kb, Keys.H)) _showHelp = !_showHelp;
         if (Pressed(kb, Keys.OemTilde)) _preview.ShowGrid = !_preview.ShowGrid;
         if (Pressed(kb, Keys.O)) _preview.ShowBody = !_preview.ShowBody;
+        if (shift && (Pressed(kb, Keys.OemPipe) || Pressed(kb, Keys.OemBackslash)))
+        {
+            var style = VfxVariants.ToggleStyle();
+            ResetSparkPreview();
+            Console.WriteLine($"VFX style: {style}");
+        }
         if (_skin != null && Pressed(kb, Keys.G)) _showSkin = !_showSkin;
         if (_skin != null && Pressed(kb, Keys.W)) _skinWire = !_skinWire;
         if (_skin != null && Pressed(kb, Keys.X)) _showRig  = !_showRig;
@@ -777,14 +912,15 @@ public sealed partial class DemoGame : Game
     // under it — including a guide's EDGE, corner or ground line. (Those used to win over the
     // joint, which is how a highlighted node could turn into a block resize or a ground-line
     // drag.) To resize a block through the figure, grab the edge away from a joint.
-    private enum CanvasTarget { None, Arc, Placement, Addition, Root, Joint, Guide }
+    private enum CanvasTarget { None, Arc, Placement, VfxGizmo, Addition, Root, Joint, Guide }
 
     private CanvasTarget PickCanvas(Affine2[] world, Vector2 mp, in Affine2 guideFrame, float groundY,
-                                    out int joint, out int addition, out bool additionTip)
+                                    out int joint, out int addition, out bool additionTip, out VfxGizmoPart gizmo)
     {
-        joint = -1; addition = -1; additionTip = false;
+        joint = -1; addition = -1; additionTip = false; gizmo = VfxGizmoPart.None;
         if (_arcEdit != null && PeekArcSession(mp, out _, out _, out _)) return CanvasTarget.Arc;
         if (_guides.Tool is GuideTool.AddGround or GuideTool.AddBlock) return CanvasTarget.Placement;
+        if (PeekVfxGizmo(world, mp, out gizmo)) return CanvasTarget.VfxGizmo;
         if (_activeKey >= 0 && TryPickAddition(world, mp, out addition, out additionTip)) return CanvasTarget.Addition;
         joint = PickJoint(world, mp);
         if (joint >= 0 && _skeleton.Bones[joint].IsRoot) return CanvasTarget.Root;
@@ -815,8 +951,12 @@ public sealed partial class DemoGame : Game
     }
 
     private AnimationDocument ResolveClipOverlay(string name)
-        => string.IsNullOrWhiteSpace(name) ? null
-         : _docs.Find(d => string.Equals(d.Name, name, StringComparison.OrdinalIgnoreCase));
+    {
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        return _docs.Find(d => string.Equals(d.Name, name, StringComparison.OrdinalIgnoreCase))
+            ?? _stateDocs.Find(d => string.Equals(d.Name, name, StringComparison.OrdinalIgnoreCase))
+            ?? _draftDocs.Find(d => string.Equals(d.Name, name, StringComparison.OrdinalIgnoreCase));
+    }
 
     private string RefArcPath(string name)
     {
@@ -876,6 +1016,8 @@ public sealed partial class DemoGame : Game
 
         GraphicsDevice.Clear(new Color(22, 24, 30));
 
+        ApplyPreviewDrivers();
+
         // Sprite skin under the rig overlay: deform to the current working pose (its own
         // device draw, so it must run outside the SpriteBatch pass). fill:false still
         // deforms so the wireframe overlay (drawn inside the batch) has fresh positions.
@@ -896,8 +1038,43 @@ public sealed partial class DemoGame : Game
         _attachmentSamples.Clear();
         AttachmentSampling.Append(Doc, _scrubT, 1, _attachmentSamples, _skeleton);
         if (!_playing) _attachments.ClearHistory();
-        _attachments.Draw(Matrix.Identity, _pose, _root, _attachmentSamples,
-            _playing ? this : null, (float)gameTime.ElapsedGameTime.TotalSeconds);
+
+        // Render all clip attachments through the real SpriteAttachmentRenderer using a
+        // world-space root + worldToCanvas camera so spritesheets, clipsheets, trails, AND
+        // SparkVfxEngine particles all render at exact in-game world scale.
+        float worldToScreen = _placement.Scale / Game1.SkeletonScale;
+        var worldToCanvas = Matrix.CreateScale(worldToScreen, worldToScreen, 1f)
+                          * Matrix.CreateTranslation(_placement.Anchor.X, _placement.Anchor.Y, 0f);
+        Vector2 rootWorld = (_root.Translation - _placement.Anchor) / MathF.Max(worldToScreen, 1e-4f);
+        var worldRoot = Affine2.FromTRS(rootWorld, 0f, new Vector2(Game1.SkeletonScale, Game1.SkeletonScale));
+
+        float dt = (float)gameTime.ElapsedGameTime.TotalSeconds;
+        bool sparksMode = VfxVariants.Style == VfxRenderStyle.Sparks;
+        if (sparksMode)
+        {
+            bool scrubChanged = !_playing && (MathF.Abs(_lastSparkT - _scrubT) > 1e-4f
+                || MathF.Abs(_lastSparkAim - _previewAimDeg) > 1e-3f
+                || _lastSparkStyle != VfxVariants.Style);
+            if (scrubChanged)
+            {
+                _sparkVfx.Clear();
+                _lastSparkT = _scrubT;
+                _lastSparkAim = _previewAimDeg;
+                _lastSparkStyle = VfxVariants.Style;
+            }
+            else if (_playing)
+            {
+                if (_scrubT < _lastSparkT - 0.05f) _sparkVfx.Clear();
+                _lastSparkT = _scrubT;
+                _lastSparkAim = _previewAimDeg;
+                _lastSparkStyle = VfxVariants.Style;
+                _sparkVfx.Update(dt);
+            }
+        }
+
+        _attachments.Draw(worldToCanvas, _pose, worldRoot, _attachmentSamples,
+            _playing ? this : null, dt);
+        if (sparksMode) _sparkVfx.Draw(worldToCanvas);
 
         _spriteBatch.Begin();
         DrawEditor();
@@ -985,6 +1162,8 @@ public sealed partial class DemoGame : Game
             _skin.DrawWireframe(_draw, new Color(90, 220, 230) * 0.5f);
 
         var world = _pose.ComputeWorld(_root);
+        DrawPreviewAimRay(world);
+        DrawVfxGizmo(world);
         if (!showRig) return;
         // The selected endpoint's segment reads highlighted (at a shared joint this says which
         // bone's END is the target), and the endpoint itself gets a bright ring.
@@ -995,7 +1174,7 @@ public sealed partial class DemoGame : Game
             _draw.Line(from, world[_selectedEndpoint].Translation, new Color(150, 200, 255) * 0.6f, 6f);
             _draw.Ring(world[_selectedEndpoint].Translation, 8f, new Color(150, 200, 255), 16, 1.5f);
         }
-        var contacts = Doc.Contacts;
+        var contacts = Doc?.Contacts;
         for (int i = 0; i < world.Length; i++)
         {
             Vector2 p = world[i].Translation;
@@ -1598,7 +1777,9 @@ public sealed partial class DemoGame : Game
         ("Effect",   "E over joint: attach/name effect (knife)    Shift+E remove    U/I set selected effect start/end at playhead    endpoint menu > element > Progress curve: ease the strip"),
         ("Keyframe", "K sample    Del delete    , . previous/next keyframe    click / drag a timeline bar    Space play"),
         ("Skin",     "G sprite skin on/off    W mesh wireframe    X skeleton on/off    (launch with --usebind <binding>)"),
-        ("File",     "Ctrl-S save  (writes clips + rig)"),
+        ("Bindings", "Shift+\\ cycle VFX style (Clipsheet / Sprites / Sparks)    Bindings panel lists & edits [VFX], [Aim], [Contact], [InFront], [Driver] + vfx.json"),
+        ("Drafts",   "[States | Drafts] switcher in Clips panel    Ctrl-S saves each clip back to its own pool (SkeletonStates or SkeletonDrafts)"),
+        ("File",     "Ctrl-S save  (writes dirty clips + rig)"),
     };
 
     // Modal name prompt while adding a point/vector/bone.
@@ -1619,10 +1800,14 @@ public sealed partial class DemoGame : Game
 
     private void SelectAnimation(int i)
     {
-        _selectedAttachment = null;
+        ClearBindingSelection();
+        _selectedPointId = null;
         _attachments?.ClearHistory();
+        ResetSparkPreview();
         _playing = false;
         _selected = i;
+        if (_clipPool == ClipPool.States) _selectedState = i;
+        else                              _selectedDraft = i;
         // Ask the clip list to reveal the row (the open-by-name jump and N/C appends land
         // off screen; a plain click is already visible, and scrolling to it is harmless).
         _scrollToSelected = true;
@@ -1633,6 +1818,506 @@ public sealed partial class DemoGame : Game
             doc.Keyframes.Add(new AnimationKeyframe { Time = 0f, Bones = PoseData.Capture(_skeleton.CreatePose()) });
         doc.SortKeyframes();
         SelectKeyframe(0);          // render the first frame
+    }
+
+    private void SwitchClipPool(ClipPool pool)
+    {
+        if (_clipPool == pool) return;
+        if (_arcEdit != null) CloseArcEditor(save: false);
+        if (_clipPool == ClipPool.States) { _selectedState = _selected; _statesDirty = _dirty; }
+        else                              { _selectedDraft = _selected; _draftsDirty = _dirty; }
+
+        _clipPool = pool;
+        _docs = pool == ClipPool.Drafts ? _draftDocs : _stateDocs;
+        _dir  = pool == ClipPool.Drafts ? _draftsDir : _statesDir;
+        _dirty = pool == ClipPool.Drafts ? _draftsDirty : _statesDirty;
+
+        int prev = pool == ClipPool.Drafts ? _selectedDraft : _selectedState;
+        if (_docs.Count > 0)
+        {
+            SelectAnimation(prev >= 0 && prev < _docs.Count ? prev : 0);
+        }
+        else
+        {
+            _selected = -1;
+            _activeKey = -1;
+            ClearBindingSelection();
+            _selectedPointId = null;
+            _playing = false;
+            ResetSparkPreview();
+            RebuildWorkingRig();
+        }
+    }
+
+    private static void ApplyInitialVfxStyle(string repoRoot)
+    {
+        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MTILE_VFX_STYLE")))
+            return;
+        try
+        {
+            string cfgPath = Path.Combine(repoRoot, "configs", "game_config.json");
+            if (File.Exists(cfgPath))
+            {
+                var cfg = GameConfig.Load(cfgPath);
+                if (VfxVariants.TryParseStyle(cfg?.VfxStyle, out var style))
+                    VfxVariants.Style = style;
+            }
+        }
+        catch { }
+    }
+
+    private Vector2 PreviewAimDir()
+    {
+        float rad = MathHelper.ToRadians(_previewAimDeg);
+        return new Vector2(MathF.Cos(rad), MathF.Sin(rad));
+    }
+
+    private bool ClipUsesAim(AnimationDocument doc)
+    {
+        if (doc == null) return false;
+        if (doc.ExtraBones != null)
+            foreach (var b in doc.ExtraBones)
+                if (string.Equals(b.Driver, "aim", StringComparison.OrdinalIgnoreCase)) return true;
+        if (doc.Aims != null && doc.Aims.Count > 0) return true;
+        return !string.IsNullOrEmpty(doc.AimFrom) || !string.IsNullOrEmpty(doc.AimTo);
+    }
+
+    private void ApplyPreviewDrivers()
+    {
+        if (_pose == null || _skeleton == null) return;
+        ClipParameterDriver.ApplyDrivenBones(_pose, PreviewAimDir(), facing: 1);
+    }
+
+    private void ResetSparkPreview()
+    {
+        _lastSparkT = -1f;
+        _lastSparkAim = float.NaN;
+        _sparkVfx?.Clear();
+    }
+
+    // Draws a subtle aim-ray arrow in the viewport when the clip carries an "aim" driver
+    // or AimSpan, plus a gentle highlight on the selected driver/aim bones.
+    private void DrawPreviewAimRay(Affine2[] world)
+    {
+        var doc = Doc;
+        if (doc == null || !ClipUsesAim(doc)) return;
+
+        Vector2 origin = _placement.Anchor;
+        int driverIdx = -1;
+        if (_selectedDriver != null)
+            driverIdx = _skeleton.IndexOf(_selectedDriver.Name);
+        if (driverIdx < 0)
+            for (int i = 0; i < _skeleton.Count; i++)
+                if (string.Equals(_skeleton.Bones[i].Driver, "aim", StringComparison.OrdinalIgnoreCase))
+                { driverIdx = i; break; }
+
+        if (driverIdx >= 0 && driverIdx < world.Length)
+            origin = world[driverIdx].Translation;
+        else if (_selectedAim != null && !string.IsNullOrEmpty(_selectedAim.From))
+        {
+            int fb = EditorBoneOf(_selectedAim.From);
+            if (fb < 0) fb = _skeleton.IndexOf(_selectedAim.From);
+            if (fb >= 0 && fb < world.Length) origin = world[fb].Translation;
+        }
+
+        Vector2 dir = PreviewAimDir();
+        float len = 62f * _placement.Zoom;
+        Vector2 tip = origin + dir * len;
+        var col = new Color(255, 210, 95) * 0.85f;
+        _draw.Line(origin, tip, col, 2f);
+        var n = new Vector2(-dir.Y, dir.X);
+        _draw.Line(tip, tip - dir * 9f + n * 5f, col, 2f);
+        _draw.Line(tip, tip - dir * 9f - n * 5f, col, 2f);
+        _draw.Ring(origin, 5.5f, col, 12, 1.5f);
+        Vector2 labelPos = origin + dir * 24f + new Vector2(0f, -18f);
+        _spriteBatch.DrawString(_font, $"aim {_previewAimDeg:0} deg", labelPos, col);
+
+        // Highlight selected AimSpan From -> To nodes so multi-node aim targeting reads clearly.
+        if (_selectedAim != null && doc.Aims?.Contains(_selectedAim) == true)
+        {
+            var aimCol = new Color(255, 225, 115);
+            int fb = ResolveBoneIndex(_selectedAim.From);
+            if (fb >= 0 && fb < world.Length)
+            {
+                Vector2 fp = world[fb].Translation;
+                _draw.Ring(fp, 9f, aimCol, 14, 1.5f);
+                if (_selectedAim.To != null)
+                    foreach (var toId in _selectedAim.To)
+                    {
+                        int tb = ResolveBoneIndex(toId);
+                        if (tb < 0 || tb >= world.Length) continue;
+                        Vector2 tp = world[tb].Translation;
+                        _draw.Line(fp, tp, aimCol * 0.7f, 1.5f);
+                        _draw.Ring(tp, 7.5f, aimCol, 12, 1.5f);
+                    }
+            }
+        }
+    }
+
+    private int ResolveBoneIndex(string pointOrBone)
+    {
+        if (string.IsNullOrEmpty(pointOrBone)) return -1;
+        int b = EditorBoneOf(pointOrBone);
+        return b >= 0 ? b : _skeleton.IndexOf(pointOrBone);
+    }
+
+    private void ClearBindingSelection()
+    {
+        _selectedAttachment = null;
+        _selectedContact = null;
+        _selectedAim = null;
+        _selectedInFront = null;
+        _selectedDriver = null;
+        _vfxGizmoDrag = VfxGizmoPart.None;
+        _vfxGizmoHover = VfxGizmoPart.None;
+    }
+
+    // ── 3-handle VFX attachment canvas gizmo (Move / Rotate / Scale) ───────────────
+    private const float GizmoRotArmPx   = 44f;
+    private const float GizmoScaleArmPx = 38f;
+    private const float GizmoHitR       = 12f;
+
+    private bool TryGetVfxGizmo(Affine2[] world, out Affine2 anchorXf, out Vector2 origin,
+                                out Vector2 rotPos, out Vector2 scalePos)
+    {
+        anchorXf = default; origin = rotPos = scalePos = default;
+        var a = _selectedAttachment;
+        if (a == null || Doc?.Attachments == null || !Doc.Attachments.Contains(a)) return false;
+        if (!EndpointResolver.TryResolvePoint(_skeleton, Doc, a.Point, out var rp)) return false;
+        if (rp.Bone < 0 || rp.Bone >= world.Length) return false;
+
+        anchorXf = world[rp.Bone];
+        if (!rp.IsExactTip)
+        {
+            Vector2 at = EndpointResolver.World(world, _root, _skeleton, rp);
+            anchorXf = new Affine2(anchorXf.M11, anchorXf.M12, anchorXf.M21, anchorXf.M22, at.X, at.Y);
+        }
+
+        origin = anchorXf.TransformPoint(new Vector2(a.OffsetX, a.OffsetY));
+        Vector2 localFwd = new Vector2(MathF.Cos(a.Rotation), MathF.Sin(a.Rotation));
+        Vector2 screenFwd = anchorXf.TransformVector(localFwd);
+        Vector2 fwd = screenFwd.LengthSquared() > 1e-6f ? Vector2.Normalize(screenFwd) : Vector2.UnitX;
+        Vector2 perp = new Vector2(-fwd.Y, fwd.X);
+        rotPos   = origin + fwd * GizmoRotArmPx;
+        scalePos = origin + perp * GizmoScaleArmPx;
+        return true;
+    }
+
+    private bool PeekVfxGizmo(Affine2[] world, Vector2 mp, out VfxGizmoPart part)
+    {
+        part = VfxGizmoPart.None;
+        if (!TryGetVfxGizmo(world, out _, out var origin, out var rotPos, out var scalePos)) return false;
+        float hitSq = GizmoHitR * GizmoHitR;
+        if (Vector2.DistanceSquared(mp, rotPos)   <= hitSq) { part = VfxGizmoPart.Rotate; return true; }
+        if (Vector2.DistanceSquared(mp, scalePos) <= hitSq) { part = VfxGizmoPart.Scale;  return true; }
+        if (Vector2.DistanceSquared(mp, origin)   <= hitSq) { part = VfxGizmoPart.Move;   return true; }
+        return false;
+    }
+
+    private void BeginVfxGizmoDrag(Affine2[] world, VfxGizmoPart part, Vector2 mp)
+    {
+        var a = _selectedAttachment;
+        if (a == null || !TryGetVfxGizmo(world, out var anchorXf, out var origin, out _, out _)) return;
+        _vfxGizmoUndo.Push((a, a.OffsetX, a.OffsetY, a.Rotation, a.Scale));
+        _vfxGizmoDrag = part;
+        _vfxGizmoStartOffset = new Vector2(a.OffsetX, a.OffsetY);
+        _vfxGizmoStartRot    = a.Rotation;
+        _vfxGizmoStartScale  = a.Scale;
+
+        Vector2 mpLocal = anchorXf.Inverse().TransformPoint(mp);
+        _vfxGizmoGrabDeltaLocal = _vfxGizmoStartOffset - mpLocal;
+        Vector2 relLocal = mpLocal - _vfxGizmoStartOffset;
+        _vfxGizmoStartMouseAngle = relLocal.LengthSquared() > 1e-6f ? MathF.Atan2(relLocal.Y, relLocal.X) : 0f;
+        _vfxGizmoStartDist = MathF.Max(8f, Vector2.Distance(mp, origin));
+    }
+
+    private void DragVfxGizmo(Affine2[] world, Vector2 mp)
+    {
+        var a = _selectedAttachment;
+        if (a == null || !TryGetVfxGizmo(world, out var anchorXf, out var origin, out _, out _)) return;
+        switch (_vfxGizmoDrag)
+        {
+            case VfxGizmoPart.Move:
+            {
+                Vector2 localPt = anchorXf.Inverse().TransformPoint(mp) + _vfxGizmoGrabDeltaLocal;
+                a.OffsetX = localPt.X;
+                a.OffsetY = localPt.Y;
+                break;
+            }
+            case VfxGizmoPart.Rotate:
+            {
+                Vector2 relLocal = anchorXf.Inverse().TransformPoint(mp) - new Vector2(a.OffsetX, a.OffsetY);
+                if (relLocal.LengthSquared() > 1e-4f)
+                {
+                    float curAngle = MathF.Atan2(relLocal.Y, relLocal.X);
+                    float delta = MathHelper.WrapAngle(curAngle - _vfxGizmoStartMouseAngle);
+                    a.Rotation = MathHelper.WrapAngle(_vfxGizmoStartRot + delta);
+                }
+                break;
+            }
+            case VfxGizmoPart.Scale:
+            {
+                float dist = Vector2.Distance(mp, origin);
+                a.Scale = MathHelper.Clamp(_vfxGizmoStartScale * (dist / _vfxGizmoStartDist), 0.05f, 8.0f);
+                break;
+            }
+        }
+        _dirty = true;
+        ResetSparkPreview();
+    }
+
+    private void UndoVfxGizmo()
+    {
+        while (_vfxGizmoUndo.Count > 0)
+        {
+            var (att, ox, oy, rot, sc) = _vfxGizmoUndo.Pop();
+            if (Doc?.Attachments == null || !Doc.Attachments.Contains(att)) continue;
+            att.OffsetX = ox; att.OffsetY = oy; att.Rotation = rot; att.Scale = sc;
+            _dirty = true;
+            ResetSparkPreview();
+            return;
+        }
+    }
+
+    private void DrawVfxGizmo(Affine2[] world)
+    {
+        if (!TryGetVfxGizmo(world, out var anchorXf, out var origin, out var rotPos, out var scalePos)) return;
+        var a = _selectedAttachment;
+
+        // Subtle tether from the anchor bone tip to the offset attachment origin.
+        Vector2 anchorPt = anchorXf.Translation;
+        if (Vector2.DistanceSquared(anchorPt, origin) > 9f)
+            _draw.Line(anchorPt, origin, new Color(110, 220, 255) * 0.45f, 1.25f);
+
+        Color moveCol  = _vfxGizmoDrag == VfxGizmoPart.Move   ? Color.White
+                       : _vfxGizmoHover == VfxGizmoPart.Move  ? new Color(175, 245, 255) : new Color(90, 220, 255);
+        Color rotCol   = _vfxGizmoDrag == VfxGizmoPart.Rotate ? Color.White
+                       : _vfxGizmoHover == VfxGizmoPart.Rotate ? new Color(255, 235, 150) : new Color(255, 195, 75);
+        Color scaleCol = _vfxGizmoDrag == VfxGizmoPart.Scale  ? Color.White
+                       : _vfxGizmoHover == VfxGizmoPart.Scale ? new Color(170, 255, 195) : new Color(95, 230, 135);
+
+        // Rotate arm + circle handle.
+        _draw.Line(origin, rotPos, rotCol * 0.85f, 2f);
+        _draw.Disc(rotPos, 5.5f, rotCol);
+        _draw.Ring(rotPos, 8f, rotCol, 14, 1.5f);
+
+        // Scale arm + square handle.
+        _draw.Line(origin, scalePos, scaleCol * 0.85f, 2f);
+        _draw.Box(scalePos - new Vector2(5f, 5f), new Vector2(10f, 10f), scaleCol);
+
+        // Move center diamond + ring.
+        const float d = 7.5f;
+        var top = origin + new Vector2(0f, -d);
+        var rgt = origin + new Vector2(d, 0f);
+        var bot = origin + new Vector2(0f, d);
+        var lft = origin + new Vector2(-d, 0f);
+        _draw.Line(top, rgt, moveCol, 2f);
+        _draw.Line(rgt, bot, moveCol, 2f);
+        _draw.Line(bot, lft, moveCol, 2f);
+        _draw.Line(lft, top, moveCol, 2f);
+        _draw.Disc(origin, 3f, moveCol);
+
+        // Live readout near active handle while dragging (or subtle tag when idle).
+        if (_vfxGizmoDrag == VfxGizmoPart.Move)
+            _spriteBatch.DrawString(_font, $"offset ({a.OffsetX:0.0}, {a.OffsetY:0.0})", origin + new Vector2(12f, -14f), Color.White);
+        else if (_vfxGizmoDrag == VfxGizmoPart.Rotate)
+            _spriteBatch.DrawString(_font, $"rot {MathHelper.ToDegrees(a.Rotation):0.0} deg", rotPos + new Vector2(10f, -8f), Color.White);
+        else if (_vfxGizmoDrag == VfxGizmoPart.Scale)
+            _spriteBatch.DrawString(_font, $"scale {a.Scale:0.00}x", scalePos + new Vector2(10f, -8f), Color.White);
+    }
+
+    private void SelectAttachment(AnimAttachment a)
+    {
+        ClearBindingSelection();
+        _selectedAttachment = a;
+        _selectedPointId = null;
+        if (a != null)
+        {
+            int b = EditorBoneOf(a.Point);
+            if (b >= 0) _selectedEndpoint = b;
+        }
+    }
+
+    private void SelectContact(ContactSpan c)
+    {
+        ClearBindingSelection();
+        _selectedContact = c;
+        _selectedPointId = null;
+        if (c != null)
+        {
+            int b = EditorBoneOf(c.Point);
+            if (b >= 0) _selectedEndpoint = b;
+        }
+    }
+
+    private void SelectAim(AimSpan a)
+    {
+        ClearBindingSelection();
+        _selectedAim = a;
+        _selectedPointId = null;
+    }
+
+    private void SelectInFront(ClipFront f)
+    {
+        ClearBindingSelection();
+        _selectedInFront = f;
+        _selectedPointId = null;
+        if (f != null)
+        {
+            int b = _skeleton.IndexOf(f.Bone);
+            if (b >= 0) _selectedEndpoint = b;
+        }
+    }
+
+    private void SelectDriver(SkeletonBoneRecord d)
+    {
+        ClearBindingSelection();
+        _selectedDriver = d;
+        _selectedPointId = null;
+        if (d != null)
+        {
+            int b = _skeleton.IndexOf(d.Name);
+            if (b >= 0) _selectedEndpoint = b;
+        }
+    }
+
+    private void AddDrivenAimPivot()
+    {
+        var doc = Doc;
+        if (doc == null) return;
+        doc.ExtraBones ??= new List<SkeletonBoneRecord>();
+        var existing = doc.ExtraBones.Find(b => string.Equals(b.Name, "aim_pivot", StringComparison.OrdinalIgnoreCase));
+        if (existing != null)
+        {
+            existing.Driver = "aim";
+            RebuildWorkingRig();
+            SelectDriver(existing);
+            _dirty = true;
+            return;
+        }
+        string parent = _baseSkeleton.IndexOf("hip") >= 0 ? "hip" : _baseSkeleton.Bones[0].Name;
+        var rec = new SkeletonBoneRecord { Name = "aim_pivot", Parent = parent, Rotation = 0f, Length = 0f, Driver = "aim" };
+        doc.ExtraBones.Add(rec);
+        doc.Points ??= new List<NamedPoint>();
+        if (!doc.Points.Exists(p => string.Equals(p.Id, "aim_pivot", StringComparison.OrdinalIgnoreCase)))
+            doc.Points.Add(new NamedPoint { Id = "aim_pivot", Bone = "aim_pivot", End = BoneEnd.End, Role = "vfx" });
+        RebuildWorkingRig();
+        SelectDriver(rec);
+        _dirty = true;
+    }
+
+    private void RemoveDriver(SkeletonBoneRecord rec)
+    {
+        var doc = Doc;
+        if (doc?.ExtraBones == null || rec == null) return;
+        doc.ExtraBones.Remove(rec);
+        if (doc.ExtraBones.Count == 0) doc.ExtraBones = null;
+        if (doc.Points != null)
+        {
+            doc.Points.RemoveAll(p => p.Bone == rec.Name && !PointStillUsed(p.Id));
+            if (doc.Points.Count == 0) doc.Points = null;
+        }
+        if (_selectedDriver == rec) _selectedDriver = null;
+        RebuildWorkingRig();
+        _dirty = true;
+    }
+
+    private void RemoveAim(AimSpan aim)
+    {
+        var doc = Doc;
+        if (doc?.Aims == null || aim == null) return;
+        doc.Aims.Remove(aim);
+        if (doc.Aims.Count == 0) doc.Aims = null;
+        if (_selectedAim == aim) _selectedAim = null;
+        _dirty = true;
+    }
+
+    private void RemoveInFront(ClipFront cf)
+    {
+        var doc = Doc;
+        if (doc?.InFront == null || cf == null) return;
+        doc.InFront.Remove(cf);
+        if (doc.InFront.Count == 0) doc.InFront = null;
+        if (_selectedInFront == cf) _selectedInFront = null;
+        _dirty = true;
+    }
+
+    private void RemoveContact(ContactSpan cs)
+    {
+        var doc = Doc;
+        if (doc?.Contacts == null || cs == null) return;
+        doc.Contacts.Remove(cs);
+        if (doc.Contacts.Count == 0) doc.Contacts = null;
+        if (_selectedContact == cs) _selectedContact = null;
+        _dirty = true;
+    }
+
+    private void RebuildEffectChoices()
+    {
+        var set = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (_attachments?.Catalog != null)
+            foreach (var k in _attachments.Catalog.Keys) set.Add(k);
+        if (Directory.Exists(_effectsDir))
+        {
+            foreach (var path in Directory.GetFiles(_effectsDir, "*.json"))
+            {
+                string name = Path.GetFileNameWithoutExtension(path);
+                if (string.Equals(name, "vfx", StringComparison.OrdinalIgnoreCase)) continue;
+                try
+                {
+                    using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+                    // Include legacy strip specs (e.g. knife.json) alongside vfx.json catalog keys.
+                    if (!SpriteSheetData.IsSheetJson(doc.RootElement)) set.Add(name);
+                }
+                catch { }
+            }
+        }
+        _effectChoices = new string[set.Count];
+        set.CopyTo(_effectChoices);
+    }
+
+    private void MarkVfxKeyDirty(string resolvedKey, VfxDefinition def)
+    {
+        if (string.IsNullOrEmpty(resolvedKey) || def == null) return;
+        _attachments.SetDefinition(resolvedKey, def);
+        _sparkVfx.SetDefinition(resolvedKey, def);
+        _dirtyVfxKeys.Add(resolvedKey);
+        ResetSparkPreview();
+    }
+
+    private void ReloadVfxSheets()
+    {
+        var preserved = new Dictionary<string, VfxDefinition>(StringComparer.OrdinalIgnoreCase);
+        foreach (var k in _dirtyVfxKeys)
+            if (_attachments.TryGetDefinition(k, out var d)) preserved[k] = d;
+
+        _attachments?.Dispose();
+        _sparkVfx?.Dispose();
+        _sheets?.Dispose();
+
+        _sheets = new SpriteSheetLibrary(GraphicsDevice, _effectsDir);
+        _sparkVfx = new VfxPlayer(GraphicsDevice, _sheets, _vfxCatalogPath);
+        _attachments = new SpriteAttachmentRenderer(GraphicsDevice, _effectsDir, _sheets) { SparkSink = _sparkVfx };
+        foreach (var kv in preserved)
+        {
+            _attachments.SetDefinition(kv.Key, kv.Value);
+            _sparkVfx.SetDefinition(kv.Key, kv.Value);
+        }
+        RebuildEffectChoices();
+        ResetSparkPreview();
+        _vfxStatus = "Reloaded sprite sheets from disk.";
+    }
+
+    private void SaveVfxCatalog()
+    {
+        if (VfxCatalogWriter.SaveEntries(_vfxCatalogPath, _attachments.Catalog, _dirtyVfxKeys, out _vfxStatus))
+        {
+            _dirtyVfxKeys.Clear();
+            _attachments.ReloadCatalog(_effectsDir);
+            _sparkVfx.ReloadCatalog(_vfxCatalogPath);
+            RebuildEffectChoices();
+            ResetSparkPreview();
+        }
     }
 
     // , / . — step to the previous/next keyframe and make it the editable one. From an
@@ -1731,8 +2416,10 @@ public sealed partial class DemoGame : Game
 
     private void NewAnimation()
     {
-        var doc = new AnimationDocument { Name = $"anim_{_docs.Count}", Type = "Misc", Skeleton = _skeleton.Name };
-        doc.Keyframes.Add(new AnimationKeyframe { Time = 0f, Bones = PoseData.Capture(_skeleton.CreatePose()) });
+        string type = _clipPool == ClipPool.Drafts ? "Draft" : "Misc";
+        string stem = _clipPool == ClipPool.Drafts ? "draft" : "anim";
+        var doc = new AnimationDocument { Name = UniqueName($"{stem}_{_docs.Count}"), Type = type, Skeleton = _baseSkeleton.Name };
+        doc.Keyframes.Add(new AnimationKeyframe { Time = 0f, Bones = PoseData.Capture(_baseSkeleton.CreatePose()) });
         _docs.Add(doc);
         SelectAnimation(_docs.Count - 1);
         _dirty = true;
@@ -1758,9 +2445,11 @@ public sealed partial class DemoGame : Game
             Scene    = src.Scene?.Clone(),
             Points   = src.Points?.ConvertAll(p => p.Clone()),
             ExtraBones = src.ExtraBones?.ConvertAll(b => new SkeletonBoneRecord
-                { Name = b.Name, Parent = b.Parent, Rotation = b.Rotation, Length = b.Length }),
+                { Name = b.Name, Parent = b.Parent, Rotation = b.Rotation, Length = b.Length, Driver = b.Driver }),
             Attachments = src.Attachments?.ConvertAll(a => a.Clone()),
             Contacts    = src.Contacts?.ConvertAll(c => c.Clone()),
+            Aims        = src.Aims?.ConvertAll(a => a.Clone()),
+            InFront     = src.InFront?.ConvertAll(f => new ClipFront { Bone = f.Bone, Start = f.Start, End = f.End }),
         };
         foreach (var kf in src.Keyframes)
             copy.Keyframes.Add(new AnimationKeyframe
@@ -1795,15 +2484,30 @@ public sealed partial class DemoGame : Game
 
     private void SaveAll()
     {
-        foreach (var d in _docs) AnimationStore.Save(d, _dir);
+        // Flush active pool dirty state before saving each pool strictly into its own directory
+        // so editing drafts in SkeletonDrafts/ never overwrites SkeletonStates/.
+        if (_clipPool == ClipPool.States) _statesDirty |= _dirty;
+        else                              _draftsDirty |= _dirty;
+
+        if (_statesDirty)
+        {
+            foreach (var d in _stateDocs) AnimationStore.Save(d, _statesDir);
+            _statesDirty = false;
+            Console.WriteLine($"Saved {_stateDocs.Count} state animations to {_statesDir}");
+        }
+        if (_draftsDirty)
+        {
+            foreach (var d in _draftDocs) AnimationStore.Save(d, _draftsDir);
+            _draftsDirty = false;
+            Console.WriteLine($"Saved {_draftDocs.Count} draft animations to {_draftsDir}");
+        }
         _dirty = false;
-        Console.WriteLine($"Saved {_docs.Count} animations to {_dir}");
 
         if (_skelDirty)
         {
             // Capture the BASE rig only — clip-local bones live in their clip's ExtraBones
             // (saved above), so they must never be baked back into the shared rig file.
-            string skelDir = SkeletonsDir(_dir);
+            string skelDir = SkeletonsDir(_statesDir);
             var doc = SkeletonStore.Capture(_baseSkeleton.Name, _baseSkeleton);
             SkeletonStore.Save(doc, skelDir);
             _skelDirty = false;
@@ -1842,6 +2546,9 @@ public sealed partial class DemoGame : Game
         return Path.Combine(Directory.GetCurrentDirectory(), "SkeletonStates");
     }
 
+    private static string FindDraftsDir()
+        => Path.Combine(Path.GetDirectoryName(FindStatesDir()) ?? Directory.GetCurrentDirectory(), "SkeletonDrafts");
+
     // Skeletons/ sits beside SkeletonStates/ at the repo root. `statesDir` is the
     // rig-scoped SkeletonStates/<rigName>/, so walk up two levels.
     private static string SkeletonsDir(string statesDir)
@@ -1863,6 +2570,7 @@ public sealed partial class DemoGame : Game
                 actions.Add(t.Name);
         actions.Sort(StringComparer.Ordinal);
         list.AddRange(actions);
+        list.Add("Draft");
         list.Add("Misc");
         return list.ToArray();
     }
@@ -1881,6 +2589,8 @@ public sealed partial class DemoGame : Game
     protected override void UnloadContent()
     {
         _attachments?.Dispose();
+        _sparkVfx?.Dispose();
+        _sheets?.Dispose();
         _skin?.Dispose();
         _elements?.Dispose();
         _ui?.Dispose();

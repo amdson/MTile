@@ -17,7 +17,7 @@ peer's world would desync the match.
 | Space | Jump (hold for height) |
 | LMB tap | Slash (repeat taps chain the combo) |
 | LMB hold + swipe | Stab along the swipe |
-| Shift (no L/R held) | Guard — the bronze arc covers the 120° cone you face |
+| Shift | Guard (ground) — locks facing and slows walk so you can walk backwards while shielding forwards; bronze arc aims in your front 180° |
 | LMB while guard-charged | Guard retaliate (fast counter) |
 | RMB | Block paint |
 | Shift + RMB | Block place (build) |
@@ -83,12 +83,18 @@ mapping is in `Stage.cs`.
 
 | Input | Does |
 |---|---|
-| Ctrl+R | Start / stop recording a take |
+| Ctrl+R | Start / stop recording a take (rolling: past 30 s it keeps the last 30 s) |
 | Ctrl+P | Enter / leave playback of the take |
-| Ctrl+S (not in creative) | Save the take to `Takes/` for `MTile.Demo --load` |
+| Ctrl+S (not in creative) | Save the **whole match so far** as `Takes/match_*.mreplay` (works any time, no Ctrl+R needed); also saves the held take to `Takes/` for `MTile.Demo --load` |
 | ← / → (Shift = 10), Home / End | Scrub (in playback) |
 | J / K or Space / L | Play reverse / stop / play forward (in playback) |
 | Ctrl+L | Start / stop the animation trace log |
+
+**Watching a saved match:** `dotnet run --project MTile.Desktop -- --replay Takes/match_<stamp>.mreplay`
+re-simulates it from the stage load with the recorded inputs for both players (no bot runs). The
+replay records a take as it plays, so Ctrl+P scrubs the last 30 s; F5 restarts it. A replay only
+reproduces on the build and configs it was recorded with: the end-of-replay toast says whether it
+matched. Entering creative mode during a match marks its replay as possibly not reproducible.
 
 ## Diagnostics & misc
 
@@ -98,8 +104,9 @@ mapping is in `Stage.cs`.
 | F11 | Append the profiler window to `perf_log.txt` (and the console) |
 | F8 | Run the corrector-QP microbenchmark (blocks ~1.5 s) |
 | F9 | Play the dev tone (audio chain check) |
-| F10 | Mute / unmute |
+| F10 or M | Mute / unmute (M works in browser without Chrome intercepting F10) |
 | `` ` `` (backquote) | Show / hide the on-screen debug text (state readout + frame timings); off by default |
+| Shift + `\` | Cycle combat VFX style: Triangle Sparks → Cel Spritesheets → Clipsheet (Hand-Drawn) (`MTILE_VFX_STYLE=sparks\|sprites\|clipsheet`) |
 | Esc | Quit |
 
 ## `configs/game_config.json` — the settings worth knowing

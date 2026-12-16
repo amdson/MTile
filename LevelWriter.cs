@@ -39,7 +39,7 @@ public static class LevelWriter
         // Chunks outside Extents are never materialized, so they'd load as air.
         int oldExt = cfg.Extents, ext = oldExt;
         foreach (var c in live)
-            if (AnySolid(c))
+            if (AnyContent(c))
                 ext = Math.Max(ext, Math.Max(Math.Abs(c.ChunkPos.X), Math.Abs(c.ChunkPos.Y)));
 
         // What the file would load with that box: the comparison baseline. Ring chunks
@@ -104,11 +104,11 @@ public static class LevelWriter
         return true;
     }
 
-    private static bool AnySolid(Chunk c)
+    private static bool AnyContent(Chunk c)
     {
         for (int tx = 0; tx < Chunk.Size; tx++)
             for (int ty = 0; ty < Chunk.Size; ty++)
-                if (c.Tiles[tx, ty].IsSolid) return true;
+                if (c.Tiles[tx, ty].IsSolid || Fluid.IsSource(c.Tiles[tx, ty].Fluid)) return true;
         return false;
     }
 }

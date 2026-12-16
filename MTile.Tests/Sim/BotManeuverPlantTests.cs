@@ -40,6 +40,7 @@ public class BotManeuverPlantTests(ITestOutputHelper output)
         var (p2, _) = sim.AddSecondaryPlayer(Spawn(BotCol));
         setup?.Invoke(sim, p2);
         var bot = RangerBot.Build(seed: 7, self: 0, out _, learn: false);
+        bot.Plants = true;   // off by default (BotRoster.PlantsByDefault); these tests are about planting
         tweak?.Invoke(bot);
         return new Duel { Sim = sim, P1 = sim.Player, P2 = p2, Bot = bot };
     }

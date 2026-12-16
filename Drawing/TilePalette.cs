@@ -6,7 +6,16 @@ namespace MTile;
 // fills), the HUD (block-picker swatches), and the tile-break particle burst tint.
 public static class TilePalette
 {
-    public static Color BaseColor(TileType type) => type switch
+    // The active biome skin (Drawing/TerrainBiome.cs), or null for the flat palette.
+    // Set by the host when a stage loads. Render-only: nothing in the sim reads colour.
+    public static BiomeSkin Skin;
+
+    // A painted material answers with its texture's mean colour, so every flat-colour
+    // consumer (swatches, particles, clods) follows the biome without knowing about it.
+    public static Color BaseColor(TileType type)
+        => Skin != null && Skin.IsPainted(type) ? Skin.Average(type) : FlatColor(type);
+
+    public static Color FlatColor(TileType type) => type switch
     {
         TileType.Sand  => new Color(228, 190, 100),  // golden yellow (backdrop highlights)
         TileType.Dirt  => new Color(190, 130,  85),  // tan clay (backdrop foreground ridges)
@@ -17,12 +26,22 @@ public static class TilePalette
         // different rock. Dark enough that a hardened seam is obvious against Stone
         // (115,82,56) at a glance, which is the whole point — the player needs to know
         // not to swing at it.
-        TileType.Hardened => new Color(44, 38, 40),
-        TileType.Spike => new Color(200, 235, 255),  // the spike-mode ball tint
+        TileType.Hardened    => new Color( 44,  38,  40),
+        TileType.Spike       => new Color(200, 235, 255),  // the spike-mode ball tint
         // Root wood: a warm, reddish dark brown — redder and darker than Stone, far
         // darker than Dirt, warmer than Hardened — so a root wall reads as wood.
-        TileType.Root  => new Color(96, 50, 28),
-        _              => Color.Gray,
+        TileType.Root        => new Color( 96,  50,  28),
+        TileType.Wood        => new Color(124,  90,  62),
+        TileType.Leaves      => new Color( 74, 118,  62),
+        TileType.Planks      => new Color(176, 134,  88),
+        TileType.Cobblestone => new Color(126, 122, 116),
+        TileType.Mud         => new Color( 92,  72,  56),
+        TileType.Gravel      => new Color(138, 132, 122),
+        TileType.Brick       => new Color(164,  84,  64),
+        TileType.Ore         => new Color(136, 128, 110),
+        TileType.Obsidian    => new Color( 44,  36,  58),
+        TileType.Magma       => new Color(156,  72,  40),
+        _                    => Color.Gray,
     };
 
     // Spike tint by owning team, so a player can tell their own spikes (safe) from an

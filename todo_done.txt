@@ -1,5 +1,76 @@
 # Done (moved out of todo.txt on 2026-11-05). Newest at the top of each section; see git history for the commits.
 
+## 2026-12-15 / 12-16 (the block at the top of todo.txt)
+- [x] Spikes are block-eating thorns (`World/ThornRot.cs`): placed thorns rot the block under them; rot spreads
+  sideways and 2x as fast up through fresh player blocks, and at most 1 sideways / 2 up from its source through natural
+  or solidified (30 s) ones; rotting blocks regrow thorns on top and break. Spike avalanche leaves rooting thorns.
+- [x] Clods passing through terrain: land at the launch grace's end, and whenever terrain later buries their center.
+- [x] Clods: no splash damage, launch/hitstun gated on size (`GrabClodLaunchMinBlocks`).
+- [x] Kick sweet spot launch 3x -> 1.5x; crouch slash gated on Down held; burst scaled to ~50% of a kick; ground combo
+  window 1.0 s -> 0.25 s; stuns cut ~40%; avalanche ball cap 400 -> 240 (does not bind for stone: a full charge is ~124).
+
+## Moved 2026-12-08
+- [x] Audited and archived already-shipped items from `todo.txt`:
+  - Swept block placement truncation (`BlockEruptionHelpers.CellWalk` + `InBuildReach` in `BuildActions.cs`).
+  - Ledge hang hand contact (`HangDriver` pinning `arm_r_lower`/`arm_l_lower` to `LedgeGrabState.TryAnimationGrip`; `AnimHangGripTests`).
+  - Shorter ledge pull reset window (`LedgePullState.CheckConditions` ends immediately on `!ctx.Input.Up`, re-grabbing unless `CrawlsOver`).
+  - Aimed grab box (`GrabAction.Update` moves latch focus along `LatchDir * FocusDist` through windup and latch).
+  - Flattened down slash hitbox (`CrouchSlash` `HitHalfWidthScale => 0.55f` + `MinAimY => 0f`; `DownAirSlash` `ArcRadiusScale => 0.625f`, `SweepAngleDeg => 70f`).
+  - Light-hit hitstop (3f pokes / 5f mids / 8f finishers / 12f heavies / 15f sweet spots via `CombatState.HitstopSecondsForBodyDamage`).
+  - `HitEvictionTests.GuardReturnsAfterReleasingTheButton` (passing).
+  - Missing sound inventory (audited 2026-12-02 in `Plans/AUDIO_ASSET_LIST.md`, 111 clips across 44 stems).
+  - Tutorial level (`Levels/tutorial.json`, `Stages/TutorialStage.cs`, `Entities/Tutorial/*` — mini games kept open).
+  - Hill crouch vs. dropdown gating (`DropdownState` requires `IsHangingOver` + `Affordances.Hangable`).
+  - Shield block / guard-break VFX, sparks, shake, and hitstop (`HitFeelSystem.Block` — extra heavy-block mechanic kept open if wanted).
+  - Grass caps/tufts (`GrassField` / `GrassTuftSheet`) and landing/tile-break dust (`MotionFxSystem` / `Effects.TileBreak` — drifting motes/swaying grass kept open under V10).
+- [x] Clod shapes rework (cellular automata): `ClodShape` stamps pulled terrain blocks onto a 16x16 grid and runs 3
+  steps of an area-preserving smoothing CA tuned toward fairly circular yet visibly varied silhouettes; 32-byte
+  `ClodShapeMask` + `ClodSpinAngle` snapshot cleanly in `EntityData`; `LobbedAreaProjectile.PublishSensor` uses the
+  strictly convex CA collision hull in lockstep with `MassOrbTextures.ForShape` bilinear-feathered grain textures
+  (3 tests in `ClodShapeTests`).
+- [x] Remaining animation polish pass:
+  - Fixed missing arm while hanging (`SpriteSkin.OrderLayers` promotes front-side `InFront` layers over head/scarf,
+    `CharacterAnimator.Update` honors base movement clip `InFront` windows, `hang.json` promotes `arm_l_upper`).
+  - Added `BlockGrabAction.Throw` (`SettleClip` on `blockgrab.json`), `BlockPlaceAction.Seed` (`AnimationVariant` +
+    `AnimationProgress` on `BlockPlaceAction`), `WallJumpInward` (`WallJumpingState` inward hold branch), and
+    `Grabbed` (`GrabbedState` dedicated silhouette) with clips on both `biped_rabbit` and `biped`.
+  - De-cloned climb family (`ledgepull.json` with dedicated leg-pull-up tuck, `mantle.json`, `arcjump.json` on both rigs).
+  - Added render-only `TrainingDummySprite` hit wobble/squash on `TutorialComboDummy`, `TutorialShieldDummy` (including
+    clank recoil), and `TutorialThrowDummy`; updated `SnapperFigure`/`SnapperPlant` so `WindUp` and `Bite` follow the
+    locked aim angle across 16 cached angle buckets.
+  - Polished combat silhouettes & static clips (`GroundSlash1–3` `OffRegionWeight = 0.35`, sharper coil/snap on
+    `GroundSlash1` & `DashSlash`, `AirWhipKick` peak leg stretch, motion on `duckunder.json` & `grab_hold.json`) and
+    added block-peel strain shift/jitter/tether visuals in `PullPointEntity.Telegraph` (`AnimationPolishTests`).
+- [x] Ledge pull into tunnel & 2-high spaces (ceiling-aware gate height, polyline ceiling clamp, full-body mouth
+  completion inset, tunnel-mouth rise catch in Affordances.CeilingOverLip / LedgeStates / PathTracker; 15 tunnel tests
+  in LedgePullTunnelTests).
+- [x] Crouch slash robustness when holding down (aligned StandingState/CrouchedState with GroundedForActions => true
+  and ctx.Legs, made EnvironmentContext.GroundedForActions & DashState.Airborne trust CurrentMovement, switched
+  CrouchSlash from stale PreviousState(0) to CurrentMovement, raised CrouchSlash PassivePriority to 52, gated
+  GroundSlash2/3 off intentional crouch).
+- [x] Audio batch: GuardRaise shield sound (guard_raise_01..02.ogg), restored original tile_place_01.ogg, heavier
+  bronze guard_parry_01..03.ogg, layered body thud on grab_latch_01..02.ogg, plant SFX (SeedPlant, SpitterFire,
+  ShotBurst, SnapperBite, SiegeCharge loop, SiegeBlast explosions), and heavy swing SFX timing delay via
+  SwingTriggerSeconds (Stab @ 135ms, AirHammer @ 150ms, DownAirSlash @ 132ms).
+- [x] Hit feel pass (N & O): body-damage + sweet-spot/PerfectCharge hitstop tiers (3f/5f/8f/12f/15f), render-only
+  victim freeze-shake along LastHitDir, directional camera shake & micro-zoom punch in GetDrawTransform, held-block
+  asymmetric hitstop & shield/guard-break VFX, armored-hit feedback (2f symmetric freeze + bronze spark + ClankMetal),
+  Perfect Parry shake/zoom, GroundSlash1-3 grounded micro-step, hitstop-synced HitFlash & camera decay, differentiated
+  SparkVfxEngine ramps + 1-2f dark impact cores, delayed HUD damage-chunk bar & hit shake (HudHealthBarTracker),
+  dramatic KO punctuation (PresentationKind.PlayerKo + KoSlowMoController), and hit-recoil pose on all combat hits
+  (HitRecoilDriver).
+- [x] Clod auto-throw on breakout rework: auto-throws in mouse direction on breakout with mass- and mouse-velocity-
+  modulated launch speed (clamped so max mouse speed attains a ~20-block large-clod arc), 10-frame (0.167s)
+  post-release terrain intangibility (including frame-0 Body.IgnoreTiles fix), and shrunk GrabReach (56f).
+- [x] Animation audit Sections 1, 3, & 4: re-authored frame-0 snap hitstun.json on biped & biped_rabbit + frame-0
+  hard snap & hitstop ClipTime freeze in CharacterAnimator; retimed dashslash/crouchslash/guardretaliate to FrameData;
+  fixed Loop: false on airslash1/airslash2/airturnslash/grabbedslash + airslash1 t=0; added knee bounds [0, 3.05] to
+  biped_rabbit; added missing com anchors to 9 clips on both rigs; switched BindGame to SampleSmooth; wired
+  ClipTimeMode.Progress for ParkourDriver & DropdownState; routed remaining AnimSolverConfig.Current reads through
+  _frame.Solver; added StairsDriver (StairsPhaseRateSlew) and AirborneDriver SoftGroundContactConstraint for jump
+  takeoff; cleaned stale lean comments & Animation/MAP.md; resolved ActionOverlayTests.ActionEnd_FadesOut_FromLastPose
+  (OverlayStack.WeightEps = 0.02f) and AnimSolverTests.Solver_AngleCorrections_StayBoundedAndDecay_InSteadyLocomotion.
+
 ## Moved 2026-11-10 (audited against the code and git history)
 - [x] 2026-11-10 (06e93f3): wind boss (todo A) - StormcallerEnemy on the "stormcaller" stage. Rooted at the right end
   of a hall; 15 s SHELTER phase (lane-based leftward gale that tiles block but gusts wear down, ice fields, wind

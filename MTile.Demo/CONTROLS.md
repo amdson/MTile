@@ -33,7 +33,9 @@ mode flag is given). Any bare argument is taken as a clip name for the editor.
 ```bash
 # Animation editor (default mode)
 dotnet run --project MTile.Demo                          # open on the first clip (rig: biped)
-dotnet run --project MTile.Demo -- walk                  # open a clip by name
+dotnet run --project MTile.Demo -- walk                  # open a clip by name (auto-falls back to SkeletonDrafts/)
+dotnet run --project MTile.Demo -- --drafts              # open directly on the Drafts clip pool
+dotnet run --project MTile.Demo -- gs1_sharp             # open a draft clip directly by name
 dotnet run --project MTile.Demo -- --rig biped           # edit the biped clip pool (the default)
 dotnet run --project MTile.Demo -- walk --usebind rabbit
 
@@ -61,7 +63,8 @@ dotnet run --project MTile.Demo -- --ref parkour
 
 | Flag | Modes it applies to | Meaning |
 |---|---|---|
-| `<clip>` (bare arg) | editor | Clip name to open (sidebar jumps there). Ignored by other modes |
+| `<clip>` (bare arg) | editor | Clip name to open (sidebar jumps there). Checks `SkeletonStates/<rig>/` first and automatically falls back to `SkeletonDrafts/<rig>/`. Ignored by other modes |
+| `--drafts` | editor | Start on the `SkeletonDrafts/<rig>/` clip pool instead of `SkeletonStates/<rig>/` |
 | `--rig <name>` | editor, `--bind` | Rig from `Skeletons/<name>.json`, default `biped_rabbit`. **Editor**: also selects the clip pool `SkeletonStates/<name>/`; Ctrl-S rig edits write back to that rig's own file. **Bind editor**: default is the binding's `Skeleton` field (then `biped`); passing a *different* rig re-targets the binding — bones match by name, new bones start at rest, Ctrl-S persists the new rig name. Other modes ignore it (viewer/ref are biped-tied) |
 | `--usebind <binding>` | editor | Superimpose a sprite skin on the rig through scrub/playback. The skin bakes against the **binding's** own `Skeleton` rig; keys: `G` sprite, `W` wireframe, `X` skeleton |
 | `--bind <name\|png\|json>` | mode flag | Open the sprite bind editor. A bare name resolves `SpriteBindings/<name>.json` first (multi-image bindings have no single PNG); a `.png` argument is how a brand-new binding is created |
@@ -73,6 +76,7 @@ dotnet run --project MTile.Demo -- --ref parkour
 
 Screenshot env vars (dev captures; the window renders a few frames, saves a PNG, and
 exits): `MTILE_SHOT=<path>` works in **every** mode. Modifiers — editor:
+`MTILE_SHOT_T=<0..1>` (scrub to normalized time before capture), `MTILE_SHOT_AIM=<deg>` (preview aim angle `-180..+180`), `MTILE_SHOT_SELECT=<effect>` (preselect a clip VFX binding), `MTILE_VFX_STYLE=clipsheet|sprites|sparks`,
 `MTILE_SHOT_HELP`, `MTILE_SHOT_WIRE`, `MTILE_SHOT_NOSKEL`, `MTILE_SHOT_BODY`; bind editor:
 `MTILE_SHOT_PREVIEW`, `MTILE_SHOT_CLIP=<clip>`, `MTILE_SHOT_LAYER=<layer>`;
 take viewer: `MTILE_SHOT_HELP`, `MTILE_SHOT_FRAME=<n>`.
@@ -87,16 +91,11 @@ unchanged MonoGame drawing, and every gesture on it works exactly as before.
 
 - **Menu bar** — File / Clip / Edit / Scene / View, plus the live status on the right
   (clip, playhead state, unsaved markers). Every item has a keyboard equivalent.
-- **Clips** (left) — the animation list grouped by `Type`, with a filter box and each
-  entry's keyframe count. The selected clip is highlighted and scrolled into view.
-- **Canvas** (center) — the rig at the current timeline position. Bright = an editable
-  keyframe is active; dimmed = an interpolated (non-editable) frame.
-- **Clip properties** (right) — type, duration, loop, region, reference arc, motion
-  source, the current edit mode and endpoint/effect selection, and the wrapped warnings
-  (guide hint, loop-seam mismatch).
-- **Timeline** (bottom) — play/sample/delete buttons, the track with keyframe **bars**,
-  the orange **playhead**, and the draggable annotation rows — one per contact span (with its
-  weight curve drawn inside) and one per attachment, each with its own label and numbers.
+- **Clips** (left) — pinned `[States | Drafts]` pool switcher (`SkeletonStates/<rig>/` vs `SkeletonDrafts/<rig>/`) with clip counts, unsaved indicators, and filter box above a scrollable clip list grouped by `Type`. `Ctrl+S` saves each pool strictly back to its own directory (drafts never overwrite `SkeletonStates/`).
+- **Canvas** (center) — the rig at the current timeline position, with all clip-authored VFX attachments rendered through the real `SpriteAttachmentRenderer` (plus a 3-handle Move/Rotate/Scale gizmo on the selected `[VFX]` attachment and a preview aim ray when the clip has an `"aim"` driver or `AimSpan`). Bright = an editable keyframe is active; dimmed = an interpolated frame.
+- **Clip properties** (top right) — type, duration, loop, region, edit mode, IK drag, and wrapped warnings (guide hint, loop-seam mismatch).
+- **Bindings & Scene** (bottom right) — collapsible **Bindings** panel with pure preview controls (`VfxStyle`, `Aim°` slider), a scannable list of every clip binding (`[VFX]`, `[Aim]`, `[Contact]`, `[InFront]`, `[Driver]`), `+ Add` popup, inline inspector (including live `vfx.json` asset editing + `Reload sheets` + `Save vfx.json`), above the collapsible **Scene** panel.
+- **Timeline** (bottom) — play/sample/delete buttons, clip duration and normalized scrub time, keyframe **bars**, orange **playhead**, and clip-owned `Contacts`, `Attachments`, `Aims` (gold), and `InFront` (lavender) bars.
 
 Single-letter shortcuts are suppressed while a text field has focus (the name prompt,
 the clip filter), and a click that lands on a panel never reaches the canvas.
@@ -230,3 +229,15 @@ line inside the span; sliding the span carries it along, and dragging an end cla
 inside, so it can never describe a trail outside the blade's own window. **Ctrl+S** saves. Space previews the moving trail;
 scrubbing previews a single blade frame. See [KNIFE_ATTACHMENTS.md](../Plans/KNIFE_ATTACHMENTS.md)
 for orientation, JSON fields, and shared PNG strip assets.
+
+### Draft clips, unified Bindings & direct VFX gizmo
+
+- **Drafts pool**: Click **Drafts (N)** at the top of the **Clips** panel (or pass `--drafts` or a draft clip name on the CLI) to browse, view, edit, and save clips in `SkeletonDrafts/<rig>/`. Each pool tracks its own dirty state and saves strictly back to its own directory on `Ctrl+S`.
+- **Bindings panel**: Lists every authored attribute on the active clip (`[VFX]` attachments, `[Aim]` spans, `[Contact]` spans, `[InFront]` draw-order windows, and `[Driver]` frames like `aim_pivot <- aim`). Click any row to select and inspect it inline, or click **+ Add** to add a new binding.
+- **Preview controls**: `VfxStyle` (or **Shift+\\**) cycles **Clipsheet → Sprites → Sparks** live through the real `SpriteAttachmentRenderer` + `VfxPlayer`. The **Aim°** slider (`-180°..+180°`, with `0 deg` reset) is a pure preview parameter that drives `Driver: "aim"` frames (such as `aim_pivot`) and draws a preview aim ray in the viewport.
+- **Direct VFX canvas gizmo**: Whenever a `[VFX]` attachment is selected, a 3-handle gizmo appears at its evaluated canvas origin (works even on interpolated frames):
+  - **Center diamond (cyan)** — drag to move `OffsetX` / `OffsetY` 1:1 in the anchor bone's local frame (invariant to zoom, facing, and `Aim°`).
+  - **Outer circle (amber, 44 px along `+X`)** — drag around the origin to rotate `Rotation` 1:1.
+  - **Perpendicular square (green, 38 px)** — drag radially to scale `Scale` (`0.05..8.0`).
+  - **Escape** mid-drag restores the pre-drag transform; **Ctrl+Z** undoes the last gizmo drag.
+- **Live `vfx.json` asset editing**: Selecting any catalog-backed `[VFX]` attachment opens a collapsible `vfx.json: <resolvedKey>` section to live-edit `PixelSize`, `Asset Off`, `Seconds`, `ArtFwd`, `Glow`, and `Align` directly on the live renderer. Click **Reload sheets** after editing external `.png` assets, and **Save vfx.json** to surgically update only modified entries in `Assets/AnimationEffects/vfx.json` while preserving comments.

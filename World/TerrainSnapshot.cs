@@ -32,10 +32,14 @@ public sealed class TerrainSnapshot
     public ThornPatches.Data Thorns;
     // ── Block-eater ──
     public Dictionary<(int gtx, int gty), BlockEaterInfection.Cell> BlockEater;
+    // ── Thorn rot ── infected blocks + thorns still rooting
+    public ThornRot.Data Rot;
     // ── Root blight ── zones + doomed cells
     public RootBlight.Data Blight;
+    public (int gtx, int gty)[] FluidActive;   // cells awaiting a fluid re-evaluation (World/Fluids.cs)
     public float SproutClock;
     public int   TerrainFrame;
+    public int   NextSproutOrder;
 }
 
 // Flat capture of the TileSproutGraph: every Pending/Growing node's data. Sprouts
@@ -60,4 +64,6 @@ public struct SproutNodeData
     public float            RequestTime;
     public byte             Owner;
     public SproutSource     Source;
+    public int              PlaceOrder;
+    public SproutFaces      DeferredSolidFaces;
 }

@@ -145,6 +145,17 @@ swipe (forward, or 50° up / down), so the charge → stab hand-off and the aim 
 dotnet run --project MTile.Demo --no-build -- --scenario stab-up --rig biped --strip .probe/stab/stab-up.png --start 47 --end 70 --frames 12 --columns 12 --size 200
 ```
 
+`--scenario swing[-air][-crouch][-hit] --aim <deg>` clicks every 20 frames from frame 10 with the
+cursor held `<deg>` above the facing direction (negative = below), and draws the slash's swing
+sheet as the game does, lingering tail included - the way to check a `vfx.json` slash entry at
+every angle. `-hit` puts a victim in reach so the combo chains; `swing-air --aim -90` is the
+down-air chop. `--vfx sparks|sprites|clipsheet` overrides `configs/game_config.json`'s style
+(only sheet styles draw here).
+
+```bash
+dotnet run --project MTile.Demo --no-build -- --scenario swing --rig biped --aim 50 --strip .probe/swing-50.png --start 15 --end 26 --frames 12 --columns 12 --size 200
+```
+
 More scripted scenarios on the same flat stage: `guard[-up|-down|-sweep]` (Shift held, cursor
 forward / 50° up / down / sweeping down→up over frames 20–80; the shield arc is drawn),
 `grab[-up|-down]` (the victim starts in latch range and is carried toward the cursor),

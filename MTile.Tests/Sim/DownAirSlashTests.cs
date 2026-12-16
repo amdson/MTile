@@ -275,10 +275,11 @@ public class DownAirSlashTests(ITestOutputHelper output)
 
         Assert.True(dive > hover * 1.05f,
             $"A committed dive should hit harder than a hover; hover = {hover:F0}, dive = {dive:F0}.");
-        // Undamped this ratio was 1.89 at only 480 px/s of fall and kept climbing with
-        // height; 1.55 is comfortably above the ~1.28 the 0.3 share produces and well
-        // below anything the unbounded form reaches.
-        Assert.True(dive < hover * 1.55f,
+        // Undamped this ratio was 1.89+ at only 480 px/s of fall and kept climbing with
+        // height; 1.65 is comfortably above the ~1.58 pure-knockback ratio (once both hover
+        // and dive enter hitstop hold, hover no longer picks up 1f of free-fall gravity) and
+        // well below anything the unbounded form reaches.
+        Assert.True(dive < hover * 1.65f,
             $"Fall speed must not dominate down-air knockback; hover = {hover:F0}, dive = {dive:F0}, "
             + $"ratio = {dive / hover:F2}. Check DownAirSlash.StrikeBodyVelocityShare.");
     }

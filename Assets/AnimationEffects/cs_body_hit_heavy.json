@@ -1,0 +1,131 @@
+{
+ "frames": [
+  {
+   "filename": "cs_body_hit_heavy 0",
+   "frame": {
+    "x": 1,
+    "y": 1,
+    "w": 120,
+    "h": 155
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 48,
+    "y": 79,
+    "w": 120,
+    "h": 155
+   },
+   "sourceSize": {
+    "w": 248,
+    "h": 312
+   },
+   "duration": 25
+  },
+  {
+   "filename": "cs_body_hit_heavy 1",
+   "frame": {
+    "x": 122,
+    "y": 1,
+    "w": 192,
+    "h": 245
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 52,
+    "y": 34,
+    "w": 192,
+    "h": 245
+   },
+   "sourceSize": {
+    "w": 248,
+    "h": 312
+   },
+   "duration": 75
+  },
+  {
+   "filename": "cs_body_hit_heavy 2",
+   "frame": {
+    "x": 315,
+    "y": 1,
+    "w": 221,
+    "h": 269
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 27,
+    "y": 22,
+    "w": 221,
+    "h": 269
+   },
+   "sourceSize": {
+    "w": 248,
+    "h": 312
+   },
+   "duration": 65
+  },
+  {
+   "filename": "cs_body_hit_heavy 3",
+   "frame": {
+    "x": 537,
+    "y": 1,
+    "w": 132,
+    "h": 146
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 106,
+    "y": 86,
+    "w": 132,
+    "h": 146
+   },
+   "sourceSize": {
+    "w": 248,
+    "h": 312
+   },
+   "duration": 50
+  }
+ ],
+ "meta": {
+  "app": "scripts/build-clipsheet-vfx.py",
+  "image": "cs_body_hit_heavy.png",
+  "format": "RGBA8888",
+  "size": {
+   "w": 670,
+   "h": 271
+  },
+  "scale": "1",
+  "frameTags": [
+   {
+    "name": "cs_body_hit_heavy",
+    "from": 0,
+    "to": 3,
+    "direction": "forward"
+   }
+  ],
+  "slices": [
+   {
+    "name": "pivot",
+    "color": "#0000ffff",
+    "keys": [
+     {
+      "frame": 0,
+      "bounds": {
+       "x": 94,
+       "y": 156,
+       "w": 1,
+       "h": 1
+      },
+      "pivot": {
+       "x": 0,
+       "y": 0
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

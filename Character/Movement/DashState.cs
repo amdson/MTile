@@ -48,7 +48,7 @@ public class DashState : MovementState
     // movement selection, ctx.CurrentMovement from the action side (Guard).
     public static bool Airborne(EnvironmentContext ctx, MovementState current)
         => LaunchDriving(current)
-        || !(ctx.TryGetGround(out _) || current?.GroundedForActions == true);
+        || (current != null ? !current.GroundedForActions : !ctx.TryGetGround(out _));
 
     private static bool LaunchDriving(MovementState s)
         => s is DashState or JumpingState or RunningJumpState or DoubleJumpingState
@@ -69,7 +69,13 @@ public class DashState : MovementState
     public override bool CheckConditions(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)
     {
         if (vars.TimeInState >= Duration) return false;
-        if (abilities.Combat.HitstunActive || abilities.Combat.StunActive) return false;
+        // Ordinary hitstun can be dashed OUT of (CheckPreConditions), so only a fresh
+        // hit landing on or after EntryFrame interrupts an in-progress dash. Stun,
+        // tumble launch, and guard-recoil lock always abort immediately.
+        bool freshHit = abilities.Combat.HitstunActive && abilities.Combat.LastHitFrame >= vars.EntryFrame;
+        if (freshHit || abilities.Combat.StunActive || abilities.Combat.GuardRecoilJumpLocked
+            || TumbleState.Tumbling(abilities.Combat))
+            return false;
         // Touching down after the launch ends it — a down-dash into the floor shouldn't
         // keep pressing the body into it.
         if (vars.TimeInState > 2f * ctx.Dt && ctx.TryGetGround(out _) && ctx.Body.Velocity.Y >= 0f)
@@ -80,6 +86,7 @@ public class DashState : MovementState
     public override void Enter(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)
     {
         vars.TimeInState = 0f;
+        vars.EntryFrame  = ctx.CurrentFrame;
         ctx.Intents.Consume(IntentType.Dash, ctx.CurrentFrame, ctx.DashBufferFrames);
         // The chord's Space press belongs to the dash: a ground take-off already spent
         // it on the jump; mid-air it must not linger and double-jump (or wall-jump)

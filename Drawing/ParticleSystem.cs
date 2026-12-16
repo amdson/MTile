@@ -45,6 +45,7 @@ public sealed class ParticleSystem
 
     public int Count    => _count;
     public int Capacity => _pool.Length;
+    internal ReadOnlySpan<Particle> Active => new(_pool, 0, _count);
 
     public ParticleSystem(int capacity = 1024)
     {

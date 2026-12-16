@@ -25,9 +25,10 @@ namespace MTile;
 //      the same shape by flowing instead of by scoring cells and top-K'ing them.
 //      In mid-air there is nothing to support a sprout, so the mass seeks terrain or
 //      dies out — a clod that bursts on a player leaves no mound hanging in the sky.
-//   2. One-shot area damage is published — a core hit at the center (the body actually
-//      struck) plus radial segments around it, similar to StickyGrenade, so anything
-//      caught in the splash takes a hit too.
+//   2. One-shot damage is published — a core hit at the center (the body actually
+//      struck). The charge-lob adds radial segments around it, similar to StickyGrenade,
+//      so anything caught in its splash takes a hit too; a grabbed clod does not (no
+//      splash since 2026-12-15 — it hurts only what it touches).
 //
 // TRACKING PHASE (block grab, §4.7). A grab's ball is born at rest where the blocks
 // were, following its PullPointEntity with a critically damped, speed-capped tracker —
@@ -65,6 +66,20 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
     // The core LAUNCHES (tumble, no dash-out, tech to escape) — GroundSlash3's decay:
     // Δv 280 bleeds out over ~112 px. The ring stays a plain shove.
     private const float CoreLaunchDecay    = 350f;
+    // ── Grabbed clods (HarvestBlocks > 0) ────────────────────────────────────────
+    // A clod hits with its core only — no splash ring (2026-12-15: the 48 px ring tagged
+    // players who had jumped clear of the clod's path). How hard the core lands depends
+    // on the clod's size (ClodSize vs MovementConfig.GrabClodLaunchMinBlocks):
+    //   big   — launches. Stun lengths cut ~40% (2026-12-15): hitstun was the derived
+    //           0.70 s cap (Δv 280 · HitstunSecondsPerDv = 0.82, capped) and is now an
+    //           authored 0.42 s; the launch decays at CoreLaunchDecay / 0.6, so its
+    //           helpless tumble is 60% as long (Δv 280 at LaunchDecayScale 0.5: 1.6 s → 0.96 s).
+    //   small — a plain shove at SmallClodKnockbackScale of the core's, poke hitstun,
+    //           no launch.
+    private const float BigClodHitstunSeconds   = 0.42f;
+    private const float BigClodLaunchDecay      = CoreLaunchDecay / 0.6f;
+    private const float SmallClodHitstunSeconds = 0.25f;
+    private const float SmallClodKnockbackScale = 0.5f;
     // TILE damage of the burst (what it chips off terrain). Flat: a clod's terrain bite
     // doesn't grow with its size — the mound it deposits does.
     private const float ExplosionDamage   = TileDamage.TileMaxHP * 0.8f;
@@ -103,6 +118,14 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
     // Drawn radius at full charge; scales with √(blocks remaining) like the old held orb.
     private const float OrbMaxRadius      = PlayerCharacter.Radius * 0.9f;
     private const float OrbMaxBlocks      = 9f;
+    // Shallow-angle crater-exit grace bounds: no-clip is strictly limited to skimming an
+    // exposed crater rim near _spawnPos at a shallow escape angle, never tunnelling through
+    // a wall, floor, or ceiling.
+    private const float CraterGraceMaxDistTiles = 3.0f;
+    private const float ShallowGrazeMinOutCos   = 0.12f;   // sin(~7°) toward exposed surface
+    private const float ShallowGrazeMaxOutCos   = 0.82f;   // sin(~55°) cap when starting inside solid
+    private const float ShallowGrazeMaxDepth    = 0.65f;   // max tile depth below open edge
+    private const float ShallowGrazeThinDepth   = 0.45f;   // tighter depth cap for 1-tile-thick slabs
 
     private readonly int _hitId;
 
@@ -120,6 +143,12 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
     private int      _charged;
     private float    _carryTime;
     private float    _chaseTime;
+    private Vector2  _spawnPos;
+    private bool     _craterGrace;
+    // Smoothed CA silhouette built from the pulled terrain cells (empty = default round orb)
+    // and deterministic roll angle shared between sensor collision and rendered sprite.
+    private ClodShapeMask _shapeMask;
+    private float         _spinAngle;
     // Sensor contact (OnSensorContact) awaiting its burst on the next update.
     private bool     _contactPending;
     private bool     _contactBody;
@@ -127,16 +156,19 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
 
     public override EntityKind Kind => EntityKind.LobbedArea;
 
-    public bool     Tracking      => _tracking;
-    public EntityId PointId       => _pointId;
-    public int      Budget        => _budget;
-    public int      HarvestBlocks => _harvest;
-    public int      ChargedBlocks => _charged;
-    public TileType TileType      => _tileType;
+    public bool          Tracking       => _tracking;
+    public EntityId      PointId        => _pointId;
+    public int           Budget         => _budget;
+    public int           HarvestBlocks  => _harvest;
+    public int           ChargedBlocks  => _charged;
+    public TileType      TileType       => _tileType;
+    public ClodShapeMask ShapeMask      => _shapeMask;
+    public float         SpinAngle      => _spinAngle;
     // Has this clod burst? Read-only, for tests and probes.
     public bool     Detonated     => _detonated;
     // Touched something and bursts on the next update (pinned at the face if terrain).
     public bool     ContactPending => _contactPending;
+    public Vector2  SpawnPos       => _spawnPos;
 
     // hitId/tileType are immutable (ctor) — recorded so Rehydrate can reconstruct via
     // the ctor. Budget bleeds during a carry; the tracking fields are per-frame state.
@@ -153,6 +185,10 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
         s.ChargedBlocks = _charged;
         s.CarryTime     = _carryTime;
         s.ChaseTime     = _chaseTime;
+        s.SpawnPos      = _spawnPos;
+        s.CraterGrace   = _craterGrace;
+        s.ClodShape     = _shapeMask;
+        s.ClodSpinAngle = _spinAngle;
         s.ContactPending  = _contactPending;
         s.ContactBody     = _contactBody;
         s.ContactVelocity = _contactVel;
@@ -167,37 +203,58 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
         _pointId   = s.LinkedId;
         _harvest   = s.HarvestBlocks;
         _charged   = s.ChargedBlocks;
-        _carryTime = s.CarryTime;
-        _chaseTime = s.ChaseTime;
+        _carryTime   = s.CarryTime;
+        _chaseTime   = s.ChaseTime;
+        _spawnPos    = s.SpawnPos;
+        _craterGrace = s.CraterGrace;
+        if (_shapeMask != s.ClodShape) { _shapeMask = s.ClodShape; _sensorShape = null; }
+        _spinAngle   = s.ClodSpinAngle;
         _contactPending = s.ContactPending;
         _contactBody    = s.ContactBody;
         _contactVel     = s.ContactVelocity;
     }
 
-    public LobbedAreaProjectile(Vector2 pos, Vector2 launchVelocity, int budget, TileType tileType, int hitId, Faction owner)
+    public LobbedAreaProjectile(Vector2 pos, Vector2 launchVelocity, int budget, TileType tileType, int hitId, Faction owner, int charged = 0, ClodShapeMask shape = default)
         : base(new PhysicsBody(Polygon.CreateRegular(BodyRadius, 6), pos), health: 0.1f, lifetime: LifeSeconds, owner: owner)
     {
-        Body.Velocity = launchVelocity;
-        Mass          = 0.8f;
-        GravityScale  = 1f;
+        var cfg          = MovementConfig.Current;
+        Body.IgnoreTiles = true;   // sensor-only from frame 0 so StepSwept never deflects a freshly spawned clod off its crater floor
+        Body.Velocity    = launchVelocity;
+        GravityScale  = cfg.GrabClodGravityScale;
         Color         = Color.Sienna;
         Sprite        = new MassOrbSprite(tileType, Sprites.Ball(BodyRadius).Pose, BodyRadius);
         _budget       = budget;
         _harvest      = budget;
+        _charged      = charged;
         _tileType     = tileType;
         _hitId        = hitId;
+        _spawnPos     = pos;
+        _shapeMask    = shape;
+        Mass          = EntityMassFor(ComputeClodMass(_budget, _tileType, cfg));
+    }
+
+    // An auto-thrown clod: launched ballistically straight from the break-out crater
+    // toward the mouse, with a brief terrain-sensor grace so it clears the crater backing
+    // behind _spawnPos without self-detonating on frame 1 (entities still detonate it).
+    public static LobbedAreaProjectile MakeAutoThrown(
+        Vector2 pos, Vector2 launchVelocity, int blocks, TileType tileType,
+        int hitId, Faction owner, int charged = 0, ClodShapeMask shape = default)
+    {
+        return new LobbedAreaProjectile(pos, launchVelocity, blocks, tileType, hitId, owner, charged, shape)
+        {
+            _craterGrace = true,
+        };
     }
 
     // A block grab's ball: born at rest, weightless, following `point` until detach.
     // `charged` is how many of the harvested tiles were charged — the peel counts them
     // before it breaks the cells, since BreakCell clears the flag.
-    public static LobbedAreaProjectile MakeTracking(Vector2 pos, int blocks, TileType tileType, int hitId, Faction owner, EntityId point, int charged = 0)
+    public static LobbedAreaProjectile MakeTracking(Vector2 pos, int blocks, TileType tileType, int hitId, Faction owner, EntityId point, int charged = 0, ClodShapeMask shape = default)
     {
-        var ball = new LobbedAreaProjectile(pos, Vector2.Zero, blocks, tileType, hitId, owner)
+        var ball = new LobbedAreaProjectile(pos, Vector2.Zero, blocks, tileType, hitId, owner, charged, shape)
         {
             _tracking    = true,
             _pointId     = point,
-            _charged     = charged,
             GravityScale = 0f,
         };
         return ball;
@@ -237,36 +294,273 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
             held = Track(dt, spawner);
             if (Health <= 0f) return;
         }
-        PublishSensor(dt, hitboxes, held);
+
+        var chunks = (spawner as IChunkProvider)?.Chunks;
+        float maxGraceDist = CraterGraceMaxDistTiles * Chunk.TileSize;
+        if (_craterGrace
+            && (Age >= MovementConfig.Current.GrabClodTerrainGraceSeconds
+                || (Body.Position - _spawnPos).LengthSquared() > maxGraceDist * maxGraceDist))
+        {
+            _craterGrace = false;
+        }
+
+        if (!held && !_tracking)
+        {
+            if (_craterGrace)
+            {
+                // Brief shallow-angle crater-exit grace: check the actual swept ray from
+                // the previous position (catching the skipped spawn-frame step too) through
+                // the upcoming step + leading radius. Only shallow-angle surface-lip grazes
+                // are forgiven; driving into any 1-, 2-, or 3-tile wall/floor/ceiling stops
+                // immediately on the near face.
+                if (chunks != null && CheckGraceTerrainHit(chunks, dt, out var stopPos, out bool immediate))
+                {
+                    if (immediate)
+                    {
+                        Body.Position = stopPos;
+                        Detonate(hitboxes, spawner, bodyHit: false);
+                        Body.Velocity = Vector2.Zero;
+                        return;
+                    }
+                    // Still sense enemy bodies along the pre-wall portion of this frame's
+                    // travel so a target standing flush against the wall gets hit first.
+                    _spinAngle = MathHelper.WrapAngle(_spinAngle + (Body.Velocity.X / MathF.Max(2f, DrawRadius)) * dt);
+                    PublishSensor(dt, hitboxes, held: true, sweepOverride: stopPos - Body.Position);
+                    _contactPending = true;
+                    _contactBody    = false;
+                    _contactVel     = Body.Velocity;
+                    Body.Position   = stopPos;
+                    Body.Velocity   = Vector2.Zero;
+                    return;
+                }
+            }
+            else if (LandIfBuried(spawner))
+            {
+                // Outside crater grace, a free clod whose center is inside rock lands NOW
+                // (no age blind spot). CombatSystem.Sense skips touches while buried, so
+                // catching buried centers every frame prevents tunnelling through thin walls
+                // or solidifying terrain.
+                Detonate(hitboxes, spawner, bodyHit: false);
+                Body.Velocity = Vector2.Zero;
+                return;
+            }
+        }
+        _spinAngle = MathHelper.WrapAngle(_spinAngle + (Body.Velocity.X / MathF.Max(2f, DrawRadius)) * dt);
+        PublishSensor(dt, hitboxes, held || _craterGrace);
     }
 
-    // The fuse: a sensor shaped like the drawn orb, swept over the travel the physics
-    // step is about to make (so even a small, fast clod can't skip a tile or a body).
+    // Swept 2D grid DDA during shallow-angle crater grace: marches from `prev` (the clod's
+    // center before last step, or _spawnPos on its first update after the skipped spawn-frame
+    // integration) through `cur + vel * dt + vHat * DrawRadius`. Any solid tile crossed that
+    // does NOT qualify as a shallow surface-lip graze stops the clod flush on its near face.
+    private bool CheckGraceTerrainHit(ChunkMap chunks, float dt, out Vector2 stopPos, out bool immediate)
+    {
+        stopPos   = Body.Position;
+        immediate = false;
+
+        var   cur   = Body.Position;
+        var   vel   = Body.Velocity;
+        float speed = vel.Length();
+        if (speed < 1e-3f)
+        {
+            if (!IsSolidAt(chunks, cur)) return false;
+            stopPos   = FindBackoutPos(chunks, cur, Vector2.Zero);
+            immediate = true;
+            return true;
+        }
+
+        var   vHat    = vel / speed;
+        float r       = DrawRadius;
+        var   prev    = Age <= dt * 1.5f ? _spawnPos : cur - vel * dt;
+        float curDist = MathF.Max(0f, Vector2.Dot(cur - prev, vHat));
+        float totalLen = curDist + speed * dt + r;
+
+        float ts = Chunk.TileSize;
+        int   gx = (int)MathF.Floor(prev.X / ts);
+        int   gy = (int)MathF.Floor(prev.Y / ts);
+
+        int stepX = vHat.X > 1e-6f ? 1 : (vHat.X < -1e-6f ? -1 : 0);
+        int stepY = vHat.Y > 1e-6f ? 1 : (vHat.Y < -1e-6f ? -1 : 0);
+
+        float tDeltaX = stepX != 0 ? ts / MathF.Abs(vHat.X) : float.PositiveInfinity;
+        float tDeltaY = stepY != 0 ? ts / MathF.Abs(vHat.Y) : float.PositiveInfinity;
+
+        float nextBoundX = stepX > 0 ? (gx + 1) * ts : gx * ts;
+        float nextBoundY = stepY > 0 ? (gy + 1) * ts : gy * ts;
+
+        float tMaxX = stepX != 0 ? (nextBoundX - prev.X) / vHat.X : float.PositiveInfinity;
+        float tMaxY = stepY != 0 ? (nextBoundY - prev.Y) / vHat.Y : float.PositiveInfinity;
+        if (tMaxX < 0f) tMaxX = 0f;
+        if (tMaxY < 0f) tMaxY = 0f;
+
+        if (chunks.GetCellState(gx, gy) == TileState.Solid
+            && !IsShallowSurfaceGraze(chunks, gx, gy, 0, 0, prev, vHat))
+        {
+            stopPos   = FindBackoutPos(chunks, prev, vHat);
+            immediate = true;
+            return true;
+        }
+
+        int maxSteps = (int)(totalLen / ts) + 6;
+        for (int iter = 0; iter < maxSteps; iter++)
+        {
+            float s;
+            int ex, ey;
+            if (tMaxX <= tMaxY)
+            {
+                s = tMaxX;
+                if (s > totalLen) break;
+                tMaxX += tDeltaX;
+                gx    += stepX;
+                ex     = -stepX;
+                ey     = 0;
+            }
+            else
+            {
+                s = tMaxY;
+                if (s > totalLen) break;
+                tMaxY += tDeltaY;
+                gy    += stepY;
+                ex     = 0;
+                ey     = -stepY;
+            }
+
+            if (chunks.GetCellState(gx, gy) != TileState.Solid) continue;
+            var hitPoint = prev + vHat * s;
+            if (IsShallowSurfaceGraze(chunks, gx, gy, ex, ey, hitPoint, vHat)) continue;
+
+            float stopDist = MathF.Max(0f, s - r);
+            stopPos        = prev + vHat * stopDist;
+            immediate      = stopDist <= curDist + 1e-3f && curDist > 1e-3f;
+            return true;
+        }
+        return false;
+    }
+
+    // True iff touching solid cell (gx, gy) at `p` while travelling along unit `vHat` is a
+    // shallow-angle graze past an exposed surface rim near _spawnPos. When entering across
+    // cardinal face (ex, ey), only a PERPENDICULAR open surface can qualify — the opposite
+    // face (-ex, -ey) is the far side of a 1-tile wall/floor/ceiling and is never forgiven.
+    private bool IsShallowSurfaceGraze(ChunkMap chunks, int gx, int gy, int ex, int ey, Vector2 p, Vector2 vHat)
+    {
+        float ts      = Chunk.TileSize;
+        float maxDist = CraterGraceMaxDistTiles * ts;
+        if ((p - _spawnPos).LengthSquared() > maxDist * maxDist) return false;
+
+        bool hasEntry = ex != 0 || ey != 0;
+        Span<int> sx = stackalloc int[4] { 0, 1, 0, -1 };
+        Span<int> sy = stackalloc int[4] { -1, 0, 1, 0 };
+
+        for (int k = 0; k < 4; k++)
+        {
+            int dx = sx[k], dy = sy[k];
+            if (hasEntry && (dx * ex + dy * ey) != 0) continue;
+
+            if (chunks.GetCellState(gx + dx, gy + dy) == TileState.Solid) continue;
+
+            float vOut = vHat.X * dx + vHat.Y * dy;
+            if (vOut < ShallowGrazeMinOutCos) continue;
+            if (!hasEntry && vOut > ShallowGrazeMaxOutCos) continue;
+
+            float depth = dx != 0
+                ? (dx > 0 ? (gx + 1) * ts - p.X : p.X - gx * ts)
+                : (dy > 0 ? (gy + 1) * ts - p.Y : p.Y - gy * ts);
+
+            bool backedBySolid = chunks.GetCellState(gx - dx, gy - dy) == TileState.Solid;
+            float maxDepth = (!hasEntry && !backedBySolid)
+                ? ShallowGrazeThinDepth * ts
+                : ShallowGrazeMaxDepth * ts;
+            if (depth <= maxDepth) return true;
+        }
+        return false;
+    }
+
+    // If the clod's center is inside a Solid cell, back it out to the first open point along
+    // its incoming velocity (or toward _spawnPos as fallback) and report true.
+    private bool LandIfBuried(IEntitySpawner spawner)
+    {
+        var chunks = (spawner as IChunkProvider)?.Chunks;
+        if (chunks == null || !IsSolidAt(chunks, Body.Position)) return false;
+        var   vel  = Body.Velocity;
+        float spd  = vel.Length();
+        var   vHat = spd > 1e-3f ? vel / spd : Vector2.Zero;
+        Body.Position = FindBackoutPos(chunks, Body.Position, vHat);
+        return true;
+    }
+
+    private Vector2 FindBackoutPos(ChunkMap chunks, Vector2 from, Vector2 vHat)
+    {
+        if (vHat.LengthSquared() > 0.5f)
+        {
+            float maxBack = MathF.Max(Chunk.TileSize * 2f, Body.Velocity.Length() * Simulation.FixedDt + Chunk.TileSize);
+            for (float s = 1f; s <= maxBack; s += 1f)
+            {
+                var p = from - vHat * s;
+                if (!IsSolidAt(chunks, p)) return p;
+            }
+        }
+        var   back = _spawnPos - from;
+        float len  = MathF.Min(back.Length(), 64f);
+        if (len > 1e-3f)
+        {
+            var step = back / back.Length();
+            for (float s = 1f; s <= len; s += 1f)
+            {
+                var p = from + step * s;
+                if (!IsSolidAt(chunks, p)) return p;
+            }
+        }
+        return from;
+    }
+
+    private static bool IsSolidAt(ChunkMap chunks, Vector2 p)
+        => chunks.GetCellState((int)MathF.Floor(p.X / Chunk.TileSize),
+                               (int)MathF.Floor(p.Y / Chunk.TileSize)) == TileState.Solid;
+
+    // The fuse: a sensor shaped like the drawn clod (CA convex hull when pulled from
+    // blocks, regular 12-gon otherwise), swept over the travel the physics step is about
+    // to make (so even a small, fast clod can't skip a tile or a body).
     // CombatSystem applies the faction / team / co-op gates, so a thrower never sets off
     // their own throw and a clod passes a co-op teammate. A HELD clod senses bodies only
     // — it scrapes through terrain while the player is still aiming it; thrown (chasing
     // or free) it senses both.
-    private void PublishSensor(float dt, HitboxWorld hitboxes, bool held)
+    private void PublishSensor(float dt, HitboxWorld hitboxes, bool held, Vector2? sweepOverride = null)
     {
         if (hitboxes == null) return;
         float r = DrawRadius;
         var   p = Body.Position;
-        // The orb's outline: a regular polygon on the drawn radius (vertices at the
-        // compass points, so it reaches exactly r straight down/up/sideways). Rebuilt
-        // only when the radius changes; derived from the budget, so not snapshot state.
+        // Rebuilt only when radius changes or shape restores; derived from (_shapeMask, DrawRadius).
         if (_sensorShape == null || _sensorShapeRadius != r)
         {
-            _sensorShape       = Polygon.CreateRegular(r, SensorSides);
+            _sensorShape = _shapeMask.IsEmpty
+                ? Polygon.CreateRegular(r, SensorSides)
+                : ClodShape.BuildCollisionPolygon(in _shapeMask, r, SensorSides);
             _sensorShapeRadius = r;
         }
+        var bounds = _sensorShape.GetBoundingBox(p, _spinAngle);
         hitboxes.Publish(new Hitbox(
-            new BoundingBox(p.X - r, p.Y - r, p.X + r, p.Y + r),
+            bounds,
             _hitId, 0f, Vector2.Zero, Faction, Id, Color.Sienna,
-            targets:  held ? HitTargets.EntitiesOnly : HitTargets.All,
-            shape:    _sensorShape,
-            shapePos: p,
-            sweep:    Body.Velocity * dt,
-            sensor:   true));
+            targets:       held ? HitTargets.EntitiesOnly : HitTargets.All,
+            shape:         _sensorShape,
+            shapePos:      p,
+            shapeRotation: _spinAngle,
+            sweep:         sweepOverride ?? (Body.Velocity * dt),
+            sensor:        true));
+    }
+
+    // Read-only accessor for tests verifying collision polygon shape.
+    public Polygon GetCollisionPolygon()
+    {
+        float r = DrawRadius;
+        if (_sensorShape == null || _sensorShapeRadius != r)
+        {
+            _sensorShape = _shapeMask.IsEmpty
+                ? Polygon.CreateRegular(r, SensorSides)
+                : ClodShape.BuildCollisionPolygon(in _shapeMask, r, SensorSides);
+            _sensorShapeRadius = r;
+        }
+        return _sensorShape;
     }
 
     private const int SensorSides = 12;
@@ -278,7 +572,18 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
     // the face; a body touch keeps it flying into the body it reached.
     public void OnSensorContact(in Hitbox sensor, in SensorContact contact)
     {
-        if (_detonated || _contactPending) return;
+        if (_detonated) return;
+        // Allow an earlier body hit along the pre-wall sweep to override a pending
+        // grace-phase terrain pin from the same frame.
+        if (_contactPending)
+        {
+            if (!contact.IsTerrain && !_contactBody)
+            {
+                _contactBody  = true;
+                Body.Position = contact.Center;
+            }
+            return;
+        }
         _contactPending = true;
         _contactBody    = !contact.IsTerrain;
         _contactVel     = Body.Velocity;
@@ -291,7 +596,8 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
 
     // The burst, shared by both fuses so a clod that hits a player reads the same as
     // one that hits the ground: the mound goes in at the site, the core hit lands on
-    // whatever is at the center, and the radial segments catch everything around it.
+    // whatever is at the center, and the radial segments chip the terrain around it
+    // (and, for the charge-lob only, catch the bodies around it too).
     private void Detonate(HitboxWorld hitboxes, IEntitySpawner spawner, bool bodyHit)
     {
         // Charged tiles in the clod scale the whole burst, uncapped: a clod packed
@@ -327,10 +633,15 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
                                 owner: BlockOwnership.OwnerFor(Faction));
         }
 
-        // 2) AOE damage — a core hit plus the radial-shove segments StickyGrenade uses.
-        // All of it shares _hitId, so CombatSystem's (HitId, Target) dedupe gives each
-        // victim exactly one hit: the body at the center takes the core, everyone else
-        // takes their segment.
+        // 2) Damage. A grabbed clod hits with its core alone — what the clod itself
+        // touches — sized as a launcher or a shove by ClodSize. The charge-lob keeps its
+        // area burst: the core plus the radial-shove segments StickyGrenade uses, all on
+        // _hitId so CombatSystem's (HitId, Target) dedupe gives each victim one hit.
+        bool  isClod     = _harvest > 0;
+        bool  launches   = !isClod || ClodSize(_budget, charged) >= MovementConfig.Current.GrabClodLaunchMinBlocks;
+        float coreKb     = CoreKnockback * kbMul * (launches ? 1f : SmallClodKnockbackScale);
+        float coreDecay  = !launches ? 0f : isClod ? BigClodLaunchDecay : CoreLaunchDecay;
+        float coreStun   = !isClod ? -1f : launches ? BigClodHitstunSeconds : SmallClodHitstunSeconds;
         if (hitboxes != null)
         {
             var center = Body.Position;
@@ -350,19 +661,23 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
             hitboxes.Publish(new Hitbox(
                 new BoundingBox(center.X - core, center.Y - core, center.X + core, center.Y + core),
                 _hitId, ExplosionDamage * dmgMul,
-                coreDir * (CoreKnockback * kbMul),
+                coreDir * coreKb,
                 Faction, Id, Color.Goldenrod,
                 targets: charged > 0 ? HitTargets.All : HitTargets.EntitiesOnly,
                 bodyDamage: bodyDmg,
                 origin: center,
-                launchDecay: CoreLaunchDecay,
+                launchDecay: coreDecay,
+                hitstunSecondsOverride: coreStun,
                 hitstopSecondsOverride: BurstHitstopSeconds));
 
             // The ring grows with the charge, and the segments grow with it — the boxes
             // are spaced 2πR/N apart, so scaling R alone would just open gaps in the
             // blast and let bodies stand between the segments of a bigger explosion.
+            // A grabbed clod's ring is TilesOnly: it still chips the terrain around the
+            // landing exactly as before, but no longer reaches bodies.
             float ringRadius = ExplosionRadius * radMul;
             float segHalf    = SegmentHalfSize * radMul;
+            var   ringTargets = isClod ? HitTargets.TilesOnly : HitTargets.All;
             for (int i = 0; i < ExplosionSegments; i++)
             {
                 float angle = i * MathHelper.TwoPi / ExplosionSegments;
@@ -375,6 +690,7 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
                     region, _hitId, ExplosionDamage * dmgMul,
                     dir * (ExplosionKnockback * kbMul),
                     Faction, Id, Color.Goldenrod,
+                    targets: ringTargets,
                     bodyDamage: bodyDmg,
                     origin: center,
                     hitstopSecondsOverride: BurstHitstopSeconds));
@@ -393,14 +709,75 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
     // carry that bled the budget below the charge still pays the charge in full. See
     // the constants for the curve.
     public static float BodyDamage(int blocks, int charged)
+        => BodyDamagePerBlock * ClodSize(blocks, charged) * (1f + ChargedBodyMul * charged);
+
+    // A clod's size in plain-block units — the additive half of BodyDamage, and what
+    // MovementConfig.GrabClodLaunchMinBlocks is compared against (a charged block
+    // counts ChargedBlockWeight plain ones).
+    public static float ClodSize(int blocks, int charged)
+        => Math.Max(0, blocks - charged) + ChargedBlockWeight * charged;
+
+    // Clod mass + zone-of-control model.
+    // Mass = max(1, blocks) * PeelWeight(tileType). Within GrabControlZoneRadius of
+    // _spawnPos the clod tracks responsively (high accel, zero sag) with velocity
+    // soft-clamped to MaxSpeedForMass; beyond that radius it smoothly transitions over
+    // GrabControlZoneBlend to low mass-limited acceleration + linear drag with mostly
+    // unbounded velocity. On release it enters ballistic flight under GrabClodGravityScale.
+    public float ClodMass           => ComputeClodMass(_budget, _tileType, MovementConfig.Current);
+    public float MaxThrowSpeed      => MaxSpeedForMass(ClodMass, MovementConfig.Current);
+    public float ControlZoneOutsideT => ComputeOutsideT(Body.Position, _spawnPos, MovementConfig.Current);
+    public bool  OutsideControlZone => ControlZoneOutsideT >= 0.5f;
+
+    public static float ComputeClodMass(int blocks, TileType type, MovementConfig cfg)
+        => MathF.Max(1, blocks) * MathF.Max(0.1f, cfg.PeelWeight(type));
+
+    public static float MaxSpeedForMass(float clodMass, MovementConfig cfg)
     {
-        int plain = Math.Max(0, blocks - charged);
-        return BodyDamagePerBlock * (plain + ChargedBlockWeight * charged) * (1f + ChargedBodyMul * charged);
+        float mass    = MathF.Max(0.1f, clodMass);
+        float refMass = MathF.Max(0.1f, cfg.GrabReferenceMass);
+        float scaled  = cfg.GrabBallBaseSpeed * MathF.Pow(refMass / mass, cfg.GrabMassSpeedExponent);
+        float min     = MathF.Min(cfg.GrabBallMinSpeed, cfg.GrabBallMaxSpeed);
+        float max     = MathF.Max(cfg.GrabBallMinSpeed, cfg.GrabBallMaxSpeed);
+        return Math.Clamp(scaled, min, max);
     }
 
-    // One frame of following the pulling point. Velocity-matching (critically damped),
-    // so the ball settles to the point's velocity rather than to Vmax or zero — which
-    // is what makes the detach speed the swipe speed (plan §4.1).
+    public static float OuterAccelForMass(float clodMass, MovementConfig cfg)
+    {
+        float raw = MathF.Max(1f, cfg.GrabArmForce) / MathF.Max(0.1f, clodMass);
+        return cfg.GrabOuterMaxAccel > 0f ? MathF.Min(raw, cfg.GrabOuterMaxAccel) : raw;
+    }
+
+    public static float ComputeOutsideT(Vector2 pos, Vector2 spawnPos, MovementConfig cfg)
+    {
+        float dist   = (pos - spawnPos).Length();
+        float radius = MathF.Max(0f, cfg.GrabControlZoneRadius);
+        float blend  = MathF.Max(1e-3f, cfg.GrabControlZoneBlend);
+        float u      = Math.Clamp((dist - radius) / blend, 0f, 1f);
+        return u * u * (3f - 2f * u);
+    }
+
+    // C¹ soft-clamp on vector magnitude: 1:1 up to 75% of maxSpeed, then smoothly
+    // tanh-saturates onto maxSpeed without a hard corner.
+    private static Vector2 SoftClampSpeed(Vector2 v, float maxSpeed)
+    {
+        if (maxSpeed <= 0f) return Vector2.Zero;
+        float spd = v.Length();
+        if (spd <= 1e-6f) return v;
+        float knee = 0.75f * maxSpeed;
+        if (spd <= knee) return v;
+        float headroom = 0.25f * maxSpeed;
+        float soft     = knee + headroom * MathF.Tanh((spd - knee) / headroom);
+        return v * (soft / spd);
+    }
+
+    private static float EntityMassFor(float clodMass) => MathF.Max(0.4f, clodMass * 0.2f);
+
+    // One frame of following the pulling point.
+    // While held: blends smoothly between responsive in-zone control (high accel, zero
+    // sag, mass-dependent soft speed cap) and low-accel + drag physics outside the zone.
+    // Once released: outside the zone detaches immediately at live velocity; inside the
+    // zone (or T5 born-released at _spawnPos) converges tightly to the clamped throw
+    // speed and detaches into ballistic flight.
     // Returns whether the point is still in the player's hand (the held fuse).
     private bool Track(float dt, IEntitySpawner spawner)
     {
@@ -408,11 +785,9 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
         var point = spawner?.Resolve(_pointId) as PullPointEntity;
         if (point == null || point.IsDead) { Detach(); return false; }
 
-        float smoothTime;
         if (point.Driven)
         {
             // In hand: the budget bleeds with carry time; empty ⇒ the clod is gone.
-            smoothTime = cfg.GrabBallSmoothTime;
             _carryTime += dt;
             float frac = 1f - _carryTime / MathF.Max(1e-3f, cfg.GrabDissipateSeconds);
             // Ceiling, not floor: keep the full count until the bleed has actually
@@ -428,23 +803,99 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
         else
         {
             // Already thrown, just not yet up to speed — both fuses are live here too:
-            // a clod thrown at a wall or a body within the chase window (a quarter
-            // second: point-blank range) must burst there, not phase through.
-            smoothTime = cfg.GrabChaseSmoothTime;
+            // a clod thrown at a wall or a body within the chase window must burst there,
+            // not phase through.
             _chaseTime += dt;
         }
 
-        // Tracker on a copy; only the velocity goes back — physics moves the body.
-        var pos = Body.Position;
-        var vel = Body.Velocity;
-        SmoothPen.CriticallyDampedStep(ref pos, ref vel, point.Body.Position, smoothTime, dt);
-        float speed = vel.Length();
-        if (speed > cfg.GrabBallMaxSpeed) vel *= cfg.GrabBallMaxSpeed / speed;
-        Body.Velocity = vel;
+        float clodMass   = ComputeClodMass(_budget, _tileType, cfg);
+        Mass             = EntityMassFor(clodMass);
+        float inMaxSpeed = MaxSpeedForMass(clodMass, cfg);
+        float outsideT   = ComputeOutsideT(Body.Position, _spawnPos, cfg);
+        var   curVel     = Body.Velocity;
 
-        if (point.Driven) return true;
+        if (point.Driven)
+        {
+            // 1) In-zone velocity: responsive critically-damped tracking, high accel,
+            //    zero gravity sag, soft-clamped to the low mass-dependent max speed.
+            var velIn = curVel;
+            if (outsideT < 1f)
+            {
+                var pos = Body.Position;
+                SmoothPen.CriticallyDampedStep(ref pos, ref velIn, point.Body.Position, cfg.GrabControlSmoothTime, dt);
+                var   dv    = velIn - curVel;
+                float maxDv = MathF.Max(1f, cfg.GrabControlAccel) * dt;
+                float dvLen = dv.Length();
+                if (dvLen > maxDv && dvLen > 1e-6f) dv *= maxDv / dvLen;
+                velIn = SoftClampSpeed(curVel + dv, inMaxSpeed);
+            }
 
-        if ((vel - point.Body.Velocity).Length() < cfg.GrabCatchSpeed
+            // 2) Outside-zone velocity: low mass-limited acceleration + linear drag
+            //    (+ optional held gravity), velocity governed naturally by F=ma & drag.
+            var velOut = curVel;
+            if (outsideT > 0f)
+            {
+                var   toTarget = point.Body.Position - Body.Position;
+                float dist     = toTarget.Length();
+                float outerA   = OuterAccelForMass(clodMass, cfg);
+                float deadband = MathF.Max(1f, cfg.GrabOuterDeadband);
+                float aMag     = dist < deadband ? outerA * (dist / deadband) : outerA;
+                var   accel    = dist > 1e-4f ? (toTarget / dist) * aMag : Vector2.Zero;
+                velOut = curVel + accel * dt;
+                if (cfg.GrabHeldGravityScale > 0f)
+                {
+                    float heldGrav = MathF.Min(Simulation.WorldGravityY * cfg.GrabHeldGravityScale, 0.45f * outerA);
+                    velOut.Y += heldGrav * dt;
+                }
+                float drag = MathF.Max(0f, cfg.GrabOuterDrag);
+                velOut *= MathF.Max(0f, 1f - drag * dt);
+                if (cfg.GrabOuterMaxSpeed > 0f)
+                {
+                    float oSpd = velOut.Length();
+                    if (oSpd > cfg.GrabOuterMaxSpeed) velOut *= cfg.GrabOuterMaxSpeed / oSpd;
+                }
+            }
+
+            Body.Velocity = outsideT <= 0f ? velIn
+                          : outsideT >= 1f ? velOut
+                          : Vector2.Lerp(velIn, velOut, outsideT);
+            return true;
+        }
+
+        // Released while already outside the control zone: enter ballistic flight
+        // immediately with the clod's own built-up velocity.
+        if (outsideT >= 0.5f)
+        {
+            Detach();
+            return false;
+        }
+
+        // Released inside the control zone (or T5 born-released at _spawnPos): fast
+        // chase up to the clamped throw speed, then detach into ballistic flight.
+        // Cap chase speed at min(inMaxSpeed, |pointVel|) so a T5 clod catching up across
+        // a peel gap never overshoots the player's actual swipe velocity.
+        var   targetVel   = point.Body.Velocity;
+        float targetSpeed = targetVel.Length();
+        if (targetSpeed > inMaxSpeed && targetSpeed > 1e-6f)
+        {
+            targetVel  *= inMaxSpeed / targetSpeed;
+            targetSpeed = inMaxSpeed;
+        }
+        float chaseCap = MathF.Max(targetSpeed, MathF.Min(curVel.Length(), inMaxSpeed));
+
+        var chasePos = Body.Position;
+        var chaseVel = curVel;
+        SmoothPen.CriticallyDampedStep(ref chasePos, ref chaseVel, point.Body.Position, cfg.GrabChaseSmoothTime, dt);
+        var   cdv    = chaseVel - curVel;
+        float cMaxDv = MathF.Max(1f, cfg.GrabControlAccel) * dt;
+        float cdvLen = cdv.Length();
+        if (cdvLen > cMaxDv && cdvLen > 1e-6f) cdv *= cMaxDv / cdvLen;
+        chaseVel = SoftClampSpeed(curVel + cdv, inMaxSpeed);
+        float cSpd = chaseVel.Length();
+        if (cSpd > chaseCap && cSpd > 1e-6f) chaseVel *= chaseCap / cSpd;
+        Body.Velocity = chaseVel;
+
+        if ((chaseVel - targetVel).Length() < cfg.GrabCatchSpeed
             || _chaseTime >= cfg.GrabChaseMaxSeconds)
             Detach();
         return false;
@@ -454,24 +905,26 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
     private void Detach()
     {
         _tracking    = false;
-        GravityScale = 1f;
+        GravityScale = MovementConfig.Current.GrabClodGravityScale;
         Age          = 0f;
     }
 
     // Drawn radius, for the sprite and the trail: tracks the blocks left.
     public float DrawRadius => MathF.Max(2f, OrbMaxRadius * MathF.Sqrt(MathF.Min(1f, _budget / OrbMaxBlocks)));
 
-    // Drawn size tracks the blocks left, tinted by material, rolling with its travel —
-    // the held clod and the thrown one are the same object, so they can't disagree.
+    // Drawn size tracks the blocks left, tinted by material, shaped by the pulled blocks'
+    // CA silhouette, rolling in lockstep with the sensor collision polygon.
     public override void SyncSprite()
     {
         base.SyncSprite();
         if (Sprite is not MassOrbSprite orb) return;
-        orb.Radius = DrawRadius;
-        orb.Tint   = _charged > 0
+        orb.Radius    = DrawRadius;
+        orb.ShapeMask = _shapeMask;
+        orb.Tint      = _charged > 0
             ? Color.Lerp(TilePalette.BaseColor(_tileType), Color.White, ChargedTint)
             : TilePalette.BaseColor(_tileType);
-        orb.Spin   = Body.Velocity.X / orb.Radius;   // rolling: ω = v/r, sign from direction
+        orb.Rotation  = _spinAngle;
+        orb.Spin      = 0f;
     }
 }
 

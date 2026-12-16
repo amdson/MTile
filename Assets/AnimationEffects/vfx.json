@@ -1,19 +1,44 @@
 // One-shot effect catalog, read by Drawing/VfxPlayer.cs. Fields: VfxDefinition.
 // Sheet = a <name>.json beside this file (Aseprite export or legacy strip spec).
 {
-  // A body taking a hit (HitFeelSystem.React): the radial knife flower.
+  // A body taking a hit (HitFeelSystem.React): light spiky brush splash vs heavy launcher burst.
+  // fx_hit_light splashes toward -X so AgainstDirection fires it along the knockback dir.
   "body_hit": {
-    "Sheet": "knife_hit", "Seconds": 0.24, "PixelSize": 0.09,
-    "Align": "Random", "ScaleJitter": 0.1
+    "Sheet": "fx_hit_light", "Seconds": 0.165, "PixelSize": 0.075,
+    "Align": "AgainstDirection", "RandomMirror": true, "ScaleJitter": 0.1
   },
-  // A player's attack striking terrain: +X points into the surface, spray kicks back out.
+  "body_hit_heavy": {
+    "Sheet": "fx_hit_heavy", "Seconds": 0.215, "PixelSize": 0.110,
+    "Align": "Direction", "RandomMirror": true, "ScaleJitter": 0.08
+  },
+  // A player's attack striking terrain: +X points into the surface, asymmetric spray kicks back out (-X).
   "terrain_strike": {
-    "Sheet": "knife_hit_wall", "Seconds": 0.26, "PixelSize": 0.09, "Align": "Direction"
+    "Sheet": "fx_terrain_strike", "Seconds": 0.20, "PixelSize": 0.129,
+    "Align": "Direction", "RandomMirror": true
   },
-  // A guard parry: sparks thrown back along the incoming axis, toward the attacker.
+  // A charged guard parry: cross-plume at the guard face, deflection plume thrown toward the attacker (+X).
   "parry": {
-    "Sheet": "fx_wall_sparks", "Seconds": 0.2, "PixelSize": 0.08,
-    "Align": "AgainstDirection", "RandomMirror": true, "Tint": "#d8e6ff", "Glow": 0.5
+    "Sheet": "fx_parry_r7", "Seconds": 0.20, "PixelSize": 0.082,
+    "Align": "Direction", "RandomMirror": true, "Glow": 0.35
+  },
+  // Standard (non-charged) clean guard block: asymmetric deflection plume kicking toward the attacker (+X).
+  "guard_block": {
+    "Sheet": "fx_guard_block", "Seconds": 0.18, "PixelSize": 0.108,
+    "Align": "Direction", "RandomMirror": true
+  },
+  // Late block / guard break (CombatState.LastBlockFrame): spiky-feathered outward puff-burst.
+  "guard_break": {
+    "Sheet": "fx_guard_break", "Seconds": 0.205, "PixelSize": 0.116,
+    "Align": "Random", "RandomMirror": true
+  },
+  // Melee attack-vs-attack clashes (Game1 PresentationKind.Clank): metallic blade vs heavy blunt.
+  "clank_blade": {
+    "Sheet": "fx_clank_blade", "Seconds": 0.18, "PixelSize": 0.115,
+    "Align": "Random", "RandomMirror": true
+  },
+  "clank_blunt": {
+    "Sheet": "fx_clank_blunt", "Seconds": 0.20, "PixelSize": 0.085,
+    "Align": "None", "RandomMirror": true
   },
   // Clip attachments: hang these on a point in the animation editor (Add element ▸
   // Custom…). On a clip the attachment window times the strip; Seconds applies only to
@@ -25,31 +50,86 @@
   "slash_up":   { "Sheet": "fx_slash_up",   "Seconds": 0.25, "PixelSize": 0.065, "Align": "None", "Glow": 0.4 },
   "slash_down": { "Sheet": "fx_slash_down", "Seconds": 0.25, "PixelSize": 0.065, "Align": "None", "Glow": 0.4 },
   // Swing sheets, declared by the attack itself (ActionState.SwingEffect) and drawn through
-  // its Telegraph: flat opaque white, frame picked from the action's own clock. Pivot = the
-  // body centre (crescent: the arc's circle centre; streak: the base of the spike).
-  // slash_crescent: the arc radius is 298 art px; 0.11 makes it 0.7 of a slash's reach at
-  // ArcRadiusScale 1 (1.5 x BaseArcRadius = 47 px) - SlashLikeAction pushes it forward by
-  // the other 0.3 and scales it per variant.
-  "slash_crescent": { "Sheet": "fx_slash_crescent", "PixelSize": 0.11, "Align": "Direction" },
+  // its Telegraph (or stab.json's knife_tip attachment): flat opaque two-tone cel shapes
+  // (#FFFFFF + #B8CDE0), frame picked from the action's own clock.
+  // Default neutral slash uses fx_slash_b (streaked swoosh); original crescent kept as _orig.
+  "slash_crescent": { "Sheet": "fx_slash_b",        "PixelSize": 0.084, "Align": "Direction" },
+  "slash_heavy":    { "Sheet": "fx_slash_heavy",    "PixelSize": 0.114, "Align": "Direction" },
+  "crouch_slash":   { "Sheet": "fx_crouch_slash",   "PixelSize": 0.157, "Align": "Direction" },
+  "down_air_slash": { "Sheet": "fx_down_air_slash", "PixelSize": 0.108, "Align": "Direction", "ArtForward": 90 },
   // stab_streak: hung on the stab clip's knife point (the weapon hand), +X along the blade.
-  // The full spike is 456 art px = 50 world px from the hand at 0.11.
-  "stab_streak":    { "Sheet": "fx_stab_streak",    "PixelSize": 0.11,  "Align": "Direction" },
-  // Candidate sheets for the two swing effects above (gpt-6.1-terra round 2, sources and
-  // prompts in .probe/crescents/round2/). Any entry named <effect>_<x> is a VARIANT of
-  // <effect>: in game, Shift+] steps the slash through them and Shift+[ the stab
-  // (Game1, VfxVariants) - nothing else refers to these names. Sizes follow the same rule
-  // as the original for the slash (arc = 0.7 of the reach); the stab variants carry a burst
-  // at the hand, so they are sized by eye to keep that burst about head-sized.
-  "slash_crescent_a": { "Sheet": "fx_slash_a", "PixelSize": 0.089, "Align": "Direction" },   // comet arc
-  "slash_crescent_b": { "Sheet": "fx_slash_b", "PixelSize": 0.084, "Align": "Direction" },   // streaked swoosh
-  "slash_crescent_c": { "Sheet": "fx_slash_c", "PixelSize": 0.094, "Align": "Direction" },   // dry brush
-  "slash_crescent_d": { "Sheet": "fx_slash_d", "PixelSize": 0.101, "Align": "Direction" },   // jagged cleave
-  "slash_crescent_e": { "Sheet": "fx_slash_e", "PixelSize": 0.091, "Align": "Direction" },   // double arc + echo
-  "stab_streak_a":    { "Sheet": "fx_stab_a",  "PixelSize": 0.06, "Align": "Direction" },   // lance with burst
-  "stab_streak_b":    { "Sheet": "fx_stab_b",  "PixelSize": 0.07, "Align": "Direction" },   // dry brush thrust
-  "stab_streak_c":    { "Sheet": "fx_stab_c",  "PixelSize": 0.065, "Align": "Direction" },   // piercing shock
+  // Default uses fx_stab_v4c (asymmetric calligraphic blade-fin, ~54 world px from the hand).
+  "stab_streak":    { "Sheet": "fx_stab_v4c",       "PixelSize": 0.099, "Align": "Direction" },
+  // back_kick: linear speed-lines from the hip (LineOrigin) detonating at the foot sweet spot.
+  "back_kick":      { "Sheet": "fx_back_kick",      "PixelSize": 0.161, "Align": "Direction" },
+  // air_hammer: twin downward plunge ribbons into a bottom impact shock-crescent.
+  "air_hammer":     { "Sheet": "fx_air_hammer",     "PixelSize": 0.120, "Align": "None" },
+  // pulse_wave: expanding 360° wave of force centred on the caster (PulseAction circle move).
+  "pulse_wave":     { "Sheet": "fx_pulse_wave",     "PixelSize": 0.286, "Align": "None" },
+  // burst_wave: directional explosive force-fan shove ahead of the caster (BurstAction).
+  "burst_wave":     { "Sheet": "fx_burst_wave",     "PixelSize": 0.25,  "Align": "Direction" },
+  // Alternate variants for Shift+] (slash_crescent) and Shift+[ (stab_streak) live cycling.
+  "slash_crescent_orig": { "Sheet": "fx_slash_crescent", "PixelSize": 0.11,  "Align": "Direction" },
+  "slash_crescent_a":    { "Sheet": "fx_slash_a",        "PixelSize": 0.089, "Align": "Direction" },   // comet arc
+  "slash_crescent_c":    { "Sheet": "fx_slash_c",        "PixelSize": 0.094, "Align": "Direction" },   // dry brush
+  "slash_crescent_d":    { "Sheet": "fx_slash_d",        "PixelSize": 0.101, "Align": "Direction" },   // jagged cleave
+  "slash_crescent_e":    { "Sheet": "fx_slash_e",        "PixelSize": 0.091, "Align": "Direction" },   // double arc + echo
+  "stab_streak_orig":    { "Sheet": "fx_stab_streak",    "PixelSize": 0.11,  "Align": "Direction" },
+  "stab_streak_a":       { "Sheet": "fx_stab_a",         "PixelSize": 0.06,  "Align": "Direction" },   // lance with burst
+  "stab_streak_b":       { "Sheet": "fx_stab_b",         "PixelSize": 0.07,  "Align": "Direction" },   // dry brush thrust
+  "stab_streak_c":       { "Sheet": "fx_stab_c",         "PixelSize": 0.065, "Align": "Direction" },   // piercing shock
   // The Spearman's spear, drawn by its telegraph (Spear.Draw) every frame along the live
   // aim, pivot at the tip. Tags: held, charge, lock, thrust, spent, regrow. Drawn
   // pointing up (Codex gpt-6-luna strip, scripts/import-strip.py --anchor tip-up).
-  "spearman_spear": { "Sheet": "spearman_spear", "PixelSize": 0.1, "ArtForward": -90 }
+  "spearman_spear": { "Sheet": "spearman_spear", "PixelSize": 0.1, "ArtForward": -90 },
+
+  // Hand-drawn clipsheet VFX set (VfxRenderStyle.Clipsheet, Shift+\ or MTILE_VFX_STYLE=clipsheet).
+  // Generated from clipsheet.png by scripts/build-clipsheet-vfx.py (inverted white-on-transparent).
+  // The four slash sheets are drawn with the body 14 px behind their pivot (the forward push
+  // SlashLikeAction.Telegraph gives the cel sheets). OffsetX pulls them back so the tails
+  // start at the shoulder instead of the arc hanging in the air ahead of the arm - most
+  // visible on a steep up/down aim - and PixelSize grows to keep the outer edge near the
+  // hitbox reach. Seconds = the sheet's frame durations, which are cut on 60 Hz ticks: the
+  // full crescent is up one frame after the hitbox opens.
+  "clip_slash_crescent": { "Sheet": "cs_slash_crescent", "Seconds": 0.183, "PixelSize": 0.28, "Align": "Direction", "OffsetX": -9 },
+  "clip_slash_heavy":    { "Sheet": "cs_slash_heavy",    "Seconds": 0.20,  "PixelSize": 0.28, "Align": "Direction", "OffsetX": -9 },
+  "clip_crouch_slash":   { "Sheet": "cs_crouch_slash",   "Seconds": 0.183, "PixelSize": 0.25, "Align": "Direction" },
+  "clip_down_air_slash": { "Sheet": "cs_down_air_slash", "Seconds": 0.183, "PixelSize": 0.32, "Align": "Direction", "ArtForward": 90 },
+  "clip_air_hammer":     { "Sheet": "cs_air_hammer",     "PixelSize": 0.25, "Align": "None" },
+  "clip_pulse_wave":     { "Sheet": "cs_pulse_wave",     "PixelSize": 0.286, "Align": "None" },
+  "clip_burst_wave":     { "Sheet": "cs_burst_wave",     "PixelSize": 0.25,  "Align": "Direction" },
+  "clip_stab_streak":    { "Sheet": "cs_stab_streak",    "PixelSize": 0.25, "Align": "Direction" },
+  "clip_back_kick":      { "Sheet": "cs_back_kick",      "PixelSize": 0.25, "Align": "Direction" },
+  "clip_body_hit": {
+    "Sheet": "cs_body_hit", "Seconds": 0.165, "PixelSize": 0.25,
+    "Align": "AgainstDirection", "RandomMirror": true, "ScaleJitter": 0.1
+  },
+  "clip_body_hit_heavy": {
+    "Sheet": "cs_body_hit_heavy", "Seconds": 0.215, "PixelSize": 0.25,
+    "Align": "Direction", "RandomMirror": true, "ScaleJitter": 0.08
+  },
+  "clip_terrain_strike": {
+    "Sheet": "cs_terrain_strike", "Seconds": 0.20, "PixelSize": 0.25,
+    "Align": "Direction", "RandomMirror": true
+  },
+  "clip_guard_block": {
+    "Sheet": "cs_guard_block", "Seconds": 0.18, "PixelSize": 0.25,
+    "Align": "Direction", "RandomMirror": true
+  },
+  "clip_parry": {
+    "Sheet": "cs_parry", "Seconds": 0.20, "PixelSize": 0.25,
+    "Align": "Direction", "RandomMirror": true, "Glow": 0.35
+  },
+  "clip_guard_break": {
+    "Sheet": "cs_guard_break", "Seconds": 0.205, "PixelSize": 0.25,
+    "Align": "Random", "RandomMirror": true
+  },
+  "clip_clank_blade": {
+    "Sheet": "cs_clank_blade", "Seconds": 0.18, "PixelSize": 0.25,
+    "Align": "Random", "RandomMirror": true
+  },
+  "clip_clank_blunt": {
+    "Sheet": "cs_clank_blunt", "Seconds": 0.20, "PixelSize": 0.25,
+    "Align": "None", "RandomMirror": true
+  }
 }

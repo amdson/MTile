@@ -95,6 +95,14 @@ public sealed class BulldogBot : IRemoteInputSource, IAttackPacedBot
     private float _lastDamage;
     private PlayerInput _prev;
 
+    // Plant seeds (PlantSpitterManeuver)? Default BotRoster.PlantsByDefault. Like Disabled,
+    // set before the first Poll.
+    public bool Plants
+    {
+        get => !Disabled.Contains(nameof(PlantSpitterManeuver));
+        set { if (value) Disabled.Remove(nameof(PlantSpitterManeuver)); else Disabled.Add(nameof(PlantSpitterManeuver)); }
+    }
+
     // `extra`: opt-in maneuvers appended to the list (HarrierBot is Bulldog plus a
     // whiff punish). Default null = Bulldog exactly as authored.
     public BulldogBot(int seed = 1, int selfIndex = 0, IEnumerable<BotManeuver> extra = null)
@@ -102,6 +110,7 @@ public sealed class BulldogBot : IRemoteInputSource, IAttackPacedBot
         _rng       = new Random(seed);
         _selfIndex = selfIndex;
         _view.Rng  = _rng;
+        Plants     = BotRoster.PlantsByDefault;
         _sense.Mix = _rng.NextDouble();
         var s = _sense;
         _maneuvers = new List<BotManeuver>

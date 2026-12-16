@@ -78,8 +78,10 @@ public sealed class AttachmentTrail
 public sealed class SpriteAttachmentRenderer : IDisposable
 {
     // A resolved effect: the sheet and play order, its size in RIG units per ORIGINAL art
-    // pixel, and its blend. Spec is the legacy strip behind it (blade tip + trail), or null.
-    private sealed record Loaded(SpriteSheet Sheet, int[] Sequence, float Unit, Color Tint, float Glow)
+    // pixel, its blend, art-forward angle (radians), and catalog offset (rig units).
+    // Spec is the legacy strip behind it (blade tip + trail), or null.
+    private sealed record Loaded(SpriteSheet Sheet, int[] Sequence, float Unit, Color Tint, float Glow,
+                                 float ArtForward, float OffsetX, float OffsetY)
     {
         public SpriteAttachmentAsset Spec => Sheet.Data.Strip;
     }
@@ -93,7 +95,7 @@ public sealed class SpriteAttachmentRenderer : IDisposable
     private readonly SpriteSheetLibrary _sheets;
     private readonly bool _ownsSheets;
     private readonly Dictionary<string, VfxDefinition> _catalog;
-    private readonly Dictionary<string, Loaded> _assets = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Loaded> _assets = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<object, Dictionary<AnimAttachment, History>> _histories = new();
     private readonly VertexPositionColorTexture[] _quad = new VertexPositionColorTexture[4];
     private static readonly short[] Indices = { 0, 1, 2, 0, 2, 3 };
@@ -101,6 +103,9 @@ public sealed class SpriteAttachmentRenderer : IDisposable
     private VertexPositionColorTexture[] _trailVerts = Array.Empty<VertexPositionColorTexture>();
     private short[] _trailIndices = Array.Empty<short>();
     private readonly List<AttachmentSample> _samples = new();
+
+    public SpriteSheetLibrary Sheets => _sheets;
+    public IReadOnlyDictionary<string, VfxDefinition> Catalog => _catalog;
 
     // An attachment's Effect names either a vfx.json catalog entry (any sheet format, sized
     // and blended by the entry) or a legacy strip spec directly (sized by its own
@@ -112,15 +117,37 @@ public sealed class SpriteAttachmentRenderer : IDisposable
         _sheets = sheets ?? new SpriteSheetLibrary(device, assetDirectory);
         _ownsSheets = sheets == null;
         _catalog = new Dictionary<string, VfxDefinition>(
-            VfxPlayer.LoadCatalog(Path.Combine(assetDirectory, "vfx.json")), StringComparer.Ordinal);
+            VfxPlayer.LoadCatalog(Path.Combine(assetDirectory, "vfx.json")), StringComparer.OrdinalIgnoreCase);
         _effect = new BasicEffect(device) { VertexColorEnabled = true, TextureEnabled = true,
             LightingEnabled = false, View = Matrix.Identity };
+    }
+
+    public void ReloadCatalog(string assetDirectory = "Assets/AnimationEffects")
+    {
+        _catalog.Clear();
+        foreach (var kv in VfxPlayer.LoadCatalog(Path.Combine(assetDirectory, "vfx.json")))
+            _catalog[kv.Key] = kv.Value;
+        _assets.Clear();
+    }
+
+    public void SetDefinition(string key, VfxDefinition def)
+    {
+        if (string.IsNullOrWhiteSpace(key) || def == null) return;
+        _catalog[key] = def;
+        _assets.Clear();
+    }
+
+    public bool TryGetDefinition(string key, out VfxDefinition def)
+    {
+        if (!string.IsNullOrEmpty(key) && _catalog.TryGetValue(key, out def)) return true;
+        def = null;
+        return false;
     }
 
     private Loaded Load(string name)
     {
         if (string.IsNullOrWhiteSpace(name)) return null;
-        name = VfxVariants.Resolve(name);   // the variant chosen in game, if any (cached per variant)
+        name = VfxVariants.ResolveForStyle(name, _catalog);   // active VFX style / variant (cached per resolved name)
         if (_assets.TryGetValue(name, out var cached)) return cached;
         try
         {
@@ -131,16 +158,19 @@ public sealed class SpriteAttachmentRenderer : IDisposable
             {
                 var sheet = _sheets.Get(def.Sheet) ?? throw new InvalidDataException($"Sheet '{def.Sheet}' did not load.");
                 if (!(def.PixelSize > 0f)) throw new InvalidDataException("PixelSize must be positive.");
-                // Catalog sizes are WORLD px; the attachment frame is rig space.
+                // Catalog sizes & offsets are WORLD px; the attachment frame is rig space.
                 return _assets[name] = new Loaded(sheet, sheet.Data.Sequence(def.Tag),
-                    def.PixelSize / Game1.SkeletonScale, VfxPlayer.ParseTint(def.Tint), Math.Clamp(def.Glow, 0f, 1f));
+                    def.PixelSize / Game1.SkeletonScale, VfxPlayer.ParseTint(def.Tint), Math.Clamp(def.Glow, 0f, 1f),
+                    MathHelper.ToRadians(def.ArtForward),
+                    def.OffsetX / Game1.SkeletonScale, def.OffsetY / Game1.SkeletonScale);
             }
             var strip = _sheets.Get(name) ?? throw new InvalidDataException("Sheet did not load.");
             var spec = strip.Data.Strip
                 ?? throw new InvalidDataException("An Aseprite sheet needs a vfx.json entry to give it a size.");
             if (!spec.IsValid(strip.Texture.Width, strip.Texture.Height))
                 throw new InvalidDataException("Invalid strip dimensions or parameters.");
-            return _assets[name] = new Loaded(strip, strip.Data.Sequence(null), spec.RigUnitsPerPixel, Color.White, 0f);
+            return _assets[name] = new Loaded(strip, strip.Data.Sequence(null), spec.RigUnitsPerPixel, Color.White, 0f,
+                0f, 0f, 0f);
         }
         catch (Exception e)
         {
@@ -149,14 +179,76 @@ public sealed class SpriteAttachmentRenderer : IDisposable
         }
     }
 
+    // Optional sink for flat-triangle spark macros (default VFX style). When set and
+    // VfxVariants.Style == Sparks, attachments whose resolved effect name has a spark
+    // macro emit into VfxPlayer's SparkVfxEngine instead of drawing a sprite quad.
+    public VfxPlayer SparkSink { get; set; }
+
     // Includes a binding's inactive start/end so legacy glow cannot flash back
     // on during the same clip. Failed assets retain the old visual fallback.
     public bool ReplacesEffect(CharacterAnimator animator, string effect)
     {
+        if (animator == null || string.IsNullOrEmpty(effect)) return false;
         animator.SampleAttachments(_samples);
         foreach (var s in _samples)
-            if (s.Attachment.Effect == effect && Load(effect) != null) return true;
+        {
+            if (s.Attachment.Effect != effect) continue;
+            if (SparkSink != null && VfxVariants.Style == VfxRenderStyle.Sparks &&
+                SparkVfxEngine.HasRecipe(VfxVariants.Resolve(effect)))
+                return true;
+            if (Load(effect) != null) return true;
+        }
         return false;
+    }
+
+    // Copies every telegraph shape from `src` into `dst`, suppressing any Sprite shape whose
+    // Art matches `suppressedEffect` (along with its Fallback stand-ins). Used by Game1 when
+    // the active clip already authors that swing effect as a clip attachment.
+    public static void CopyFilteringEffect(TelegraphList src, TelegraphList dst, string suppressedEffect)
+    {
+        if (src == null || dst == null) return;
+        for (int i = 0; i < src.Count; i++)
+        {
+            ref readonly var s = ref src[i];
+            if (s.Kind == TelegraphKind.Sprite
+                && !string.IsNullOrEmpty(suppressedEffect)
+                && string.Equals(s.Art, suppressedEffect, StringComparison.OrdinalIgnoreCase))
+            {
+                i += s.Fallback;
+                continue;
+            }
+            CopyShape(src, dst, ref i);
+        }
+    }
+
+    private static void CopyShape(TelegraphList src, TelegraphList dst, ref int i)
+    {
+        ref readonly var s = ref src[i];
+        switch (s.Kind)
+        {
+            case TelegraphKind.Line:
+                dst.Line(s.A, s.B, s.Color, s.Thickness);
+                break;
+            case TelegraphKind.Box:
+                dst.Box(s.A, s.B, s.Color);
+                break;
+            case TelegraphKind.RotatedRect:
+                dst.RotatedRect(s.A, s.B, s.Rotation, s.Color);
+                break;
+            case TelegraphKind.Ring:
+                dst.Ring(s.A, s.B.X, s.Color, s.Segments, s.Thickness);
+                break;
+            case TelegraphKind.Sprite:
+                int mark = dst.Sprite(s.Art, s.Tag, s.Progress, s.A, s.Rotation, s.Color, s.Mirror, s.Scale);
+                int end = Math.Min(src.Count - 1, i + s.Fallback);
+                while (i < end)
+                {
+                    i++;
+                    CopyShape(src, dst, ref i);
+                }
+                if (s.Fallback > 0) dst.EndFallback(mark);
+                break;
+        }
     }
 
     public void DrawAnimator(Matrix camera, CharacterAnimator animator, in Affine2 root, float dt)
@@ -231,11 +323,36 @@ public sealed class SpriteAttachmentRenderer : IDisposable
         foreach (var sample in samples)
         {
             var a = sample.Attachment;
+            if (!a.TryProgress(sample.Time, out float t)) continue;
+            // When flat-triangle spark mode is active, route spark-macro attachments (e.g.
+            // stab_streak) into VfxPlayer's SparkVfxEngine instead of drawing a sprite quad.
+            if (SparkSink != null && VfxVariants.Style == VfxRenderStyle.Sparks)
+            {
+                string resolved = VfxVariants.Resolve(a.Effect);
+                if (SparkVfxEngine.HasRecipe(resolved))
+                {
+                    var xform = AttachmentSampling.Transform(world, root, pose.Skeleton, sample.Point, a);
+                    var origin = xform.TransformPoint(Vector2.Zero);
+                    var axisX = xform.TransformPoint(Vector2.UnitX) - origin;
+                    var axisY = xform.TransformPoint(Vector2.UnitY) - origin;
+                    float rot = axisX.LengthSquared() > 1e-6f ? MathF.Atan2(axisX.Y, axisX.X) : 0f;
+                    bool mirrored = (axisX.X * axisY.Y - axisX.Y * axisY.X) < 0f;
+                    float sparkRot = mirrored ? rot + MathF.PI : rot;
+                    SparkSink.DriveAttachmentSpark(resolved, t, origin, sparkRot, mirrorX: mirrored, Color.White, scale: a.Scale);
+                    continue;
+                }
+            }
             var asset = Load(a.Effect);
-            if (asset == null || !a.TryProgress(sample.Time, out float t)) continue;
-            // The window (FrameTimes / Progress curve) picks a step through the play order.
-            int frame = asset.Sequence[a.FrameAt(sample.Time, t, asset.Sequence.Length)];
+            if (asset == null) continue;
+            // Honor Aseprite frame durations when no custom Progress curve or FrameTimes schedule
+            // is authored on a catalog sheet; keep FrameAt for custom schedules and legacy strips.
+            int frame = (a.Progress == null && a.FrameTimes == null && asset.Spec == null)
+                ? asset.Sheet.Data.FrameAtProgress(asset.Sequence, t)
+                : asset.Sequence[a.FrameAt(sample.Time, t, asset.Sequence.Length)];
             var transform = AttachmentSampling.Transform(world, root, pose.Skeleton, sample.Point, a);
+            if (asset.ArtForward != 0f || asset.OffsetX != 0f || asset.OffsetY != 0f)
+                transform = transform * Affine2.FromTRS(
+                    new Vector2(asset.OffsetX, asset.OffsetY), -asset.ArtForward, Vector2.One);
             asset.Sheet.Quad(frame, asset.Unit, corners, uvs);
             // Premultiplied: vertex alpha is how much the effect occludes, so Glow (→ 0 alpha)
             // adds instead of covering — VfxPlayer's convention.

@@ -88,7 +88,7 @@ public sealed class BindGame : Game
     private SpriteSkin   _skin;
     private bool         _preview, _skinDirty = true;
     private string       _skinError;
-    private SkeletonPose _previewPose, _scratchA, _scratchB;
+    private SkeletonPose _previewPose, _scratchA, _scratchB, _scratchC, _scratchD;
 
     // Clip playback through the deformation.
     private List<AnimationDocument> _clips = new();
@@ -189,6 +189,8 @@ public sealed class BindGame : Game
         _previewPose = _skeleton.CreatePose();
         _scratchA    = _skeleton.CreatePose();
         _scratchB    = _skeleton.CreatePose();
+        _scratchC    = _skeleton.CreatePose();
+        _scratchD    = _skeleton.CreatePose();
 
         string statesDir = Path.Combine(root, "SkeletonStates", _skeleton.Name);
         if (Directory.Exists(statesDir)) _clips = AnimationStore.LoadAll(statesDir);
@@ -215,7 +217,8 @@ public sealed class BindGame : Game
             if (idx >= 0)
             {
                 _clipIndex = idx; _preview = true; _playing = true; _playTime = 0.25f;
-                AnimationSampler.SampleAtTime(_clips[idx], _playTime, _scratchA, _scratchB, _previewPose);
+                float t = AnimationSampler.NormalizedTime(_clips[idx], _playTime);
+                AnimationSampler.SampleSmooth(_clips[idx], t, _scratchA, _scratchB, _scratchC, _scratchD, _previewPose);
             }
         }
     }
@@ -452,7 +455,8 @@ public sealed class BindGame : Game
         if (_playing && _clips.Count > 0 && _shotPath == null)
         {
             _playTime += (float)gameTime.ElapsedGameTime.TotalSeconds;
-            AnimationSampler.SampleAtTime(_clips[_clipIndex], _playTime, _scratchA, _scratchB, _previewPose);
+            float t = AnimationSampler.NormalizedTime(_clips[_clipIndex], _playTime);
+            AnimationSampler.SampleSmooth(_clips[_clipIndex], t, _scratchA, _scratchB, _scratchC, _scratchD, _previewPose);
         }
 
         _prevMs = ms; _prevKb = kb;

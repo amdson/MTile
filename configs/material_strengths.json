@@ -31,5 +31,17 @@
 
   // Root wood — the tutorial's wall material. Hardened's numbers exactly: same rules
   // (unplaceable, ungrabbable, lance-proof, never eaten), its own colour. Level char 'R'.
-  "Root": { "MaxHP": 120.0, "BuildCost": 1000000.0 }
+  "Root": { "MaxHP": 120.0, "BuildCost": 1000000.0 },
+
+  // Natural & built painted block materials (Assets/Tiles/*.png).
+  "Wood":        { "MaxHP": 9.0,  "BuildCost": 3.0  },
+  "Leaves":      { "MaxHP": 1.2,  "BuildCost": 0.8  },
+  "Planks":      { "MaxHP": 8.0,  "BuildCost": 2.5  },
+  "Cobblestone": { "MaxHP": 14.0, "BuildCost": 4.5  },
+  "Mud":         { "MaxHP": 4.0,  "BuildCost": 1.5  },
+  "Gravel":      { "MaxHP": 2.5,  "BuildCost": 1.5  },
+  "Brick":       { "MaxHP": 14.0, "BuildCost": 4.5  },
+  "Ore":         { "MaxHP": 16.0, "BuildCost": 5.0  },
+  "Obsidian":    { "MaxHP": 40.0, "BuildCost": 10.0 },
+  "Magma":       { "MaxHP": 12.0, "BuildCost": 4.0  }
 }

@@ -150,6 +150,10 @@ public abstract class EnemyEntity : Entity, ITelegraphSource
     public bool IsStaggered => _currentMovement >= 0 && _movement[_currentMovement] is EnemyStaggerState;
 
     public int Facing => _facing;
+    // The running movement state and its clock, for a subtype's render-side figure
+    // (HopshotEnemy picking a crouch/air pose). Read-only.
+    protected EnemyMovementState CurrentMovement     => _movement[_currentMovement];
+    protected float              CurrentMovementTime => _moveVars.TimeInState;
     // Updates this enemy has lived through (snapshotted). For a subtype that runs a
     // clock of its own outside the FSMs (the Stormcaller's gust beat).
     protected int FrameCount => _frame;

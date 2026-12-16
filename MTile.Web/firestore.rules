@@ -1,31 +1,326 @@
-// Firestore security rules for the room-code signaling (wwwroot/signaling.js).
-// Deploy: paste into Firebase console → Firestore → Rules (or `firebase deploy --only firestore:rules`).
+// Firestore security rules for MTile's browser lobby (wwwroot/signaling.js, matchmaking.js,
+// account.js, records.js). Design: Plans/QUICK_MATCH_PLAN.md sections 2-3 — these rules ARE
+// the anti-cheat, so every write is shape-checked and every counter move is recomputed here.
+// Tests: MTile.Web/firebase-tests/ (run them against the emulator before publishing a change).
 //
-// Also enable a TTL policy on the "expireAt" field of collection "rooms"
-// (console → Firestore → TTL) so stale rooms self-delete after ~1 h.
+// Deploy: paste into Firebase console -> Firestore -> Rules -> Publish
+// (or `firebase deploy --only firestore:rules`).
+//
+// No TTL dependency (TTL needs a billing account). Stale rooms and tickets are deleted
+// opportunistically by clients, which these rules allow once a doc is expired / stale.
+//
+// Collections:
+//   rooms/{code}   { offer, createdAt, expireAt, answer?, by?, for? }   signaling blobs
+//   queue/{uid}    { build, createdAt, beat, expireAt, claimedBy, room } quick-match tickets
+//   users/{uid}    { name, nameChangedAt, createdAt, wins, losses, draws, unfinished, elo, lastMatch }
+//   matches/{id}   { a, b, createdAt, joinedAt?, ra?, rb?, settled? }    id = a_CODE_round
+//   pairs/{lo_hi}  { windowStart, count }                               5 counted matches / pair / 24 h
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // ── shared helpers ─────────────────────────────────────────────────────────
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    // A real (Google) account, not a silent guest id.
+    function google() {
+      return signedIn() && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+    function isUid(s) { return s is string && s.size() > 0 && s.size() <= 128; }
+    function isCode(s) { return s is string && s.matches('^[A-Z0-9]{4,8}$'); }
+    function within(ts, d) { return ts is timestamp && ts <= request.time + d; }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+    function newData() { return request.resource.data; }
+
+    function userPath(uid) { return /databases/$(database)/documents/users/$(uid); }
+    function matchPath(id) { return /databases/$(database)/documents/matches/$(id); }
+    function queuePath(uid) { return /databases/$(database)/documents/queue/$(uid); }
+    function pairId(x, y) { return x < y ? x + '_' + y : y + '_' + x; }
+    function pairPath(x, y) { return /databases/$(database)/documents/pairs/$(pairId(x, y)); }
+
+    // ── rooms: WebRTC offer/answer blobs ───────────────────────────────────────
+    // Old (deployed) clients create { offer, createdAt, expireAt } without signing in, and a
+    // stranger answers by code. Quick-match rooms add by (host) + for (opponent): then only
+    // those two may read it (offers carry IP addresses) and only `for` may answer.
     match /rooms/{code} {
-      // Direct get by code only — no enumeration of open rooms.
-      allow get: if true;
+      function isPrivate() { return 'for' in resource.data; }
+
+      // resource == null: a code-collision probe on a free code must not be an error.
+      allow get: if resource == null
+        || !isPrivate()
+        || (signedIn() && (me() == resource.data.by || me() == resource.data['for']));
       allow list: if false;
 
-      // Host creates the room: offer blob + timestamps, nothing else.
-      allow create: if code.size() >= 4 && code.size() <= 8
-        && request.resource.data.keys().hasOnly(['offer', 'createdAt', 'expireAt'])
-        && request.resource.data.offer is string
-        && request.resource.data.offer.size() > 0
-        && request.resource.data.offer.size() < 8192;
+      allow create: if isCode(code)
+        && newData().keys().hasAll(['offer', 'createdAt', 'expireAt'])
+        && newData().keys().hasOnly(['offer', 'createdAt', 'expireAt', 'by', 'for'])
+        && newData().offer is string
+        && newData().offer.size() > 0
+        && newData().offer.size() < 8192
+        && newData().createdAt == request.time
+        && within(newData().expireAt, duration.value(1, 'd'))
+        && (!('by' in newData()) || (signedIn() && newData().by == me()))
+        && (!('for' in newData()) || ('by' in newData() && isUid(newData()['for'])
+                                      && newData()['for'] != newData().by));
 
-      // Joiner adds the answer, exactly once, changing nothing else.
+      // The joiner adds the answer, exactly once, changing nothing else.
       allow update: if !('answer' in resource.data)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['answer'])
-        && request.resource.data.answer is string
-        && request.resource.data.answer.size() > 0
-        && request.resource.data.answer.size() < 8192;
+        && changed().hasOnly(['answer'])
+        && newData().answer is string
+        && newData().answer.size() > 0
+        && newData().answer.size() < 8192
+        && (!isPrivate() || (signedIn() && me() == resource.data['for']));
 
-      allow delete: if false;   // cleanup is the TTL policy's job
+      // Anyone may clear a used or dead room; the host may always remove its own.
+      allow delete: if 'answer' in resource.data
+        || resource.data.expireAt < request.time
+        || ('by' in resource.data && signedIn() && me() == resource.data.by);
+    }
+
+    // ── queue: one quick-match ticket per player (guests included) ─────────────
+    match /queue/{uid} {
+      function fresh() { return resource.data.beat > request.time - duration.value(30, 's'); }
+
+      allow get: if signedIn();
+      allow list: if signedIn() && request.query.limit <= 20;
+
+      allow create: if signedIn() && me() == uid
+        && newData().keys().hasAll(['build', 'createdAt', 'beat', 'expireAt', 'claimedBy', 'room'])
+        && newData().keys().hasOnly(['build', 'createdAt', 'beat', 'expireAt', 'claimedBy', 'room'])
+        && newData().build is string && newData().build.size() > 0 && newData().build.size() <= 64
+        && newData().createdAt == request.time
+        && newData().beat == request.time
+        && within(newData().expireAt, duration.value(1, 'd'))
+        && newData().claimedBy == null
+        && newData().room == null;
+
+      // Owner: heartbeat, and (inside the claim transaction) point its own ticket at the
+      // ticket it is claiming, which must point back at it after the same write.
+      allow update: if signedIn() && me() == uid
+        && changed().hasOnly(['beat', 'expireAt', 'claimedBy'])
+        && (!('beat' in changed()) || newData().beat == request.time)
+        && within(newData().expireAt, duration.value(1, 'd'))
+        && (!('claimedBy' in changed()) || (
+              resource.data.claimedBy == null
+              && isUid(newData().claimedBy)
+              && newData().claimedBy != uid
+              && getAfter(queuePath(newData().claimedBy)).data.claimedBy == uid));
+
+      // Someone else claims this ticket: only for themselves, only if it is unclaimed and
+      // fresh, and only together with claiming their own ticket for us (same build).
+      allow update: if signedIn() && me() != uid
+        && changed().hasOnly(['claimedBy'])
+        && resource.data.claimedBy == null
+        && newData().claimedBy == me()
+        && fresh()
+        && getAfter(queuePath(me())).data.claimedBy == uid
+        && getAfter(queuePath(me())).data.build == resource.data.build;
+
+      // The claimant (host) posts the private room code, once.
+      allow update: if signedIn() && me() != uid
+        && changed().hasOnly(['room'])
+        && resource.data.room == null
+        && resource.data.claimedBy == me()
+        && isCode(newData().room);
+
+      allow delete: if signedIn()
+        && (me() == uid || resource.data.beat < request.time - duration.value(2, 'm'));
+    }
+
+    // ── users: public profile + record. Google accounts only. ──────────────────
+    match /users/{uid} {
+      function validName(n) { return n is string && n.matches('^[A-Za-z0-9_]{3,16}$'); }
+
+      // The match being settled in this very write, which must involve this user.
+      function settleWrite() {
+        let m = newData().lastMatch;
+        let after = getAfter(matchPath(m)).data;
+        return signedIn()
+          && changed().hasOnly(['wins', 'losses', 'draws', 'unfinished', 'elo', 'lastMatch'])
+          && isUid(m) && m != resource.data.lastMatch
+          && (uid == after.a || uid == after.b)
+          && (me() == after.a || me() == after.b)
+          && 'settled' in after
+          && !('settled' in get(matchPath(m)).data);
+      }
+
+      allow get: if signedIn();
+      allow list: if false;
+
+      allow create: if google() && me() == uid
+        && newData().keys().hasAll(['name', 'nameChangedAt', 'createdAt', 'wins', 'losses',
+                                    'draws', 'unfinished', 'elo', 'lastMatch'])
+        && newData().keys().hasOnly(['name', 'nameChangedAt', 'createdAt', 'wins', 'losses',
+                                     'draws', 'unfinished', 'elo', 'lastMatch'])
+        && validName(newData().name)
+        && newData().nameChangedAt == request.time
+        && newData().createdAt == request.time
+        && newData().wins == 0 && newData().losses == 0 && newData().draws == 0
+        && newData().unfinished == 0
+        && newData().elo == 1000
+        && newData().lastMatch == '';
+
+      // Rename: once per 30 days.
+      allow update: if google() && me() == uid
+        && changed().hasOnly(['name', 'nameChangedAt'])
+        && validName(newData().name)
+        && newData().nameChangedAt == request.time
+        && resource.data.nameChangedAt + duration.value(30, 'd') <= request.time;
+
+      // Settlement: only together with the match flipping to settled (the matches rule
+      // checks every number on both users).
+      allow update: if settleWrite();
+
+      allow delete: if signedIn() && me() == uid;
+    }
+
+    // ── matches: one counted game between two Google accounts ──────────────────
+    match /matches/{id} {
+      function report(r) {
+        return r is map
+          && r.keys().hasAll(['result', 'kosA', 'kosB', 'endFrame', 'checksum'])
+          && r.keys().hasOnly(['result', 'kosA', 'kosB', 'endFrame', 'checksum'])
+          && r.result in ['a', 'b', 'draw']
+          && r.kosA is int && r.kosA >= 0 && r.kosA <= 99
+          && r.kosB is int && r.kosB >= 0 && r.kosB <= 99
+          && r.endFrame is int && r.endFrame >= 0 && r.endFrame <= 100000000
+          && r.checksum is string && r.checksum.matches('^[0-9a-f]{1,16}$');
+      }
+      function reportWindow() {
+        return 'joinedAt' in resource.data
+          && !('settled' in resource.data)
+          && request.time >= resource.data.joinedAt + duration.value(20, 's');
+      }
+      // Confirmed outcomes (plan §3): a loss counts when the loser reports it; a draw
+      // needs both reports to agree on endFrame and checksum.
+      function aWins(d) { return 'rb' in d && d.rb.result == 'a' && !('ra' in d && d.ra.result == 'b'); }
+      function bWins(d) { return 'ra' in d && d.ra.result == 'b' && !('rb' in d && d.rb.result == 'a'); }
+      function drawn(d) {
+        return 'ra' in d && 'rb' in d && d.ra.result == 'draw' && d.rb.result == 'draw'
+          && d.ra.endFrame == d.rb.endFrame && d.ra.checksum == d.rb.checksum;
+      }
+
+      function expected(r, o) { return 1.0 / (1.0 + math.pow(10.0, (o - r) / 400.0)); }
+      function kOf(u) { return (u.wins + u.losses + u.draws) < 10 ? 40 : 24; }
+      function eloOk(u0, u1, o0, s) {
+        return u1.elo is int
+          && math.abs(u1.elo - (u0.elo + kOf(u0) * (s - expected(u0.elo, o0.elo)))) <= 1.0;
+      }
+      // w/l/d/u = how much each counter moves for this user.
+      function moved(u0, u1, w, l, d, u) {
+        return u1.wins == u0.wins + w && u1.losses == u0.losses + l
+          && u1.draws == u0.draws + d && u1.unfinished == u0.unfinished + u
+          && u1.lastMatch == id;
+      }
+      function pairMovedFrom(existed, p0, p1) {
+        return (p1.windowStart == request.time && p1.count == 1)
+          || (existed && p1.count == p0.count + 1);
+      }
+      function pairMoved(a, b) {
+        let p = pairPath(a, b);
+        return exists(p)
+          ? pairMovedFrom(true, get(p).data, getAfter(p).data)
+          : pairMovedFrom(false, null, getAfter(p).data);
+      }
+      // Parameters, not lets: each is evaluated once (the rules engine caps a request at
+      // 1000 evaluated expressions, and this path is the most expensive one).
+      function settleFrom(s, d, a0, b0, a1, b1) {
+        return (s == 'a' && aWins(d)
+                  && moved(a0, a1, 1, 0, 0, 0) && moved(b0, b1, 0, 1, 0, 0)
+                  && eloOk(a0, a1, b0, 1.0) && eloOk(b0, b1, a0, 0.0) && pairMoved(d.a, d.b))
+          || (s == 'b' && bWins(d)
+                  && moved(a0, a1, 0, 1, 0, 0) && moved(b0, b1, 1, 0, 0, 0)
+                  && eloOk(a0, a1, b0, 0.0) && eloOk(b0, b1, a0, 1.0) && pairMoved(d.a, d.b))
+          || (s == 'draw' && drawn(d)
+                  && moved(a0, a1, 0, 0, 1, 0) && moved(b0, b1, 0, 0, 1, 0)
+                  && eloOk(a0, a1, b0, 0.5) && eloOk(b0, b1, a0, 0.5) && pairMoved(d.a, d.b))
+          || (s == 'unfinished'
+                  && !aWins(d) && !bWins(d) && !drawn(d)
+                  && request.time >= d.joinedAt + duration.value(10, 'm')
+                  && moved(a0, a1, 0, 0, 0, 1) && moved(b0, b1, 0, 0, 0, 1)
+                  && a1.elo == a0.elo && b1.elo == b0.elo);
+      }
+      function settleOk(s) {
+        return settleFrom(s, resource.data,
+          get(userPath(resource.data.a)).data, get(userPath(resource.data.b)).data,
+          getAfter(userPath(resource.data.a)).data, getAfter(userPath(resource.data.b)).data);
+      }
+
+      // A nonexistent doc is readable so the joiner can wait for the host to open it.
+      allow get: if signedIn()
+        && (resource == null || me() == resource.data.a || me() == resource.data.b);
+      allow list: if false;
+
+      // The host (a) opens it; both must have profiles and the pair must be under its cap.
+      allow create: if google()
+        && newData().keys().hasAll(['a', 'b', 'createdAt'])
+        && newData().keys().hasOnly(['a', 'b', 'createdAt'])
+        && newData().a == me()
+        && isUid(newData().b) && newData().b != me()
+        && id.split('_').size() == 3
+        && id.split('_')[0] == me()
+        && isCode(id.split('_')[1])
+        && id.split('_')[2].matches('^[0-9]{1,4}$')
+        && newData().createdAt == request.time
+        && exists(userPath(me()))
+        && exists(userPath(newData().b))
+        && (!exists(pairPath(me(), newData().b))
+            || get(pairPath(me(), newData().b)).data.windowStart <= request.time - duration.value(24, 'h')
+            || get(pairPath(me(), newData().b)).data.count < 5);
+
+      // The joiner (b) joins from its own account, once, within 10 minutes.
+      allow update: if google() && me() == resource.data.b
+        && changed().hasOnly(['joinedAt'])
+        && !('joinedAt' in resource.data)
+        && newData().joinedAt == request.time
+        && request.time < resource.data.createdAt + duration.value(10, 'm');
+
+      // Reports: write-once, own side only, not in the first 20 s after joining.
+      allow update: if signedIn() && me() == resource.data.a
+        && changed().hasOnly(['ra']) && !('ra' in resource.data)
+        && reportWindow() && report(newData().ra);
+      allow update: if signedIn() && me() == resource.data.b
+        && changed().hasOnly(['rb']) && !('rb' in resource.data)
+        && reportWindow() && report(newData().rb);
+
+      // Settle: either player, once, together with both users (and the pair counter).
+      allow update: if signedIn() && (me() == resource.data.a || me() == resource.data.b)
+        && changed().hasOnly(['settled'])
+        && !('settled' in resource.data)
+        && 'joinedAt' in resource.data
+        && settleOk(newData().settled);
+
+      allow delete: if false;
+    }
+
+    // ── pairs: counted matches per pair of players per 24 h window ─────────────
+    match /pairs/{pid} {
+      // Only as part of settling a counted match between exactly these two players.
+      function settlingPair() {
+        let lo = pid.split('_')[0];
+        let hi = pid.split('_')[1];
+        let m = getAfter(userPath(lo)).data.lastMatch;
+        let m1 = getAfter(matchPath(m)).data;
+        return pid.split('_').size() == 2 && lo < hi
+          && (me() == lo || me() == hi)
+          && ((m1.a == lo && m1.b == hi) || (m1.a == hi && m1.b == lo))
+          && m1.settled in ['a', 'b', 'draw']
+          && !('settled' in get(matchPath(m)).data)
+          && newData().keys().hasAll(['windowStart', 'count'])
+          && newData().keys().hasOnly(['windowStart', 'count']);
+      }
+      function newWindow() { return newData().windowStart == request.time && newData().count == 1; }
+
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn() && settlingPair() && newWindow();
+      allow update: if signedIn() && settlingPair()
+        && ((resource.data.windowStart <= request.time - duration.value(24, 'h') && newWindow())
+            || (resource.data.windowStart > request.time - duration.value(24, 'h')
+                && newData().windowStart == resource.data.windowStart
+                && newData().count == resource.data.count + 1
+                && newData().count <= 5));
+      allow delete: if false;
     }
 
     match /{document=**} {

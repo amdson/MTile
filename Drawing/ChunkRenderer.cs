@@ -19,6 +19,8 @@ public sealed partial class ChunkRenderer
     private RootBlightRenderer _rootBlight;   // Root-blight doomed-cell art, created on first draw
     // Optional grain atlas for tile fills; null → flat palette fills.
     public TileTextureAtlas Atlas;
+    // Optional hand-inked thorn brambles + interior vine-crack masks (Drawing/ThornArt.cs).
+    public ThornArt ThornArt;
     // Launched-avalanche fill zone to shade (Game1 sets it; null → none).
     public AvalancheForecast Forecast;
     // The zone is a promise, not matter: a light wash of the incoming block's colour.
@@ -62,7 +64,8 @@ public sealed partial class ChunkRenderer
             foreach (var chunk in chunks) DrawInkFills(chunk, chunks);
             foreach (var chunk in chunks) DrawInkLines(chunk, chunks);
             if (GrassTufts != null)
-                _grass.DrawTufts(_spriteBatch, GrassTufts, chunks, _light, _visMinX, _visMinY, _visMaxX, _visMaxY, front: false);
+                _grass.DrawTufts(_spriteBatch, GrassTufts, chunks, _light, _visMinX, _visMinY, _visMaxX, _visMaxY, front: false,
+                    Skin?.Biome.TuftTint, Skin?.Biome.TuftDensity ?? 1f);
         }
         else
         {
@@ -73,12 +76,15 @@ public sealed partial class ChunkRenderer
         }
 
         DrawOwnership(chunks);
-        // Block-eater vines over infected cells (Drawing/BlockEaterRenderer.cs).
-        (_blockEater ??= new BlockEaterRenderer(_spriteBatch, _pixel)).Draw(chunks, _camera, _graphicsDevice.Viewport, time);
+        // Block-eater and thorn-rot interior vine-cracks (Drawing/BlockEaterRenderer.cs).
+        _blockEater ??= new BlockEaterRenderer(_spriteBatch, _pixel);
+        _blockEater.Art = ThornArt;
+        _blockEater.Draw(chunks, _camera, _graphicsDevice.Viewport, time, _light);
+        _blockEater.DrawRot(chunks, _camera, _graphicsDevice.Viewport, time, _light);
         // Root hairs closing over doomed blocks in blight zones (Drawing/RootBlightRenderer.cs).
         (_rootBlight ??= new RootBlightRenderer(_spriteBatch, _pixel)).Draw(chunks, _camera, _graphicsDevice.Viewport, time);
+        _thorns.Art = ThornArt;
         DrawSpikes(chunks);
-        DrawSpikeSeeds(chunks);
         DrawThorns(chunks);   // ── Thorns ── (Drawing/ThornRenderer.cs)
         DrawCrystalWave(chunks);
 
@@ -90,6 +96,178 @@ public sealed partial class ChunkRenderer
 
         DrawForecast(chunks);
         DrawSprouts(chunks, time);
+    }
+
+    // Water (World/Fluids.cs), drawn translucent so it can go over the characters. Call
+    // after Draw (it reuses that frame's visible window and light field) inside the world
+    // batch.
+    //   - Surface cells interpolate heights smoothly with neighbours (sloped streams);
+    //   - UV coordinates scroll continuously along the cell's flow vector;
+    //   - Lighting follows _light.ShadeAt plus depth darkening/opacity;
+    //   - Waterfall impacts draw animated foam along the landing line.
+    private static readonly Color WaterFlat  = new Color(46, 112, 186);
+    private static readonly Color WaterDeep  = new Color(26, 76, 148);
+    private static readonly Color WaterGlint = new Color(210, 238, 255);
+    private static readonly Color WaterFoam  = new Color(230, 246, 255);
+    private const float WaterSurfaceAlpha = 0.58f;
+    private const float WaterDeepAlpha    = 0.78f;
+
+    public void DrawFluids(ChunkMap chunks, float time)
+    {
+        const int T = Chunk.TileSize;
+        const int W = TerrainInk.WashTexels;   // 32 texels per tile in the 512×512 slot
+        bool textured = Skin != null && Skin.HasWater;
+
+        foreach (var chunk in chunks)
+        {
+            int baseX = chunk.ChunkPos.X * Chunk.Size, baseY = chunk.ChunkPos.Y * Chunk.Size;
+            int tx0 = Math.Max(0, _visMinX - baseX), tx1 = Math.Min(Chunk.Size - 1, _visMaxX - baseX);
+            int ty0 = Math.Max(0, _visMinY - baseY), ty1 = Math.Min(Chunk.Size - 1, _visMaxY - baseY);
+            for (int tx = tx0; tx <= tx1; tx++)
+                for (int ty = ty0; ty <= ty1; ty++)
+                {
+                    byte f = chunk.Tiles[tx, ty].Fluid;
+                    if (f == Fluid.None) continue;
+                    int gtx = baseX + tx, gty = baseY + ty;
+
+                    bool falling = Fluid.IsFalling(f);
+                    bool covered = chunks.GetCellFluid(gtx, gty - 1) != Fluid.None;
+                    bool exposedTop = !covered && !falling && !chunks.IsSolidCell(gtx, gty - 1);
+
+                    // Depth shading (up to 6 cells deep) + cave light field.
+                    int depth = 0;
+                    if (covered)
+                    {
+                        for (int d = 1; d <= 6 && chunks.GetCellFluid(gtx, gty - d) != Fluid.None; d++)
+                            depth = d;
+                    }
+                    float depthFrac = depth / 6f;
+                    float light = _light.ShadeAt(gtx, gty);
+                    float alpha = MathHelper.Lerp(WaterSurfaceAlpha, WaterDeepAlpha, depthFrac);
+                    Color baseCol = textured
+                        ? Color.Lerp(Color.White, new Color(185, 212, 245), depthFrac * 0.75f)
+                        : Color.Lerp(WaterFlat, WaterDeep, depthFrac);
+                    Color tint = Scale(baseCol, light * (1f - depthFrac * 0.16f)) * alpha;
+
+                    // Sub-tile continuous UV scroll driven by the cell's flow vector.
+                    var flow = Fluid.GetFlow(chunks, gtx, gty);
+                    int scrollX, scrollY;
+                    if (flow == Vector2.Zero)
+                    {
+                        scrollX = (int)MathF.Round(MathF.Sin(time * 1.3f + gty * 0.7f) * 6f);
+                        scrollY = (int)MathF.Round(MathF.Cos(time * 0.9f + gtx * 0.5f) * 2f);
+                    }
+                    else
+                    {
+                        scrollX = (int)MathF.Round(-flow.X * time * 52f);
+                        scrollY = (int)MathF.Round(-flow.Y * time * 96f);
+                    }
+
+                    int wx = gtx * T, wy = gty * T;
+                    if (falling || covered)
+                    {
+                        var dest = new Rectangle(wx, wy, T, T);
+                        if (textured)
+                            Skin.DrawWaterRect(_spriteBatch, dest, gtx * W + scrollX, gty * W + scrollY, W, W, tint);
+                        else
+                            _spriteBatch.Draw(_pixel, dest, tint);
+                    }
+                    else
+                    {
+                        float hCenter = Fluid.SurfaceHeightPx(chunks, gtx, gty);
+                        float hLeft   = FluidEdgeHeight(chunks, gtx, gty, hCenter, -1);
+                        float hRight  = FluidEdgeHeight(chunks, gtx, gty, hCenter, +1);
+                        bool sloped   = MathF.Abs(hLeft - hRight) > 0.25f;
+
+                        if (!sloped)
+                        {
+                            float wave = flow == Vector2.Zero
+                                ? MathF.Sin(time * 2.8f + gtx * 0.85f) * 0.5f : 0f;
+                            int h = Math.Clamp((int)MathF.Round(hCenter + wave), 1, T);
+                            var dest = new Rectangle(wx, wy + T - h, T, h);
+                            if (textured)
+                            {
+                                int sh = Math.Max(1, W * h / T);
+                                Skin.DrawWaterRect(_spriteBatch, dest,
+                                    gtx * W + scrollX, gty * W + (W - sh) + scrollY, W, sh, tint);
+                            }
+                            else _spriteBatch.Draw(_pixel, dest, tint);
+
+                            if (exposedTop)
+                            {
+                                float glintAlpha = (0.58f + 0.14f * MathF.Sin(time * 3.2f + gtx * 1.1f)) * light;
+                                _spriteBatch.Draw(_pixel, new Rectangle(dest.X, dest.Y, T, 1), WaterGlint * glintAlpha);
+                            }
+                        }
+                        else
+                        {
+                            // Continuous Minecraft-style sloped stream rendered as exact 1px
+                            // columns across Chunk.TileSize (handles non-power-of-two tile sizes
+                            // like 11px with zero seam gaps).
+                            for (int s = 0; s < T; s++)
+                            {
+                                float u = (s + 0.5f) / T;
+                                int h = Math.Clamp((int)MathF.Round(MathHelper.Lerp(hLeft, hRight, u)), 1, T);
+                                var dest = new Rectangle(wx + s, wy + T - h, 1, h);
+                                if (textured)
+                                {
+                                    int tx0s = s * W / T;
+                                    int tw   = Math.Max(1, (s + 1) * W / T - tx0s);
+                                    int sh   = Math.Max(1, W * h / T);
+                                    Skin.DrawWaterRect(_spriteBatch, dest,
+                                        gtx * W + tx0s + scrollX, gty * W + (W - sh) + scrollY, tw, sh, tint);
+                                }
+                                else _spriteBatch.Draw(_pixel, dest, tint);
+
+                                if (exposedTop)
+                                    _spriteBatch.Draw(_pixel, new Rectangle(dest.X, dest.Y, 1, 1),
+                                        WaterGlint * (0.68f * light));
+                            }
+                        }
+                    }
+
+                    // Waterfall impact foam where falling water hits a floor or a lake surface.
+                    if (falling)
+                    {
+                        byte below = chunks.GetCellFluid(gtx, gty + 1);
+                        bool hitsFloor = chunks.IsSolidCell(gtx, gty + 1);
+                        bool hitsPool  = below != Fluid.None && !Fluid.IsFalling(below);
+                        if (hitsFloor || hitsPool)
+                        {
+                            int foamY = hitsPool
+                                ? (int)MathF.Round(Fluid.SurfaceTopY(chunks, gtx, gty + 1)) - 1
+                                : wy + T - 3;
+                            float pulse = 0.55f + 0.25f * MathF.Sin(time * 11f + gtx * 2.3f);
+                            _spriteBatch.Draw(_pixel, new Rectangle(wx, foamY, T, 2),
+                                WaterFoam * (pulse * light));
+                            int capW = T - 4;
+                            int capOff = 2 + (int)MathF.Round(MathF.Sin(time * 9f + gtx) * 1.5f);
+                            _spriteBatch.Draw(_pixel, new Rectangle(wx + capOff, foamY - 1, capW, 1),
+                                WaterGlint * (0.5f * pulse * light));
+                        }
+                    }
+                }
+        }
+    }
+
+    // Interpolated water height at the left (-1) or right (+1) edge of cell (gtx, gty).
+    // Neighbouring surface cells average their heights at the shared boundary so slopes
+    // join seamlessly without stair-step gaps.
+    private static float FluidEdgeHeight(ChunkMap chunks, int gtx, int gty, float hCenter, int dir)
+    {
+        const int T = Chunk.TileSize;
+        int nx = gtx + dir;
+        if (chunks.GetCellFluid(nx, gty - 1) != Fluid.None)
+            return T;
+        byte nf = chunks.GetCellFluid(nx, gty);
+        if (nf != Fluid.None)
+            return 0.5f * (hCenter + Fluid.SurfaceHeightPx(chunks, nx, gty));
+        if (chunks.IsSolidCell(nx, gty))
+            return hCenter;
+        // Open air beside us: taper smoothly if ending on a floor, or dip into a drop-off.
+        if (chunks.GetCellFluid(nx, gty + 1) != Fluid.None)
+            return MathF.Max(1.5f, hCenter - 2f);
+        return MathF.Max(1f, hCenter * 0.35f);
     }
 
     // Cells a launched avalanche is forecast to fill and hasn't yet: shaded in the
@@ -262,16 +440,8 @@ public sealed partial class ChunkRenderer
         }
     }
 
-    // Spike overlay look: SpikeTeeth small triangles standing out of each EXPOSED face
-    // of a spiked cell (a face against another solid cell is buried, so no teeth),
-    // tinted by the owning side. Teeth stand in the neighbouring air, outside the cell,
-    // so they read as a hazard on the surface rather than a texture on the block.
-    private const int   SpikeTeeth  = 2;
-    private const float SpikeHeight = Chunk.TileSize * 0.4f;
-
-    // Spike tiles (TileState.Spike) are drawn as teeth on the face of each solid block
-    // the spike clings to, protruding into the spike's own cell — the same pixels the old
-    // per-block overlay drew. Armed spikes only; a seeding one draws as a seed below.
+    // Spike tiles (TileState.Spike) outside a thorn patch, seeding or armed: the bramble
+    // ThornRenderer draws, including its arming telegraph.
     private void DrawSpikes(ChunkMap chunks)
     {
         var viewport = _graphicsDevice.Viewport;
@@ -289,81 +459,19 @@ public sealed partial class ChunkRenderer
                 ref var t = ref chunk.Tiles[tx, ty];
                 if (t.State != TileState.Spike) continue;
                 int gtx = chunk.ChunkPos.X * Chunk.Size + tx, gty = chunk.ChunkPos.Y * Chunk.Size + ty;
-                if (chunks.SpikeSeeds.Has(gtx, gty)) continue;
-                if (chunks.Thorns.IsThornCell(gtx, gty)) continue;   // ── Thorns ── drawn as brambles
-                var color = TilePalette.SpikeColor(t.Team);
-                float left = gtx * Chunk.TileSize, top = gty * Chunk.TileSize;
-                const float T = Chunk.TileSize;
-                if (chunks.GetCellState(gtx, gty + 1) == TileState.Solid) Teeth(left, top + T, 0, -1, color);
-                if (chunks.GetCellState(gtx, gty - 1) == TileState.Solid) Teeth(left, top - T, 0,  1, color);
-                if (chunks.GetCellState(gtx + 1, gty) == TileState.Solid) Teeth(left + T, top, -1, 0, color);
-                if (chunks.GetCellState(gtx - 1, gty) == TileState.Solid) Teeth(left - T, top,  1, 0, color);
+                if (chunks.Thorns.IsThornCell(gtx, gty)) continue;   // DrawThorns
+                _thorns.DrawPlaced(_spriteBatch, _pixel, chunks, gtx, gty, t.Team, _light);
             }
         }
     }
 
-    // Spike seed look (todo.txt #8), drawn purely from the seed's lifecycle phase: a
-    // small crystal standing on ONE supporting face of the spike tile (the block below
-    // preferred — "a crystal appears on top of the block"; else a side, else above).
-    // Seed: a slim team-tinted shard that swells over the wait. Flash: the full shard
-    // blinking white — the last warning before it becomes the teeth DrawSpikes draws.
-    private const float SeedMinHeight  = Chunk.TileSize * 0.25f;
-    private const float SeedMaxHeight  = Chunk.TileSize * 0.5f;
-    private const float SeedHalfWidth  = Chunk.TileSize * 0.16f;
-    private const int   FlashBlinkFrames = 3;
-
-    private void DrawSpikeSeeds(ChunkMap chunks)
-    {
-        if (chunks.SpikeSeeds.Count == 0) return;
-        var viewport = _graphicsDevice.Viewport;
-        float halfW = viewport.Width  / (2f * _camera.Zoom) + Chunk.TileSize;
-        float halfH = viewport.Height / (2f * _camera.Zoom) + Chunk.TileSize;
-        int now = chunks.TerrainFrame;
-        var life = TileSpikeSeeds.Lifecycle;
-        foreach (var (cell, seededFrame) in chunks.SpikeSeeds.Entries)
-        {
-            var (gtx, gty) = cell;
-            if (chunks.GetCellState(gtx, gty) != TileState.Spike) continue;
-            if (chunks.Thorns.IsThornCell(gtx, gty)) continue;   // ── Thorns ── own telegraph
-            float left = gtx * Chunk.TileSize, top = gty * Chunk.TileSize;
-            if (MathF.Abs(left - _camera.Position.X) > halfW || MathF.Abs(top - _camera.Position.Y) > halfH)
-                continue;
-
-            // (sx, sy) = the supporting block; (nx, ny) = its face normal into the spike cell.
-            int sx, sy, nx, ny;
-            if      (chunks.GetCellState(gtx, gty + 1) == TileState.Solid) { sx = gtx;     sy = gty + 1; nx = 0;  ny = -1; }
-            else if (chunks.GetCellState(gtx + 1, gty) == TileState.Solid) { sx = gtx + 1; sy = gty;     nx = -1; ny = 0; }
-            else if (chunks.GetCellState(gtx - 1, gty) == TileState.Solid) { sx = gtx - 1; sy = gty;     nx = 1;  ny = 0; }
-            else if (chunks.GetCellState(gtx, gty - 1) == TileState.Solid) { sx = gtx;     sy = gty - 1; nx = 0;  ny = 1; }
-            else continue;
-
-            int elapsed = now - seededFrame;
-            var phase = life.PhaseAt(elapsed);
-            var side = TilePalette.SpikeColor(chunks.GetCellTeam(gtx, gty));
-            float height; Color color;
-            if (phase == CrystalPhase.Seed)
-            {
-                float p = life.PhaseProgress(elapsed);
-                height = MathHelper.Lerp(SeedMinHeight, SeedMaxHeight, p);
-                color  = Color.Lerp(side, Color.White, 0.25f) * 0.9f;
-            }
-            else
-            {
-                height = SeedMaxHeight;
-                bool on = ((elapsed - life.SeedFrames) / FlashBlinkFrames) % 2 == 0;
-                color  = on ? Color.White : Color.Lerp(side, Color.White, 0.5f);
-            }
-            Shard(sx * Chunk.TileSize, sy * Chunk.TileSize, nx, ny, height, SeedHalfWidth, color);
-        }
-    }
-
-    // ── Thorns ── thorn-patch spikes as code-drawn brambles (Drawing/ThornRenderer.cs).
+    // ── Thorns ── thorn-patch spikes as hand-inked brambles (Drawing/ThornRenderer.cs).
     private readonly ThornRenderer _thorns = new();
     private void DrawThorns(ChunkMap chunks)
     {
         var vp = _graphicsDevice.Viewport;
         _thorns.Draw(_spriteBatch, _pixel, chunks, _camera.Position,
-                     vp.Width / (2f * _camera.Zoom) + Chunk.TileSize, vp.Height / (2f * _camera.Zoom) + Chunk.TileSize);
+                     vp.Width / (2f * _camera.Zoom) + Chunk.TileSize, vp.Height / (2f * _camera.Zoom) + Chunk.TileSize, _light);
     }
 
     // ---- Crystal wave (todo.txt #7) — render-only view of ChunkMap.Crystals -----------
@@ -423,7 +531,7 @@ public sealed partial class ChunkRenderer
     }
 
     // A diamond shard standing on the centre of a cell face, outward normal (nx, ny):
-    // widest a third of the way up, pointed at the tip. 1px slices, like Teeth.
+    // widest a third of the way up, pointed at the tip. 1px slices.
     private void Shard(float left, float top, int nx, int ny, float height, float halfWidth, Color color)
     {
         const float T = Chunk.TileSize;
@@ -451,38 +559,6 @@ public sealed partial class ChunkRenderer
                 rect = new Rectangle((int)x, (int)top + a, 1, w);
             }
             _spriteBatch.Draw(_pixel, rect, color);
-        }
-    }
-
-    // One face's teeth, rasterized as stacked 1px slices so it needs nothing but the
-    // pixel texture (identical under DesktopGL and KNI). (nx, ny) is the face's outward
-    // normal; each tooth's base sits on the face and its tip points along the normal.
-    private void Teeth(float left, float top, int nx, int ny, Color color)
-    {
-        const float T = Chunk.TileSize;
-        float baseW = T / SpikeTeeth;
-        int rows = Math.Max(1, (int)MathF.Round(SpikeHeight));
-        for (int k = 0; k < SpikeTeeth; k++)
-        {
-            float along0 = k * baseW;                 // tooth's start along the face
-            for (int r = 0; r < rows; r++)
-            {
-                float w = baseW * (1f - (r + 0.5f) / rows);
-                if (w < 1f) w = 1f;
-                float a = along0 + (baseW - w) * 0.5f;
-                Rectangle rect;
-                if (ny != 0)
-                {
-                    float y = ny < 0 ? top - 1 - r : top + T + r;
-                    rect = new Rectangle((int)(left + a), (int)y, Math.Max(1, (int)MathF.Round(w)), 1);
-                }
-                else
-                {
-                    float x = nx < 0 ? left - 1 - r : left + T + r;
-                    rect = new Rectangle((int)x, (int)(top + a), 1, Math.Max(1, (int)MathF.Round(w)));
-                }
-                _spriteBatch.Draw(_pixel, rect, color);
-            }
         }
     }
 
@@ -580,7 +656,7 @@ public sealed partial class ChunkRenderer
                 // Tint order: palette → variation × light → damage. Charge goes on last,
                 // in the fill pass.
                 var color = Scale(baseColor, TileVariation.Brightness(type, gtx, gty) * _light.ShadeAt(gtx, gty));
-                float dmgFrac = MathF.Min(chunks.Damage.Get(gtx, gty) / TileDamage.MaxHPFor(type), 1f);
+                float dmgFrac = MathF.Min(chunks.Damage.Get(gtx, gty) / chunks.MaxHPFor(gtx, gty, type), 1f);
                 if (dmgFrac > 0f) color = Color.Lerp(color, Color.Black, dmgFrac * DamageDarkness);
                 _tileColor[i] = color;
 

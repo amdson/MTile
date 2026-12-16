@@ -43,6 +43,12 @@ public static class MovementPriorities
     public const int StandingPassive  = 10;
     public const int CrouchedActive   = 15;
     public const int CrouchedPassive  = 15;
+    // Swimming: active while meaningfully submerged in water (SwimmingState). Above the
+    // dry-land free/ground states so being submerged switches cleanly to water controls,
+    // while below WallSlide/Dropdown/TerrainCarried/Stun/Climb/Jumps/Dash so deliberate
+    // exits (surface jumps, ledge grabs, mantles, dashes) and combat reactions still win.
+    public const int SwimmingActive   = 18;
+    public const int SwimmingPassive  = 18;
     public const int WallSlideActive  = 20;
     public const int WallSlidePassive = 20;
     // Dropdown: hold Down on the edge of a platform → slip off. Preempts Standing/Crouched;

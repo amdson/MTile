@@ -130,6 +130,8 @@ public abstract class SlashLikeAction : ActionState
     protected abstract Color   SlashColor          { get; }
     protected abstract bool    RequireGround       { get; }
     protected abstract bool    RequireAir          { get; }
+    // Optional passive step-off coyote grace (seconds) for grounded armored swings.
+    protected virtual  float   GroundCoyoteSeconds => 0f;
     // Override to gate on combo flags (Slash2 → cond.Slash2Ready).
     protected virtual  bool    CombosOk(ConditionState cond) => true;
     // Combo steps may fire from ANY point of the recovery countdown (their combo
@@ -143,6 +145,22 @@ public abstract class SlashLikeAction : ActionState
     protected const float ComboGapFraction = 0.4f;
     protected void OpenComboGap(ConditionState c, int currentFrame, float dt)
         => c.ComboGapExpireFrame = currentFrame + SimFrames.FromSeconds(ComboGapFraction * Duration, dt);
+    // How old a click a COMBO STEP (EntryFromAnyRecoveryIndex) still accepts. Default is
+    // the long DefaultLookbackFrames; the ground string overrides it tighter (see
+    // GroundComboClickLookbackFrames).
+    protected virtual  int     ComboClickLookbackFrames => IntentBuffer.DefaultLookbackFrames;
+    // Ground string S1 -> S2 -> S3 continuation (2026-12-15, designer: "lower groundslash
+    // combo click gap combo window"). A stray or early click used to turn into the next
+    // slash well after it was meant - the Slash2Ready/Slash3Ready flag lived 1.0 s past
+    // the swing and a combo step read clicks up to 20 f old, so a late S3 walked into a
+    // parry. Now the continuation needs a click close to the previous swing: the flag
+    // lives GroundComboWindowSeconds past its exit (the ComboGap's ~4-5 f inside it), and
+    // the click may be at most GroundComboClickLookbackFrames old - the opener's window,
+    // so a click from S1's startup onward still carries into S2 (S2 may start ~17 f in).
+    protected const float GroundComboWindowSeconds       = 0.25f;   // was 1.0 s
+    // Kept at the default 20 f: at 12 f a fast triple click (every 6-8 f) lost S3, because the
+    // third click lands before S2 has started and is older than 12 f by the time S2 ends.
+    protected const int   GroundComboClickLookbackFrames = IntentBuffer.DefaultLookbackFrames;
     // Override to clear the flag we just used + the recovery flag.
     protected virtual  void    OnEnterClearFlags(ConditionState cond) { }
     // Override to set the next-stage flag + recovery duration. Durations are
@@ -249,7 +267,7 @@ public abstract class SlashLikeAction : ActionState
         // Openers accept a click only OpenerLookbackFrames old; combo steps keep the
         // long window so a buffered follow-up survives the previous swing.
         if (!ctx.Intents.Peek(IntentType.Click, ctx.CurrentFrame, out _,
-                              EntryFromAnyRecoveryIndex ? IntentBuffer.DefaultLookbackFrames
+                              EntryFromAnyRecoveryIndex ? ComboClickLookbackFrames
                                                         : IntentBuffer.OpenerLookbackFrames)) return false;
         // Strict from-set: fire only out of neutral/recovery (never over a live
         // action), and openers wait out the full countdown.
@@ -259,8 +277,9 @@ public abstract class SlashLikeAction : ActionState
         // its own 0.2s entry window — see GuardAction.
         if (ctx.Combat?.BlocksAttack == true) return false;
         // GroundedForActions, not the raw probe: a vault lifts the body clear of the
-        // floor, and a slash out of it should still be a ground slash.
-        bool grounded = ctx.GroundedForActions;
+        // floor, and a slash out of it should still be a ground slash. Grounded armored
+        // finishers (GroundSlash3) also accept a brief passive step-off coyote window.
+        bool grounded = ctx.GroundedWithPassiveCoyote(GroundCoyoteSeconds);
         if (RequireGround && !grounded) return false;
         if (RequireAir    &&  grounded) return false;
         if (!CombosOk(ab.Condition)) return false;
@@ -400,7 +419,10 @@ public abstract class SlashLikeAction : ActionState
     // match. With no sheet loaded the glow pass (GlowRenderer, via SlashTrail /
     // SlashGlowColor) still draws the apex streak instead.
     public const string CrescentEffect = "slash_crescent";
-    private const float CrescentSeconds = 8f / 60f;   // the sheet's four frames: 1 + 3 + 2 + 2
+    public const string HeavyEffect    = "slash_heavy";
+    public const string CrouchEffect   = "crouch_slash";
+    public const string DownAirEffect  = "down_air_slash";
+    protected const float CrescentSeconds = 8f / 60f;   // the sheet's four frames: 1 + 3 + 2 + 2
     // The arc sits IN FRONT of the body rather than wrapped round it: its circle is 0.7 of
     // the reach (1.5 x ArcRadius - the catalog entry's size) and is pushed forward by the
     // other 0.3, so the outer edge still lands on the reach and the tails stay ahead of the attacker.
@@ -415,10 +437,15 @@ public abstract class SlashLikeAction : ActionState
         bool  flip = SweepDirection * (vars.AttackDir.X < 0f ? -1f : 1f) > 0f;
         // Mirror flips the art along its forward axis; a half turn on top of that is the
         // flip ACROSS the forward axis this needs.
-        t.Sprite(CrescentEffect, null, progress, body.Position + vars.AttackDir * (ArcRadius * CrescentForward),
+        t.Sprite(SwingEffect, null, progress, body.Position + vars.AttackDir * (ArcRadius * CrescentForward),
                  flip ? aim + MathF.PI : aim,
                  Color.White, mirror: flip, scale: ArcRadiusScale);
     }
+
+    // Grounded forward micro-step target speed (px/s) at this point in the swing; 0 = off.
+    // Overridden by GroundSlash1-3 so a standstill ground string steps forward with the
+    // combo instead of drifting out of S3 range from pushback and recoil.
+    protected virtual float GroundStepSpeed(in ActionVars vars) => 0f;
 
     // Newton's-third-law recoil from last frame's connecting hit (Plans/HIT_FEEL_PLAN.md
     // phase 2b) — same 1-frame-inbox read StabAction.ApplyActionForces already does.
@@ -426,6 +453,20 @@ public abstract class SlashLikeAction : ActionState
     // GrabbedSlash) gates whether there's ever anything to read.
     public override void ApplyActionForces(EnvironmentContext ctx, in ActionVars vars)
     {
+        // Grounded forward micro-step first, then recoil — ordering preserves knockback /
+        // pogo impulses (same order as StabAction.ApplyActionForces).
+        float stepSpeed = GroundStepSpeed(in vars);
+        if (stepSpeed > 0f && ctx.GroundedForActions && MathF.Abs(vars.AttackDir.X) > 0.25f)
+        {
+            float aimSign = vars.AttackDir.X > 0f ? 1f : -1f;
+            if (ctx.Intent.CurrentHorizontal * aimSign >= 0)
+            {
+                var v = ctx.Body.Velocity;
+                if (v.X * aimSign < stepSpeed)
+                    ctx.Body.Velocity = new Vector2(aimSign * stepSpeed, v.Y);
+            }
+        }
+
         if (ctx.CombatSystem == null) return;
         var recoil = ctx.CombatSystem.PeekRecoil(vars.HitId);
         if (recoil != Vector2.Zero) ctx.Body.Velocity += recoil;
@@ -465,6 +506,11 @@ public class GroundSlash1 : SlashLikeAction
     protected override float HitstunSecondsOverride => HitstunSeconds;   // 22f (was 18f = 0.30 s; +4f 2026-11-06 pacing pass - S2 lands with 7f to spare, S1-and-stop is -3)
     protected override bool  HoldVictims         => false;
     protected override float BodyDamageScale     => 0.5f;    // poke: 0.25 HP
+    // Step into follow-through on connect (strictly after active frames close) so neutral
+    // S1 tip range stays shorter than CrouchSlash and whiffed S1 doesn't drift forward,
+    // while a landed S1 absorbs recoil and leans cleanly into S2.
+    protected override float GroundStepSpeed(in ActionVars vars)
+        => vars.AttackConnected && vars.TimeInState >= HurtboxStartSeconds + HurtboxActiveSeconds - 0.25f / 60f ? 85f : 0f;
     protected override void OnExitSetFlags(ConditionState c, int f, float dt, bool connected)
     {
         // Hit-confirm (`connected`) is tracked but intentionally does NOT gate the
@@ -474,10 +520,10 @@ public class GroundSlash1 : SlashLikeAction
         // The Dancing-Blade rhythm: the flag only exists once S1 EXITS (12f in), and
         // OpenComboGap holds S2 off for another 0.4 × Duration, so the earliest S2 is
         // frame ~17.
-        ConditionState.SetForSeconds(ref c.Slash2Ready, ref c.Slash2ExpireFrame, 1.0f, f, dt);
+        ConditionState.SetForSeconds(ref c.Slash2Ready, ref c.Slash2ExpireFrame, GroundComboWindowSeconds, f, dt);
         // Leaving the combo pays the finisher's tail (36f, 2026-10-18); the next combo
         // step ignores the countdown, so continuing stays lag-free.
-        c.StampRecoveryForSeconds(connected ? FrameData.GroundSlash1.HitEndLag : FrameData.GroundSlash1.EndLag, f, dt);
+        c.StampRecoveryForSeconds(FrameData.GroundSlash1.EndLag, f, dt);
         OpenComboGap(c, f, dt);
     }
 }
@@ -499,12 +545,20 @@ public class GroundSlash2 : SlashLikeAction
     protected override float HitstunSecondsOverride => 0.30f;
     protected override bool  HoldVictims         => false;
     protected override float BodyDamageScale     => 0.6f;    // poke: 0.30 HP
+    // Forward micro-step during early windup + follow-through to keep pace with S1/S2 pushback.
+    protected override float GroundStepSpeed(in ActionVars vars)
+        => (vars.TimeInState < HurtboxStartSeconds - 1.5f / 60f)
+        || (vars.TimeInState >= HurtboxStartSeconds + HurtboxActiveSeconds - 0.25f / 60f)
+            ? 95f : 0f;
 
     // Combo moves preempt Recovery via higher passive priority.
     public override int PassivePriority => 50;
 
     protected override bool EntryFromAnyRecoveryIndex => true;
     protected override bool CombosOk(ConditionState c) => c.Slash2Ready;
+    protected override int  ComboClickLookbackFrames  => GroundComboClickLookbackFrames;
+    public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState ab)
+        => !CrouchSlash.IsIntentionalCrouch(ctx) && base.CheckPreConditions(ctx, ab);
     protected override void OnEnterClearFlags(ConditionState c)
     {
         c.Slash2Ready    = false;
@@ -513,8 +567,8 @@ public class GroundSlash2 : SlashLikeAction
     protected override void OnExitSetFlags(ConditionState c, int f, float dt, bool connected)
     {
         // `connected` tracked but not gating — see GroundSlash1.OnExitSetFlags.
-        ConditionState.SetForSeconds(ref c.Slash3Ready, ref c.Slash3ExpireFrame, 1.0f, f, dt);
-        c.StampRecoveryForSeconds(connected ? FrameData.GroundSlash2.HitEndLag : FrameData.GroundSlash2.EndLag, f, dt);   // see GroundSlash1
+        ConditionState.SetForSeconds(ref c.Slash3Ready, ref c.Slash3ExpireFrame, GroundComboWindowSeconds, f, dt);
+        c.StampRecoveryForSeconds(FrameData.GroundSlash2.EndLag, f, dt);   // see GroundSlash1
         OpenComboGap(c, f, dt);
     }
 }
@@ -529,24 +583,37 @@ public class GroundSlash3 : SlashLikeAction
     protected override float SweepAngleDeg       => 160f;
     protected override float SweepDirection      => +1f;
     protected override float KnockbackMagnitude  => 140f;
-    protected override float StrikeSpeed         => 300f;    // the combo launcher — 225 px/s on a player
+    // Combo launcher (300 → 450 after PokeStrikeSpeed rose to 310): 337.5 px/s dv on a
+    // stationary player — cleanly above S1/S2 (232.5) and breaks Stab/AirHammer armor (320).
+    protected override float StrikeSpeed         => 450f;
     protected override float BodyDamageScale     => 1.2f;    // finisher: 0.60 HP
     protected override float HitstunSecondsOverride => 0.40f;   // 24f: a little UNDER its ~28f post-hit tail (play-test 2026-11-05) - the 40px launch is what makes the retaliation hard, not the frames
     protected override float LaunchDecay         => 350f;    // ~169 px/s applied -> ~40px carry, past slash reach
-    // Light armor through the wind-up and swing (grounded by RequireGround): tanks the
-    // 100 px/s pokes (S1/S2) so the finisher can't be jabbed out of its startup, not a
-    // crouch slash (150) or anything heavier (todo K6).
-    private const float ArmorStrength = 110f;
+    // Committed forward step through S3's windup so standstill S1->S2->S3 connects cleanly.
+    protected override float GroundStepSpeed(in ActionVars vars)
+        => vars.TimeInState < HurtboxStartSeconds - 0.5f / 60f ? 105f : 0f;
+    // Light armor through the wind-up and swing (grounded by RequireGround): tanks S1/S2
+    // pokes even head-on during S3's 105 px/s windup step (0.75 * (310 + 105) = 311.25)
+    // so the finisher can't be jabbed out of its startup, while losing to finishers/heavies.
+    private const float ArmorStrength = 315f;
     public override float ArmorProfile(in ActionVars vars)
         => vars.TimeInState < HurtboxStartSeconds + HurtboxActiveSeconds ? ArmorStrength : 0f;
     protected override Color SlashColor          => Color.OrangeRed;
     protected override bool  RequireGround       => true;
     protected override bool  RequireAir          => false;
+    // Passive step-off coyote grace: if GroundSlash2's forward micro-step carries the
+    // player briefly off a 1-tile lip into FallingState, clicking for the armored
+    // finisher within 5f still fires GroundSlash3 instead of dropping into AirSlash1.
+    protected override float GroundCoyoteSeconds => StabAction.ArmorCoyoteSeconds;
+    public override string   SwingEffect         => HeavyEffect;
 
     public override int PassivePriority => 50;
 
     protected override bool EntryFromAnyRecoveryIndex => true;
     protected override bool CombosOk(ConditionState c) => c.Slash3Ready;
+    protected override int  ComboClickLookbackFrames  => GroundComboClickLookbackFrames;
+    public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState ab)
+        => !CrouchSlash.IsIntentionalCrouch(ctx) && base.CheckPreConditions(ctx, ab);
     protected override void OnEnterClearFlags(ConditionState c)
     {
         c.Slash3Ready    = false;
@@ -557,14 +624,14 @@ public class GroundSlash3 : SlashLikeAction
         // End of chain — no further combo flag. The finisher pays the long tail
         // (retime: 18f — the launch is the reward, the lag is the price; doubled to
         // 36f 2026-10-18).
-        c.StampRecoveryForSeconds(connected ? FrameData.GroundSlash3.HitEndLag : FrameData.GroundSlash3.EndLag, f, dt);
+        c.StampRecoveryForSeconds(FrameData.GroundSlash3.EndLag, f, dt);
     }
 }
 
-// Crouch slash — only fires from CrouchedState. Longer reach than a stand slash,
-// no combo chain (deliberately a one-and-done from a low stance). Preempts
-// GroundSlash1 via higher passive priority when crouched; precondition fails
-// when not crouched so the regular slash takes over.
+// Crouch slash — fires on a grounded click with Down held (IsIntentionalCrouch). Longer
+// reach than a stand slash, no combo chain (deliberately a one-and-done from a low
+// stance). Preempts GroundSlash1 via higher passive priority; precondition fails
+// without Down so the regular slash takes over.
 public class CrouchSlash : SlashLikeAction
 {
     protected override float Duration            => FrameData.CrouchSlash.Total;   // retime: dtilt-shaped — 7f/3f, quick tail
@@ -581,25 +648,60 @@ public class CrouchSlash : SlashLikeAction
     protected override Color SlashColor          => Color.Goldenrod;
     protected override bool  RequireGround       => true;
     protected override bool  RequireAir          => false;
+    public override string   SwingEffect         => CrouchEffect;
 
-    // Beats GroundSlash1 (30/30) on ties without out-prioritizing Slash2/3 combos (50).
-    public override int PassivePriority => 32; 
+    // Low horizontal foreshortened sweep: mirror horizontally when facing left so the
+    // ground-skimming underside stays on the bottom instead of flipping upside down.
+    public override void Telegraph(TelegraphList t, PhysicsBody body, in ActionVars vars)
+    {
+        if (!SwingFxProgress(vars.TimeInState, HurtboxStartSeconds, CrescentSeconds, out float progress)) return;
+        if (vars.AttackDir.LengthSquared() < 1e-6f) return;
+        bool  flipX = vars.AttackDir.X < 0f;
+        float rot   = flipX ? MathF.Atan2(-vars.AttackDir.Y, -vars.AttackDir.X)
+                            : MathF.Atan2(vars.AttackDir.Y, vars.AttackDir.X);
+        var origin  = body.Position + new Vector2(0f, PlayerCharacter.Radius * 0.45f);
+        t.Sprite(CrouchEffect, null, progress, origin, rot, Color.White, mirror: flipX, scale: ArcRadiusScale);
+    }
+
+    // Beats GroundSlash1 (30) AND GroundSlash2/3 (50) — mirrors DownAirSlash (52): holding
+    // Down is an explicit request for the low poke, so a lingering
+    // Slash2Ready/Slash3Ready flag from an earlier standing swing never steals it. Still
+    // under GuardRetaliate (55) and the grab family.
+    public override int PassivePriority => 52;
 
     protected override bool CombosOk(ConditionState c) => true;
 
+    protected override void OnEnterClearFlags(ConditionState c)
+    {
+        c.Slash2Ready    = false;
+        c.Slash3Ready    = false;
+        c.RecoveryActive = false;
+    }
+
+    // True when a slash click should be the low poke: Down is HELD (2026-12-15, designer:
+    // "gate crouch slash on holding down and slashing, not on being in crouch state") -
+    // whatever the movement state is this frame, so Down+click out of a run, a landing or
+    // the frame before CrouchedState comes up is still the crouch slash. The one non-Down
+    // case kept is a crouch forced by a low ceiling, where a standing swing can't happen.
+    // The seed-bar RMB crouch (EnvironmentContext.SeedCrouch, no Down) stays a standing
+    // slash, as before. Reads input and movement only (actions may read movement).
+    internal static bool IsIntentionalCrouch(EnvironmentContext ctx)
+    {
+        if (ctx.Input.Down) return true;
+        var move = ctx.CurrentMovement ?? ctx.PreviousState?.Invoke(0);
+        return move is CrouchedState && ctx.TryGetCeiling(out _);
+    }
+
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState ab)
     {
-        // Standard slash gating PLUS the player must be in CrouchedState. The
-        // base class doesn't expose CheckPreConditions in a way we can extend
+        // Standard slash gating PLUS Down held (IsIntentionalCrouch). The base
+        // class doesn't expose CheckPreConditions in a way we can extend
         // cleanly, so we duplicate its check and add the crouch requirement.
         if (!ctx.Intents.Peek(IntentType.Click, ctx.CurrentFrame, out _, IntentBuffer.OpenerLookbackFrames)) return false;
         if (!EntryOk(ctx)) return false;
         if (ctx.Combat?.BlocksAttack == true) return false;
         if (!ctx.GroundedForActions) return false;
-        if (ctx.PreviousState(0) is not CrouchedState) return false;
-        // A crouch held only by the seed-crouch request (RMB on the seed bar) is not a
-        // crouch-slash stance: LMB there is an ordinary slash.
-        if (ctx.SeedCrouch && !ctx.Input.Down && !ctx.TryGetCeiling(out _)) return false;
+        if (!IsIntentionalCrouch(ctx)) return false;
         return true;
     }
 
@@ -607,7 +709,7 @@ public class CrouchSlash : SlashLikeAction
     // (dtilt-like): the low poke is the safest normal in the kit.
     protected override void OnExitSetFlags(ConditionState c, int f, float dt, bool connected)
     {
-        c.StampRecoveryForSeconds(connected ? FrameData.CrouchSlash.HitEndLag : FrameData.CrouchSlash.EndLag, f, dt);
+        c.StampRecoveryForSeconds(FrameData.CrouchSlash.EndLag, f, dt);
     }
 }
 
@@ -634,7 +736,7 @@ public class AirSlash1 : SlashLikeAction
         ConditionState.SetForSeconds(ref c.AirSlash2Ready, ref c.AirSlash2ExpireFrame, 1.0f, f, dt);
         // Leaving the air combo pays AirSlash2's tail (28f, 2026-10-18); AirSlash2
         // itself ignores the countdown.
-        c.StampRecoveryForSeconds(connected ? FrameData.AirSlash1.HitEndLag : FrameData.AirSlash1.EndLag, f, dt);
+        c.StampRecoveryForSeconds(FrameData.AirSlash1.EndLag, f, dt);
         OpenComboGap(c, f, dt);
     }
 }
@@ -666,7 +768,7 @@ public class AirSlash2 : SlashLikeAction
     protected override void OnExitSetFlags(ConditionState c, int f, float dt, bool connected)
     {
         // Air finisher's tail: 14f, doubled to 28f 2026-10-18.
-        c.StampRecoveryForSeconds(connected ? FrameData.AirSlash2.HitEndLag : FrameData.AirSlash2.EndLag, f, dt);
+        c.StampRecoveryForSeconds(FrameData.AirSlash2.EndLag, f, dt);
     }
 }
 
@@ -717,7 +819,7 @@ public class AirTurnSlash : SlashLikeAction
     protected override void OnExitSetFlags(ConditionState c, int f, float dt, bool connected)
     {
         // No combo follow-up — turn-around is one-and-done.
-        c.StampRecoveryForSeconds(connected ? FrameData.AirTurnSlash.HitEndLag : FrameData.AirTurnSlash.EndLag, f, dt);
+        c.StampRecoveryForSeconds(FrameData.AirTurnSlash.EndLag, f, dt);
     }
 }
 
@@ -802,6 +904,18 @@ public class DownAirSlash : SlashLikeAction
     protected override Color SlashColor           => Color.MediumSpringGreen;
     protected override bool  RequireGround        => false;
     protected override bool  RequireAir           => true;
+    public override string   SwingEffect          => DownAirEffect;
+
+    // Downward-scooping pogo chop (art faces +Y via ArtForward: 90 in vfx.json);
+    // mirror horizontally with facing so the chop cuts across the same side the body faces.
+    public override void Telegraph(TelegraphList t, PhysicsBody body, in ActionVars vars)
+    {
+        if (!SwingFxProgress(vars.TimeInState, HurtboxStartSeconds, CrescentSeconds, out float progress)) return;
+        if (vars.AttackDir.LengthSquared() < 1e-6f) return;
+        float aim = MathF.Atan2(vars.AttackDir.Y, vars.AttackDir.X);
+        var origin = body.Position + vars.AttackDir * (ArcRadius * 0.2f);
+        t.Sprite(DownAirEffect, null, progress, origin, aim, Color.White, mirror: vars.Facing < 0, scale: ArcRadiusScale);
+    }
     // The wedge is only 30° off vertical, so hemisphere-clamping X would barely
     // change the direction — but it would also flatten a back-aimed chop into a
     // perfectly vertical one, losing the bit of aim the player expressed.
@@ -835,7 +949,7 @@ public class DownAirSlash : SlashLikeAction
     // still roll into the next down-air on the enemy below, one readable beat later.
     protected override void OnExitSetFlags(ConditionState c, int f, float dt, bool connected)
     {
-        c.StampRecoveryForSeconds(connected ? FrameData.DownAirSlash.HitEndLag : FrameData.DownAirSlash.EndLag, f, dt);
+        c.StampRecoveryForSeconds(FrameData.DownAirSlash.EndLag, f, dt);
     }
 
     // Replaces the base's plain `Velocity += recoil` on an ENTITY connect (see the
@@ -924,6 +1038,7 @@ public class DashSlash : SlashLikeAction
     protected override Color SlashColor          => Color.Aquamarine;
     protected override bool  RequireGround       => false;
     protected override bool  RequireAir          => false;
+    public override string   SwingEffect         => HeavyEffect;
 
     public override int PassivePriority => 53;
 
@@ -948,7 +1063,7 @@ public class DashSlash : SlashLikeAction
 
     protected override void OnExitSetFlags(ConditionState c, int f, float dt, bool connected)
     {
-        c.StampRecoveryForSeconds(connected ? FrameData.DashSlash.HitEndLag : FrameData.DashSlash.EndLag, f, dt);
+        c.StampRecoveryForSeconds(FrameData.DashSlash.EndLag, f, dt);
     }
 }
 
@@ -967,8 +1082,8 @@ public class GuardRetaliateAction : SlashLikeAction
     protected override float SweepAngleDeg       => 70f;
     protected override float SweepDirection      => +1f;
     protected override float KnockbackMagnitude  => 280f;     // top of the slash kit — counters reward heavily
-    protected override float StrikeSpeed         => 380f;
-    protected override float StunSeconds         => CombatState.DefaultStunSeconds;   // the one slash that stuns
+    protected override float StrikeSpeed         => 480f;     // 360 px/s dv: top of slash kit, breaks all superarmor (320)
+    protected override float StunSeconds         => CombatState.PlayerStunSeconds;    // the one slash that stuns (was DefaultStunSeconds 0.6 s; 0.36 s since 2026-12-15)
     protected override float BodyDamageScale     => 1.2f;    // counter reward: 0.60 HP
     protected override Color SlashColor          => Color.Cyan;
     protected override bool  RequireGround       => false;

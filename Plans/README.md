@@ -11,6 +11,7 @@ actually does today.
 
 | Plan | State |
 |---|---|
+| [Gameplay visual polish](GAMEPLAY_VISUAL_POLISH.md) | Proposed implementation steps and playtest checks for charge, movement, combat effects, Island framing and the HUD. See the [interactive comparisons](GameplayVisualReview.html). |
 | `CORRECTOR_CONSOLIDATION_PLAN.md` | Phases 1–6 shipped. Open: lever-normalized hinge weighting (§6). The corrector is the actively-tuned area of the codebase. |
 | `ANIMATION_SOLVER_PLAN.md` | Through §11.6 Phase 3.5. Open: horizontal `d.x`/ComOffset (vertical only today), JointLimits as a real constraint class, local-SDF non-penetration. |
 | `GAME1_REFACTOR_PLAN.md` | Item 1 done (debug overlay, HUD, chunk renderer, cosmetics extracted). ~870 lines of render/HUD still inline. |

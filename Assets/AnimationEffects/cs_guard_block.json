@@ -1,0 +1,131 @@
+{
+ "frames": [
+  {
+   "filename": "cs_guard_block 0",
+   "frame": {
+    "x": 1,
+    "y": 1,
+    "w": 114,
+    "h": 167
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 65,
+    "w": 114,
+    "h": 167
+   },
+   "sourceSize": {
+    "w": 232,
+    "h": 296
+   },
+   "duration": 20
+  },
+  {
+   "filename": "cs_guard_block 1",
+   "frame": {
+    "x": 116,
+    "y": 1,
+    "w": 187,
+    "h": 245
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 15,
+    "y": 26,
+    "w": 187,
+    "h": 245
+   },
+   "sourceSize": {
+    "w": 232,
+    "h": 296
+   },
+   "duration": 60
+  },
+  {
+   "filename": "cs_guard_block 2",
+   "frame": {
+    "x": 304,
+    "y": 1,
+    "w": 172,
+    "h": 267
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 56,
+    "y": 15,
+    "w": 172,
+    "h": 267
+   },
+   "sourceSize": {
+    "w": 232,
+    "h": 296
+   },
+   "duration": 55
+  },
+  {
+   "filename": "cs_guard_block 3",
+   "frame": {
+    "x": 477,
+    "y": 1,
+    "w": 136,
+    "h": 134
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 76,
+    "y": 84,
+    "w": 136,
+    "h": 134
+   },
+   "sourceSize": {
+    "w": 232,
+    "h": 296
+   },
+   "duration": 45
+  }
+ ],
+ "meta": {
+  "app": "scripts/build-clipsheet-vfx.py",
+  "image": "cs_guard_block.png",
+  "format": "RGBA8888",
+  "size": {
+   "w": 614,
+   "h": 269
+  },
+  "scale": "1",
+  "frameTags": [
+   {
+    "name": "cs_guard_block",
+    "from": 0,
+    "to": 3,
+    "direction": "forward"
+   }
+  ],
+  "slices": [
+   {
+    "name": "pivot",
+    "color": "#0000ffff",
+    "keys": [
+     {
+      "frame": 0,
+      "bounds": {
+       "x": 34,
+       "y": 148,
+       "w": 1,
+       "h": 1
+      },
+      "pivot": {
+       "x": 0,
+       "y": 0
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

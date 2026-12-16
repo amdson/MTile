@@ -220,10 +220,13 @@ public class ChargedBlast : Entity
         {
             var cell = new Vector2(gtx * Chunk.TileSize + Chunk.TileSize * 0.5f,
                                    gty * Chunk.TileSize + Chunk.TileSize * 0.5f);
-            float dist = (cell - center).Length();
+            var delta = cell - center;
+            float dist = delta.Length();
             if (dist > Radius) continue;          // circle, not the bounding square
             float t = dist / Radius;
-            chunks.DamageCell(gtx, gty, MathHelper.Lerp(CraterCoreDamage, CraterRimDamage, t));
+            var dir = dist > 1e-3f ? delta / dist : new Vector2(0f, -1f);
+            float intensity = MathHelper.Lerp(1.25f, 0.85f, t);
+            chunks.DamageCell(gtx, gty, MathHelper.Lerp(CraterCoreDamage, CraterRimDamage, t), dir, intensity);
         }
     }
 }

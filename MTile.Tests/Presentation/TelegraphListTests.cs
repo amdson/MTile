@@ -161,6 +161,16 @@ public class TelegraphListTests
         Assert.Equal(0, t.Count);
     }
 
+    [Fact]
+    public void BurstActionTelegraphsNothingOutsideItsHitboxWindow()
+    {
+        var body = new PhysicsBody(Polygon.CreateRegular(PlayerCharacter.Radius, 6), new Vector2(100f, 200f));
+        var t = new TelegraphList();
+        var vars = new ActionVars { TimeInState = 0f, IsGrounded = true, AttackDir = Vector2.UnitX };
+        new BurstAction().Telegraph(t, body, in vars);
+        Assert.Equal(0, t.Count);
+    }
+
     // A Sprite carries a name the renderer resolves, and counts the primitives emitted
     // after it as its stand-in — drawn only when the art is missing.
     [Fact]
@@ -180,5 +190,98 @@ public class TelegraphListTests
         Assert.Equal("lock", t[1].Tag);
         Assert.True(t[1].Mirror);
         Assert.Equal(2, t[1].Fallback);
+    }
+
+    [Fact]
+    public void DistinctCombatMoves_EmitTheirDefaultSwingSprites()
+    {
+        var body = new PhysicsBody(Polygon.CreateRegular(PlayerCharacter.Radius, 6), new Vector2(100f, 200f));
+
+        // GroundSlash1 → slash_crescent; GroundSlash3 / DashSlash → slash_heavy
+        var t = new TelegraphList();
+        var s1Vars = new ActionVars { TimeInState = FrameData.GroundSlash1.Startup, AttackDir = Vector2.UnitX, Facing = 1 };
+        new GroundSlash1().Telegraph(t, body, in s1Vars);
+        Assert.Equal(SlashLikeAction.CrescentEffect, Assert.Single(Enumerable.Range(0, t.Count).Select(i => t[i])).Art);
+
+        t.Clear();
+        var s3Vars = new ActionVars { TimeInState = FrameData.GroundSlash3.Startup, AttackDir = Vector2.UnitX, Facing = 1 };
+        new GroundSlash3().Telegraph(t, body, in s3Vars);
+        Assert.Equal(SlashLikeAction.HeavyEffect, t[0].Art);
+
+        t.Clear();
+        var dashVars = new ActionVars { TimeInState = FrameData.DashSlash.Startup, AttackDir = Vector2.UnitX, Facing = 1 };
+        new DashSlash().Telegraph(t, body, in dashVars);
+        Assert.Equal(SlashLikeAction.HeavyEffect, t[0].Art);
+
+        // CrouchSlash → crouch_slash (mirrors horizontally facing left without flipping upside down)
+        t.Clear();
+        var crouchL = new ActionVars { TimeInState = FrameData.CrouchSlash.Startup, AttackDir = -Vector2.UnitX, Facing = -1 };
+        new CrouchSlash().Telegraph(t, body, in crouchL);
+        Assert.Equal(SlashLikeAction.CrouchEffect, t[0].Art);
+        Assert.True(t[0].Mirror);
+        Assert.Equal(0f, t[0].Rotation, 3);
+
+        // DownAirSlash → down_air_slash
+        t.Clear();
+        var dairVars = new ActionVars { TimeInState = FrameData.DownAirSlash.Startup, AttackDir = Vector2.UnitY, Facing = -1 };
+        new DownAirSlash().Telegraph(t, body, in dairVars);
+        Assert.Equal(SlashLikeAction.DownAirEffect, t[0].Art);
+        Assert.True(t[0].Mirror);
+
+        // AirWhipKick → back_kick (hip origin, mirrors facing left)
+        t.Clear();
+        var kickL = new ActionVars { TimeInState = FrameData.AirWhipKick.Startup, StabDir = -Vector2.UnitX, Facing = -1 };
+        new AirWhipKick().Telegraph(t, body, in kickL);
+        Assert.Equal(AirWhipKick.KickEffect, t[0].Art);
+        Assert.True(t[0].Mirror);
+        Assert.Equal(0f, t[0].Rotation, 3);
+
+        // AirHammerAction → air_hammer
+        t.Clear();
+        var hammerVars = new ActionVars { TimeInState = FrameData.AirHammerAction.Startup, Facing = 1 };
+        new AirHammerAction().Telegraph(t, body, in hammerVars);
+        Assert.Equal(AirHammerAction.HammerEffect, t[0].Art);
+        Assert.False(t[0].Mirror);
+
+        // PulseAction → pulse_wave (centred on body, with expanding ring fallback)
+        t.Clear();
+        var pulseVars = new ActionVars { TimeInState = FrameData.PulseAction.Startup, IsGrounded = true };
+        new PulseAction().Telegraph(t, body, in pulseVars);
+        Assert.Equal(PulseAction.WaveEffect, t[0].Art);
+        Assert.Equal(body.Position, t[0].A);
+        Assert.Equal(1, t[0].Fallback);
+        Assert.Equal(TelegraphKind.Ring, t[1].Kind);
+
+        // BurstAction → burst_wave (anchored at NearCenter, mirrors left, scales with charge, has fallback)
+        t.Clear();
+        var burstNearVars = new ActionVars
+        {
+            TimeInState = BurstAction.HitboxStartTime,
+            AttackDir = Vector2.UnitX,
+            IsGrounded = true,
+            ChargeBoost = 0f,
+        };
+        new BurstAction().Telegraph(t, body, in burstNearVars);
+        Assert.Equal(BurstAction.BurstEffect, t[0].Art);
+        Assert.Equal(BurstAction.NearCenter(body.Position, Vector2.UnitX), t[0].A);
+        Assert.False(t[0].Mirror);
+        Assert.Equal(1f, t[0].Scale, 3);
+        Assert.Equal(1, t[0].Fallback);
+        Assert.Equal(TelegraphKind.Ring, t[1].Kind);
+
+        t.Clear();
+        var burstFanLeftVars = new ActionVars
+        {
+            TimeInState = BurstAction.FanStartTime + 0.05f,
+            AttackDir = -Vector2.UnitX,
+            IsGrounded = false,
+            ChargeBoost = 1f,
+        };
+        new BurstAction().Telegraph(t, body, in burstFanLeftVars);
+        Assert.Equal(BurstAction.BurstEffect, t[0].Art);
+        Assert.True(t[0].Mirror);
+        Assert.Equal(0f, t[0].Rotation, 3);
+        Assert.True(t[0].Scale > 1.3f, "Full charge should scale burst_wave to match charged reach.");
+        Assert.True(t[0].Fallback > 1, "Fan stage fallback should emit the arc line segments.");
     }
 }

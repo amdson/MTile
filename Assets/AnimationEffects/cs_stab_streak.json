@@ -1,0 +1,131 @@
+{
+ "frames": [
+  {
+   "filename": "cs_stab_streak 0",
+   "frame": {
+    "x": 1,
+    "y": 1,
+    "w": 115,
+    "h": 11
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 17,
+    "y": 65,
+    "w": 115,
+    "h": 11
+   },
+   "sourceSize": {
+    "w": 272,
+    "h": 140
+   },
+   "duration": 20
+  },
+  {
+   "filename": "cs_stab_streak 1",
+   "frame": {
+    "x": 117,
+    "y": 1,
+    "w": 196,
+    "h": 31
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 17,
+    "y": 55,
+    "w": 196,
+    "h": 31
+   },
+   "sourceSize": {
+    "w": 272,
+    "h": 140
+   },
+   "duration": 35
+  },
+  {
+   "filename": "cs_stab_streak 2",
+   "frame": {
+    "x": 314,
+    "y": 1,
+    "w": 212,
+    "h": 81
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 16,
+    "y": 30,
+    "w": 212,
+    "h": 81
+   },
+   "sourceSize": {
+    "w": 272,
+    "h": 140
+   },
+   "duration": 65
+  },
+  {
+   "filename": "cs_stab_streak 3",
+   "frame": {
+    "x": 527,
+    "y": 1,
+    "w": 243,
+    "h": 63
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 17,
+    "y": 39,
+    "w": 243,
+    "h": 63
+   },
+   "sourceSize": {
+    "w": 272,
+    "h": 140
+   },
+   "duration": 35
+  }
+ ],
+ "meta": {
+  "app": "scripts/build-clipsheet-vfx.py",
+  "image": "cs_stab_streak.png",
+  "format": "RGBA8888",
+  "size": {
+   "w": 771,
+   "h": 83
+  },
+  "scale": "1",
+  "frameTags": [
+   {
+    "name": "cs_stab_streak",
+    "from": 0,
+    "to": 3,
+    "direction": "forward"
+   }
+  ],
+  "slices": [
+   {
+    "name": "pivot",
+    "color": "#0000ffff",
+    "keys": [
+     {
+      "frame": 0,
+      "bounds": {
+       "x": 16,
+       "y": 70,
+       "w": 1,
+       "h": 1
+      },
+      "pivot": {
+       "x": 0,
+       "y": 0
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

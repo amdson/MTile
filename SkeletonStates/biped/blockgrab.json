@@ -607,5 +607,6 @@
         }
       ]
     }
-  ]
+  ],
+  "SettleClip": "BlockGrabAction.Throw"
 }

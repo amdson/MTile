@@ -39,14 +39,19 @@ public static class TerrainSurfaces
     private const float FaceProbe   = 4f;   // px past a sprout face when testing "is there solid behind it"
 
 
-    // The rig tips the terrain polices: toes, ankles, hands, head (world[i].Translation is
-    // the bone's FAR tip under the joint chain). Torso bones are deliberately absent — the
-    // body proper is the physics engine's job; this keeps rows scarce and avoids a face
-    // near the hip bending the whole spine.
+    // The rig tips the terrain polices: ankles/toes, knees, hands, elbows, head
+    // (world[i].Translation is the bone's FAR tip under the joint chain, so upper-limb far
+    // tips are the knees and elbows). Torso bones are deliberately absent — the body proper
+    // is the physics engine's job; this keeps rows scarce and avoids a face near the hip
+    // bending the whole spine. Lower legs come first so ground/riser faces near the feet
+    // always claim slots first even when a caller passes a small scratch buffer.
     // The support points (EndpointResolver, role "support") are added per rig: on the stick
     // figure they ARE the lower-leg ends; on a rig with real feet they are the foot tips.
     private static readonly string[] TipNames =
-        { "leg_l_lower", "leg_r_lower", "arm_l_lower", "arm_r_lower", "head" };
+    {
+        "leg_l_lower", "leg_r_lower", "leg_l_upper", "leg_r_upper",
+        "arm_l_lower", "arm_r_lower", "arm_l_upper", "arm_r_upper", "head"
+    };
 
     // A tip within this clearance of a face can plausibly engage within one solve —
     // reported via `near` so the animator's off-locomotion static solve only runs when
@@ -178,6 +183,7 @@ public static class TerrainSurfaces
         float planeOff = n.X * p.X + n.Y * p.Y;
         float along = t.X * p.X + t.Y * p.Y;
         float lo = along - HalfTile, hi = along + HalfTile;
+        int mask = 1 << bone;
         for (int i = 0; i < count; i++)
         {
             var e = dest[i];
@@ -190,13 +196,32 @@ public static class TerrainSurfaces
             // Each end of the run keeps the concavity of whichever piece supplies it.
             float xLo = lo < eLo - TouchEps ? extLo : eLo < lo - TouchEps ? e.ExtLo : MathF.Max(extLo, e.ExtLo);
             float xHi = hi > eHi + TouchEps ? extHi : eHi > hi + TouchEps ? e.ExtHi : MathF.Max(extHi, e.ExtHi);
+            mask |= e.BoneMask;
+            // Fold any later coplanar run that the widened span now bridges (e.g. a backward
+            // elbow and forward foot scanning non-adjacent tile starts that later meet).
+            for (int j = i + 1; j < count; j++)
+            {
+                var ej = dest[j];
+                if (ej.Normal.X != n.X || ej.Normal.Y != n.Y) continue;
+                if (MathF.Abs((ej.Normal.X * ej.Point.X + ej.Normal.Y * ej.Point.Y) - planeOff) >= CoplanarEps) continue;
+                float jAlong = t.X * ej.Point.X + t.Y * ej.Point.Y;
+                float jLo = jAlong - ej.HalfLength, jHi = jAlong + ej.HalfLength;
+                if (mLo > jHi + TouchEps || mHi < jLo - TouchEps) continue;
+                xLo = mLo < jLo - TouchEps ? xLo : jLo < mLo - TouchEps ? ej.ExtLo : MathF.Max(xLo, ej.ExtLo);
+                xHi = mHi > jHi + TouchEps ? xHi : jHi > mHi + TouchEps ? ej.ExtHi : MathF.Max(xHi, ej.ExtHi);
+                mLo = MathF.Min(mLo, jLo);
+                mHi = MathF.Max(mHi, jHi);
+                mask |= ej.BoneMask;
+                dest[j] = dest[--count];
+                j = i;
+            }
             float mid = 0.5f * (mLo + mHi);
-            dest[i] = new SolverSurface(n * planeOff + t * mid, n, e.Margin, e.BoneMask | (1 << bone),
+            dest[i] = new SolverSurface(n * planeOff + t * mid, n, e.Margin, mask,
                                         0.5f * (mHi - mLo), xLo, xHi);
             return;
         }
         if (count < dest.Length)
-            dest[count++] = new SolverSurface(p, n, 0f, 1 << bone, HalfTile, extLo, extHi);
+            dest[count++] = new SolverSurface(p, n, 0f, mask, HalfTile, extLo, extHi);
         // Buffer full: silently drop — MaxSurfaces bounds the solve anyway; acceptable
         // for a render-only guard.
     }

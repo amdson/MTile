@@ -42,6 +42,13 @@ public sealed class TutorialThrowDummy : Entity
         GravityScale = 1f;
         Mass         = Weight;
         Color        = new Color(220, 190, 120);
+        Sprite       = new TrainingDummySprite(TrainingDummySprite.Style.Throw, PlayerCharacter.Radius * 2f, PlayerCharacter.Radius * 2f);
+    }
+
+    public override void SyncSprite()
+    {
+        if (Sprite is TrainingDummySprite d) d.SyncFrom(this);
+        else base.SyncSprite();
     }
 
     public override Vector2 OnHit(in Hitbox hit, in Hurtbox hurt)

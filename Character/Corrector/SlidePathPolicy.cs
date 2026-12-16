@@ -29,8 +29,12 @@ public struct SlidePathPolicy : IPathTrackPolicy
         return true;
     }
 
-    // The path's direction at the body: its first segment (vertex 0 is the body).
+    // The path's direction at the body: its first segment (guarded against a
+    // degenerate or empty polyline when a blocked clip fallback finds no route).
     public int BuildChannels(CorrectorScratch s, int H, int rowCount)
-        => CorrectorChannels.BuildSlide(s, H, Dir,
-            Vector2.Normalize(s.BeadVerts[1] - s.BeadVerts[0]), Pace);
+    {
+        var d = s.BeadVerts[1] - s.BeadVerts[0];
+        var dir = d.LengthSquared() > 1e-6f ? Vector2.Normalize(d) : Vector2.Zero;
+        return CorrectorChannels.BuildSlide(s, H, Dir, dir, Pace);
+    }
 }

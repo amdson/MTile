@@ -23,6 +23,11 @@ namespace MTile;
 // visible) evicts the crystal (ChunkMap.EvictCrystal): a wall raised across a pending
 // wave cuts it.
 //
+// What a wave DOES leave is thorns (2026-12-16): a crystal that lives out its full life
+// beside solid ground leaves a rooting spike tile in its cell, and ThornRot eats the block
+// from there. One that broke on a victim, or only ever stood on another crystal, leaves
+// nothing.
+//
 // Determinism: Tick collects every decision against the pre-tick state, then applies, so
 // dictionary order (which differs between a live table and a restored copy) can't leak.
 public sealed class CrystalWaveField
@@ -91,6 +96,7 @@ public sealed class CrystalWaveField
 
     private readonly List<((int gtx, int gty) cell, SproutFaces baseFace)> _seedScratch = new();
     private readonly List<(int gtx, int gty)> _dropScratch = new();
+    private readonly List<(int gtx, int gty)> _thornScratch = new();
     private readonly List<EntityId> _waveScratch = new();
     private readonly List<(EntityId, EntityId)> _tallyScratch = new();
 
@@ -212,6 +218,7 @@ public sealed class CrystalWaveField
         {
             _seedScratch.Clear();
             _dropScratch.Clear();
+            _thornScratch.Clear();
             foreach (var (cell, c) in _cells)
             {
                 if (c.Pending)
@@ -229,6 +236,8 @@ public sealed class CrystalWaveField
                 }
                 else if (now - c.GoneFrame >= CrystalWave.ResidueFrames)
                     _dropScratch.Add(cell);
+                else if (!c.Broken && now == c.GoneFrame)
+                    _thornScratch.Add(cell);
             }
             foreach (var (cell, baseFace) in _seedScratch)
             {
@@ -238,6 +247,18 @@ public sealed class CrystalWaveField
                 _cells[cell] = c;
             }
             foreach (var cell in _dropScratch) _cells.Remove(cell);
+
+            // Faded crystals leave a thorn where they touched terrain (TryRequestSpike refuses
+            // a cell with no solid face). Sorted, so the writes happen in one order everywhere.
+            _thornScratch.Sort(static (a, b) => a.gtx != b.gtx ? a.gtx.CompareTo(b.gtx) : a.gty.CompareTo(b.gty));
+            foreach (var cell in _thornScratch)
+            {
+                var c = _cells[cell];
+                if (!chunks.TryRequestSpike(cell.gtx, cell.gty, c.Side.Team, rooting: true)) continue;
+                // Writing the spike evicted the crystal; its residue still has a job (a late
+                // request beside it continues the wave instead of opening a new root).
+                _cells[cell] = c;
+            }
         }
 
         if (_waves.Count > 0)

@@ -1,5 +1,8 @@
 using System;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
 using Microsoft.JSInterop;
 using Microsoft.Xna.Framework;
 
@@ -7,7 +10,7 @@ namespace MTile.Web.Pages;
 
 // Host page + lobby for browser two-player play (versus and co-op).
 //
-// The lobby is a small state machine over wwwroot/mtileRtc.js (the browser twin of
+// The lobby is a state machine over wwwroot/mtileRtc.js (the browser twin of
 // MTile.Rtc/RtcConnection.cs). It hands Game1 a NetSetup — the transport-agnostic seam the
 // rollback session already speaks — so nothing in the sim knows a browser is involved.
 //
@@ -28,6 +31,9 @@ namespace MTile.Web.Pages;
 // (Phase.Handshaking) and only then StartTicking; hello/ack packets are peeled off in
 // Route by their 0xFE tag so RollbackSession never sees them.
 //
+// ICE servers (STUN + optional credentialed TURN) live in wwwroot/net-config.js and are
+// read by mtileRtc.js when passed null.
+//
 // The render loop (initRenderJS -> rAF -> TickDotNet) only starts once we reach Playing, so
 // the game is never constructed behind the lobby overlay.
 public partial class Index : IDisposable
@@ -47,18 +53,29 @@ public partial class Index : IDisposable
         Failed,
     }
 
-    // Matches the desktop default (MTile.Desktop/Program.cs).
-    private static readonly string[] StunUrls = { "stun:stun.l.google.com:19302" };
+    private sealed class RtcStatsDto
+    {
+        public int RttMs { get; set; } = -1;
+        public string CandidateType { get; set; } = "";
+        public string State { get; set; } = "";
+        public string IceState { get; set; } = "";
+        public string ChannelState { get; set; } = "";
+        public long BytesSent { get; set; }
+        public long BytesReceived { get; set; }
+    }
 
     private const int ConnectTimeoutMs = 30_000;
 
     // How long a host sits on "waiting for opponent" before giving up. Generous — the
     // opponent is a human finding the code in chat, not a machine.
     private const int AnswerWaitTimeoutMs = 300_000;
+    private const int HelloResendMs = 150;
+    private const int NetStatsPollMs = 1500;
 
-    private Game _game;
+    private MTile.Game1 _game;
     private MTile.NetSetup _net;
     private DotNetObjectReference<Index> _selfRef;
+    private bool _disposed;
 
     private Phase _phase = Phase.Menu;
     private string _offerBlob = "";
@@ -67,6 +84,7 @@ public partial class Index : IDisposable
     private string _pastedAnswer = "";
     private string _roomCode = "";
     private string _enteredCode = "";
+    private bool _deepLinkedRoom;
     private bool _signalReady;   // firebase-config.js filled in -> room-code UI offered
     private string _error = "";
 
@@ -78,7 +96,8 @@ public partial class Index : IDisposable
     // Solo only: which bot drives a second player ("" = none, the default). The names
     // are GameConfig.BotOpponent's — Game1 maps them to the bot brains.
     private string _bot = "";
-    private static readonly (string Name, string Label)[] BotChoices = MTile.Net.BotRoster.Choices;
+    private static readonly (string Name, string Label)[] BotChoices =
+        System.Array.ConvertAll(MTile.Net.BotRoster.Choices, c => (c.Name, c.Label.Split(" (")[0]));   // names only: the roster's "(…)" notes are for us
     // "Sharp rendering" (high-DPI): render at the display's physical pixels. On by
     // default, remembered in localStorage, overridable with ?sharp=0|1. tickJS sizes the
     // canvas and reports the CSS size + scale each frame; Game1 reads them through its
@@ -87,38 +106,102 @@ public partial class Index : IDisposable
     private bool _sharpFromUrl;
     private static Microsoft.Xna.Framework.Point s_cssSize;
     private static float s_pixelScale = 1f;
-    private void OnSharpChanged(Microsoft.AspNetCore.Components.ChangeEventArgs e)
+
+    private void OnSharpChanged(ChangeEventArgs e)
     {
         _sharp = e.Value is true;
         _ = JsRuntime.InvokeVoidAsync("mtileSetSharp", _sharp);
     }
+
     private bool IsCoop => StageInfo?.Coop ?? false;
+    private bool IsDuel => StageInfo?.Duel ?? false;
     private string StageLabel => StageInfo?.Label ?? _stage;
+    private string StageSummary => StageInfo?.Summary ?? "";
+    private string StageBadgeText => IsCoop ? "co-op" : IsDuel ? "1v1 duel" : "versus";
     private string PeerNoun => IsCoop ? "partner" : "opponent";
+
     private bool _isHost;
     private bool _stageKnown;        // joiner: the host's stage has been read from the offer/hello
     private bool _peerHelloSeen;     // got the peer's hello (and its build matched)
     private bool _helloAcked;        // the peer acked ours
     private string _failTitle = "Connection failed";
-    private const int HelloResendMs = 150;
+    private bool _versionMismatch;
 
-    // Disconnect overlay (once Playing). _peerLost = failed/closed (terminal);
-    // _peerInterrupted = "disconnected", which WebRTC can recover from on its own.
+    // ── Lobby & in-game UX state ──
+    private bool _showLobbyControls;
+    private bool _showHelpModal;
+    private bool _audioMuted;
+    private bool _tabUnfocused;
+    private string _copiedKey = "";
+    private string _copyHint = "";
+    private int _copyEpoch;
+
+    // ── Mid-match netcode state (once Playing) ──
+    // _peerLost = failed/closed (terminal); _peerInterrupted = ICE "disconnected" (recoverable);
+    // _peerStalled = RollbackSession.OnStallTimeout fired; _desyncDetected = checksum mismatch.
     private bool _peerLost;
     private bool _peerInterrupted;
+    private bool _peerStalled;
+    private int _stallFrame;
     private bool _overlayDismissed;
+
+    private bool _desyncDetected;
+    private bool _desyncDismissed;
+    private int _desyncFrame = -1;
+    private ulong _desyncOurs;
+    private ulong _desyncTheirs;
+    private int _desyncCount;
+
+    // Live connection HUD metrics (polled every 1.5s while playing online).
+    private int _rttMs = -1;
+    private string _candidateType = "";
+    private int _rollbackCount;
+    private int _worstRollbackDepth;
 
     private bool _ticking;
     private bool _sendBase64;   // latched if byte[] -> JS marshaling ever fails
-    private int _connectEpoch;  // bumped to cancel an armed connect timeout
+    private int _connectEpoch;  // bumped to cancel in-flight awaits / timeouts / polls
 
     // Boot-freeze UX. Game construction runs synchronously inside one render tick and
-    // blocks the main thread for ~10 s on the interpreted WASM runtime, so the page
-    // must paint the "Loading…" overlay BEFORE that tick — _paintedOnce skips the very
-    // first rAF callback (rAF fires before the frame paints; constructing there would
-    // freeze the tab with the lobby still on screen). _bootDone flips the overlay off.
+    // blocks the main thread briefly on WASM, so we paint the "Loading…" overlay BEFORE
+    // constructing Game1. _paintedOnce skips the first rAF tick so the overlay paints.
     private bool _paintedOnce;
     private bool _bootDone;
+
+    private bool IsModalOpen =>
+        _showHelpModal
+        || _resultShown
+        || (_qm == Qm.Found && _phase == Phase.Playing)
+        || (_peerLost && !_overlayDismissed)
+        || (_desyncDetected && !_desyncDismissed);
+
+    private bool IsOnline => _net != null;
+
+    private string ConnectionTone =>
+        _peerLost || _desyncDetected ? "bad"
+        : _peerInterrupted || _peerStalled || _rttMs >= 160 ? "warn"
+        : _rttMs >= 80 ? "mid"
+        : "good";
+
+    private string ConnectionLabel
+    {
+        get
+        {
+            if (_peerLost) return "Disconnected";
+            if (_desyncDetected) return "Desync";
+            if (_peerInterrupted) return "Reconnecting…";
+            if (_peerStalled) return "Waiting…";
+            string kind = _candidateType switch
+            {
+                "host"  => "LAN",
+                "srflx" => "P2P",
+                "prflx" => "P2P",
+                "relay" => "Relay",
+                _       => "P2P",
+            };
+            return _rttMs >= 0 ? $"{_rttMs} ms · {kind}" : kind;
+        }
+    }
 
     // ── lifecycle ───────────────────────────────────────────────────────────────
 
@@ -131,8 +214,12 @@ public partial class Index : IDisposable
             var kv = part.Split('=', 2);
             if (kv.Length == 2 && kv[0] == "room" && kv[1].Length > 0)
             {
-                _enteredCode = Uri.UnescapeDataString(kv[1]).Trim().ToUpperInvariant();
-                _phase = Phase.JoinEnterCode;
+                _enteredCode = NormalizeRoomCode(Uri.UnescapeDataString(kv[1]));
+                if (_enteredCode.Length > 0)
+                {
+                    _deepLinkedRoom = true;
+                    _phase = Phase.JoinEnterCode;
+                }
             }
             // ?stage=NAME preselects a lobby stage (handy for links and the smoke harness).
             if (kv.Length == 2 && kv[0] == "stage" && LobbyStages.Find(Uri.UnescapeDataString(kv[1])) is { } pick)
@@ -146,6 +233,7 @@ public partial class Index : IDisposable
         if (!firstRender) return;
         try { _signalReady = await JsRuntime.InvokeAsync<bool>("mtileSignal.isConfigured"); }
         catch { _signalReady = false; }
+        if (_signalReady) _ = InitAccountAsync();
         if (!_sharpFromUrl)
         {
             try { _sharp = await JsRuntime.InvokeAsync<bool>("mtileGetSharp"); }
@@ -158,7 +246,10 @@ public partial class Index : IDisposable
 
     private void StartSolo()
     {
+        if (_phase != Phase.Menu) return;
         _net = null;
+        _isHost = false;
+        _ = JsRuntime.InvokeVoidAsync("mtileUnlockAudio");
         // ?qpbench=1 runs the corrector-QP microbenchmark once the game loop is up and
         // prints to the console. A URL flag rather than the in-game F8 hotkey because
         // Chrome owns the function keys as browser shortcuts, so a headless driver cannot
@@ -172,36 +263,50 @@ public partial class Index : IDisposable
     // joiner posts an answer (or the wait times out / the user cancels).
     private async Task StartHost()
     {
+        if (_phase != Phase.Menu) return;
+        int epoch = ++_connectEpoch;
         try
         {
+            _ = JsRuntime.InvokeVoidAsync("mtileUnlockAudio");
             await EnsureRtcAsync();
+            if (epoch != _connectEpoch || _disposed) return;
+
             _net = new MTile.NetSetup { LocalPlayerIndex = 0, Send = SendBytes };
             _isHost = true;
-
+            _stageKnown = true;
+            _peerHelloSeen = _helloAcked = false;
+            _versionMismatch = false;
+            _failTitle = "Connection failed";
             _error = "";
+            _copyHint = "";
             _phase = Phase.HostGathering;
             StateHasChanged();
 
             _offerBlob = await JsRuntime.InvokeAsync<string>(
-                "mtileRtc.createOffer", (object)StunUrls, _stage, LobbyHello.BuildId);
+                "mtileRtc.createOffer", (object)null, _stage, LobbyHello.BuildId);
+            if (epoch != _connectEpoch || _disposed) return;
+
             _roomCode = await JsRuntime.InvokeAsync<string>("mtileSignal.createRoom", _offerBlob);
+            if (epoch != _connectEpoch || _disposed) return;
+
             _phase = Phase.HostShowCode;
             StateHasChanged();
 
-            int epoch = _connectEpoch;
             var answer = await JsRuntime.InvokeAsync<string>(
                 "mtileSignal.waitForAnswer", _roomCode, AnswerWaitTimeoutMs);
-            if (epoch != _connectEpoch || _phase != Phase.HostShowCode) return;   // cancelled
+            if (epoch != _connectEpoch || _phase != Phase.HostShowCode || _disposed) return;
 
             _phase = Phase.Connecting;
             StateHasChanged();
             await JsRuntime.InvokeVoidAsync("mtileRtc.acceptAnswer", answer);
+            if (epoch != _connectEpoch || _disposed) return;
+
             ArmConnectTimeout();
         }
         catch (Exception ex)
         {
-            if (_phase == Phase.Menu) return;   // BackToMenu rejected the wait — expected
-            Fail("Hosting failed.\n" + ex);
+            if (epoch != _connectEpoch || _phase == Phase.Menu || _disposed || IsCancelled(ex)) return;
+            Fail("Couldn't open a room. " + CleanJsMessage(ex));
         }
         StateHasChanged();
     }
@@ -209,48 +314,83 @@ public partial class Index : IDisposable
     private void ChooseJoinCode()
     {
         _error = "";
+        _copyHint = "";
+        _deepLinkedRoom = false;
         _phase = Phase.JoinEnterCode;
     }
 
+    private async Task OnJoinCodeKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await JoinWithCode();
+    }
+
     // Room-code join: code -> offer from Firestore -> answer back to Firestore, then
-    // both sides race to open the data channel. Lookup errors (bad code, full room)
+    // both sides race to open the data channel. Lookup errors (bad code, full/expired room)
     // return to the code prompt instead of the terminal Failed screen.
     private async Task JoinWithCode()
     {
-        var code = (_enteredCode ?? "").Trim().ToUpperInvariant();
+        if (_phase != Phase.JoinEnterCode) return;
+        var code = NormalizeRoomCode(_enteredCode);
+        _enteredCode = code;
         if (code.Length == 0)
         {
             _error = "Enter the room code from the host.";
             return;
         }
+        if (!_signalReady)
+        {
+            _error = "Room codes are unavailable. Use Join (manual) in the lobby.";
+            return;
+        }
 
+        int epoch = ++_connectEpoch;
         try
         {
+            _ = JsRuntime.InvokeVoidAsync("mtileUnlockAudio");
             _error = "";
+            _copyHint = "";
+            _isHost = false;
+            _stageKnown = false;
+            _peerHelloSeen = _helloAcked = false;
+            _versionMismatch = false;
+            _failTitle = "Connection failed";
             _phase = Phase.Connecting;
             StateHasChanged();
 
             await EnsureRtcAsync();
+            if (epoch != _connectEpoch || _disposed) return;
+
             _net = new MTile.NetSetup { LocalPlayerIndex = 1, Send = SendBytes };
 
             var offer = await JsRuntime.InvokeAsync<string>("mtileSignal.fetchOffer", code);
+            if (epoch != _connectEpoch || _disposed) return;
+
             if (!await ReadOfferMetaAsync(offer))
             {
+                if (epoch != _connectEpoch || _disposed) return;
                 _net = null;
                 if (_phase != Phase.Failed) _phase = Phase.JoinEnterCode;
                 StateHasChanged();
                 return;
             }
+            if (epoch != _connectEpoch || _disposed) return;
+            StateHasChanged(); // show the host's stage immediately while generating the answer
+
             _answerBlob = await JsRuntime.InvokeAsync<string>(
-                "mtileRtc.acceptOfferCreateAnswer", offer, (object)StunUrls);
+                "mtileRtc.acceptOfferCreateAnswer", offer, (object)null);
+            if (epoch != _connectEpoch || _disposed) return;
+
             await JsRuntime.InvokeVoidAsync("mtileSignal.postAnswer", code, _answerBlob);
+            if (epoch != _connectEpoch || _disposed) return;
+
             ArmConnectTimeout();
         }
         catch (Exception ex)
         {
+            if (epoch != _connectEpoch || _phase == Phase.Menu || _disposed || IsCancelled(ex)) return;
             _net = null;
             _ = JsRuntime.InvokeVoidAsync("mtileRtc.close");
-            _error = "Could not join: " + ex.Message;
+            _error = CleanJsMessage(ex);
             _phase = Phase.JoinEnterCode;
         }
         StateHasChanged();
@@ -259,37 +399,51 @@ public partial class Index : IDisposable
     // Manual copy/paste fallback (no server) — also what the smoke harness drives.
     private async Task StartHostManual()
     {
+        if (_phase != Phase.Menu) return;
+        int epoch = ++_connectEpoch;
         try
         {
+            _ = JsRuntime.InvokeVoidAsync("mtileUnlockAudio");
             await EnsureRtcAsync();
+            if (epoch != _connectEpoch || _disposed) return;
+
             // Created before the channel can open so any packet that beats us just queues.
             _net = new MTile.NetSetup { LocalPlayerIndex = 0, Send = SendBytes };
             _isHost = true;
-
+            _stageKnown = true;
+            _peerHelloSeen = _helloAcked = false;
+            _versionMismatch = false;
+            _failTitle = "Connection failed";
             _error = "";
+            _copyHint = "";
             _phase = Phase.HostGathering;
             StateHasChanged();
 
             _offerBlob = await JsRuntime.InvokeAsync<string>(
-                "mtileRtc.createOffer", (object)StunUrls, _stage, LobbyHello.BuildId);
+                "mtileRtc.createOffer", (object)null, _stage, LobbyHello.BuildId);
+            if (epoch != _connectEpoch || _disposed) return;
+
             _phase = Phase.HostShowOffer;
         }
         catch (Exception ex)
         {
-            Fail("Could not create an offer.\n" + ex);
+            if (epoch != _connectEpoch || _phase == Phase.Menu || _disposed || IsCancelled(ex)) return;
+            Fail("Couldn't open a room. " + CleanJsMessage(ex));
         }
         StateHasChanged();
     }
 
     private async Task HostConnect()
     {
+        if (_phase != Phase.HostShowOffer) return;
         var blob = (_pastedAnswer ?? "").Trim();
         if (blob.Length == 0)
         {
-            _error = $"Paste the answer blob from your {PeerNoun} first.";
+            _error = $"Paste the reply from your {PeerNoun} first.";
             return;
         }
 
+        int epoch = ++_connectEpoch;
         try
         {
             _error = "";
@@ -297,11 +451,15 @@ public partial class Index : IDisposable
             StateHasChanged();
 
             await JsRuntime.InvokeVoidAsync("mtileRtc.acceptAnswer", blob);
+            if (epoch != _connectEpoch || _disposed) return;
+
             ArmConnectTimeout();
         }
         catch (Exception ex)
         {
-            Fail("Could not apply that answer.\n" + ex);
+            if (epoch != _connectEpoch || _phase == Phase.Menu || _disposed || IsCancelled(ex)) return;
+            _error = CleanJsMessage(ex);
+            _phase = Phase.HostShowOffer;
             StateHasChanged();
         }
     }
@@ -309,52 +467,202 @@ public partial class Index : IDisposable
     private void ChooseJoinManual()
     {
         _error = "";
+        _copyHint = "";
         _phase = Phase.JoinPasteOffer;
     }
 
     private async Task JoinCreateAnswer()
     {
+        if (_phase != Phase.JoinPasteOffer) return;
         var blob = (_pastedOffer ?? "").Trim();
         if (blob.Length == 0)
         {
-            _error = "Paste the offer blob from the host first.";
+            _error = "Paste the host's text first.";
             return;
         }
 
+        int epoch = ++_connectEpoch;
         try
         {
+            _ = JsRuntime.InvokeVoidAsync("mtileUnlockAudio");
             await EnsureRtcAsync();
-            _net = new MTile.NetSetup { LocalPlayerIndex = 1, Send = SendBytes };
+            if (epoch != _connectEpoch || _disposed) return;
 
+            _net = new MTile.NetSetup { LocalPlayerIndex = 1, Send = SendBytes };
+            _isHost = false;
+            _stageKnown = false;
+            _peerHelloSeen = _helloAcked = false;
+            _versionMismatch = false;
+            _failTitle = "Connection failed";
             _error = "";
-            if (!await ReadOfferMetaAsync(blob)) { _net = null; StateHasChanged(); return; }
+            _copyHint = "";
+
+            if (!await ReadOfferMetaAsync(blob))
+            {
+                if (epoch != _connectEpoch || _disposed) return;
+                _net = null;
+                StateHasChanged();
+                return;
+            }
+            if (epoch != _connectEpoch || _disposed) return;
+
+            _phase = Phase.HostGathering; // brief gathering indicator while ICE completes
+            StateHasChanged();
+
             _answerBlob = await JsRuntime.InvokeAsync<string>(
-                "mtileRtc.acceptOfferCreateAnswer", blob, (object)StunUrls);
+                "mtileRtc.acceptOfferCreateAnswer", blob, (object)null);
+            if (epoch != _connectEpoch || _disposed) return;
 
             _phase = Phase.JoinShowAnswer;
             ArmConnectTimeout();
         }
         catch (Exception ex)
         {
-            Fail("Could not answer that offer.\n" + ex);
+            if (epoch != _connectEpoch || _phase == Phase.Menu || _disposed || IsCancelled(ex)) return;
+            _net = null;
+            _ = JsRuntime.InvokeVoidAsync("mtileRtc.close");
+            Fail("Couldn't join. " + CleanJsMessage(ex));
         }
         StateHasChanged();
     }
 
     private void BackToMenu()
     {
+        _connectEpoch++;
         _net = null;
         _error = "";
+        _copyHint = "";
+        _copiedKey = "";
         _offerBlob = _answerBlob = _pastedOffer = _pastedAnswer = "";
         _roomCode = _enteredCode = "";
+        _deepLinkedRoom = false;
         _isHost = _stageKnown = _peerHelloSeen = _helloAcked = false;
-        _connectEpoch++;
+        _versionMismatch = false;
+        _failTitle = "Connection failed";
         _phase = Phase.Menu;
         _ = JsRuntime.InvokeVoidAsync("mtileSignal.cancel");   // rejects a pending waitForAnswer
         _ = JsRuntime.InvokeVoidAsync("mtileRtc.close");
     }
 
-    private void Copy(string text) => _ = JsRuntime.InvokeVoidAsync("mtileCopy", text ?? "");
+    // Full clean exit back to the lobby (strips ?room= / ?stage= query params and tears down
+    // WebRTC + the WASM game instance cleanly).
+    private void ReturnToLobby()
+    {
+        _connectEpoch++;
+        _ticking = false;
+        _ = JsRuntime.InvokeVoidAsync("mtileStopRenderJS");
+        // Leaves the quick-match queue first when searching (e.g. Esc during the warm-up bot).
+        _ = LeaveAndReloadAsync();
+    }
+
+    private async Task CopyAsync(string key, string text)
+    {
+        int myCopy = ++_copyEpoch;
+        _copyHint = "";
+        bool ok = false;
+        try { ok = await JsRuntime.InvokeAsync<bool>("mtileCopy", text ?? ""); }
+        catch { ok = false; }
+
+        if (ok)
+        {
+            _copiedKey = key;
+            StateHasChanged();
+            await Task.Delay(2000);
+            if (!_disposed && myCopy == _copyEpoch && _copiedKey == key)
+            {
+                _copiedKey = "";
+                StateHasChanged();
+            }
+        }
+        else
+        {
+            _copyHint = "The browser blocked copying. Select the text and press Ctrl/Cmd+C.";
+            StateHasChanged();
+        }
+    }
+
+    private async Task CopyDiagnosticsAsync()
+    {
+        var stats = _game != null ? _game.NetStats : default;
+        string report = $"MTile desync | build={LobbyHello.BuildId} stage={_stage} "
+                      + $"role={(_isHost ? "host" : "joiner")} firstFrame={_desyncFrame} "
+                      + $"ours={_desyncOurs:x16} theirs={_desyncTheirs:x16} reports={_desyncCount} "
+                      + $"rollbacks={stats.Rollbacks} maxDepth={stats.WorstRollbackDepth} "
+                      + $"stalls={stats.Stalls} rttMs={_rttMs} ice={_candidateType}";
+        await CopyAsync("diag", report);
+    }
+
+    // ── in-game HUD controls ────────────────────────────────────────────────────
+
+    private void ToggleLobbyControls() => _showLobbyControls = !_showLobbyControls;
+
+    private void ToggleHelpModal()
+    {
+        _showHelpModal = !_showHelpModal;
+        SyncModalState();
+        if (!_showHelpModal) _ = JsRuntime.InvokeVoidAsync("mtileFocusCanvas");
+    }
+
+    private void CloseHelpModal()
+    {
+        if (!_showHelpModal) return;
+        _showHelpModal = false;
+        SyncModalState();
+        _ = JsRuntime.InvokeVoidAsync("mtileFocusCanvas");
+    }
+
+    private void ToggleMute()
+    {
+        _ = JsRuntime.InvokeVoidAsync("mtileUnlockAudio");
+        if (_game == null) return;
+        _audioMuted = !_game.AudioMuted;
+        _game.SetAudioMuted(_audioMuted);
+        _ = JsRuntime.InvokeVoidAsync("mtileFocusCanvas");
+    }
+
+    private void DismissOverlay()
+    {
+        _overlayDismissed = true;
+        SyncModalState();
+        _ = JsRuntime.InvokeVoidAsync("mtileFocusCanvas");
+    }
+
+    private void DismissDesyncOverlay()
+    {
+        _desyncDismissed = true;
+        SyncModalState();
+        _ = JsRuntime.InvokeVoidAsync("mtileFocusCanvas");
+    }
+
+    private void SyncModalState()
+    {
+        bool open = IsModalOpen;
+        if (_game != null) _game.SuppressInput = open;
+        _ = JsRuntime.InvokeVoidAsync("mtileSetPlayState", _phase == Phase.Playing, open);
+    }
+
+    [JSInvokable]
+    public void OnModalEscape()
+    {
+        if (_disposed) return;
+        if (_showHelpModal)
+        {
+            _showHelpModal = false;
+            SyncModalState();
+            _ = JsRuntime.InvokeVoidAsync("mtileFocusCanvas");
+            StateHasChanged();
+        }
+    }
+
+    [JSInvokable]
+    public void OnWindowFocusChanged(bool focused)
+    {
+        if (_disposed || _phase != Phase.Playing) return;
+        bool unfocused = !focused;
+        if (_tabUnfocused == unfocused) return;
+        _tabUnfocused = unfocused;
+        StateHasChanged();
+    }
 
     // ── transport callbacks (from mtileRtc.js) ──────────────────────────────────
 
@@ -362,9 +670,11 @@ public partial class Index : IDisposable
     [JSInvokable]
     public void OnRtcOpen()
     {
-        if (_net == null || _phase is Phase.Handshaking or Phase.Playing or Phase.Failed) return;
+        if (_disposed) return;
+        if (QmPending) { QmOnOpen(); return; }
+        if (_net == null || _phase is Phase.Menu or Phase.Handshaking or Phase.Playing or Phase.Failed) return;
         _phase = Phase.Handshaking;
-        ArmConnectTimeout("Timed out after 30 s agreeing on match settings with the other player.");
+        ArmConnectTimeout("The other player didn't respond in time.");
         _ = HelloLoopAsync(_connectEpoch);
         TryFinishHandshake();
         StateHasChanged();
@@ -373,7 +683,7 @@ public partial class Index : IDisposable
     // Unreliable channel, so resend until the peer acks (or we leave the handshake).
     private async Task HelloLoopAsync(int epoch)
     {
-        while (!_helloAcked && epoch == _connectEpoch && _phase == Phase.Handshaking)
+        while (!_disposed && !_helloAcked && epoch == _connectEpoch && _phase == Phase.Handshaking)
         {
             SendBytes(LobbyHello.EncodeHello(_stage, LobbyHello.BuildId));
             await Task.Delay(HelloResendMs);
@@ -395,8 +705,27 @@ public partial class Index : IDisposable
     // Lobby packets (0xFE tag) stop here; everything else is an InputPacket for the session.
     private void Route(byte[] bytes)
     {
-        if (_net == null || bytes == null) return;
-        if (!LobbyHello.IsLobbyPacket(bytes)) { _net.Deliver(bytes); return; }
+        if (_disposed || bytes == null) return;
+        if (QmPending) { QmRoute(bytes); return; }
+        if (_net == null) return;
+        if (!LobbyHello.IsLobbyPacket(bytes))
+        {
+            // Round 0 is bare, later rounds are [0xFD, round, ...]; other rounds' packets are
+            // stale (or, for round+1, proof the peer agreed to the rematch we asked for).
+            if (!LobbyHello.TryUnwrapRound(bytes, out int round, out var packet)) return;
+            if (round == _round) { _net.Deliver(packet); return; }
+            if (round == _round + 1 && _wantRematch)
+            {
+                StartRound(round);
+                if (_round == round) _net.Deliver(packet);
+            }
+            return;
+        }
+        if (LobbyHello.TryDecodeRematch(bytes, out int rematchRound))
+        {
+            OnRematchPacket(rematchRound);
+            return;
+        }
 
         if (LobbyHello.IsAck(bytes))
         {
@@ -409,7 +738,7 @@ public partial class Index : IDisposable
         // Ack every hello, even after we started: our earlier ack may have been dropped and
         // the peer is still waiting on it.
         SendBytes(LobbyHello.EncodeAck());
-        if (_peerHelloSeen || _phase is Phase.Playing or Phase.Failed) return;
+        if (_peerHelloSeen || _phase is Phase.Playing or Phase.Failed or Phase.Menu) return;
 
         if (build != LobbyHello.BuildId)
         {
@@ -439,20 +768,31 @@ public partial class Index : IDisposable
     [JSInvokable]
     public void OnRtcState(string state)
     {
-        if (_phase == Phase.Failed) return;
+        if (_disposed) return;
+        if (QmPending) { QmOnRtcState(state); return; }
+        if (_phase is Phase.Failed or Phase.Menu) return;
         if (_phase == Phase.Playing)
         {
             // Mid-match: the rollback session would just stall silently, so say why.
             if (_net == null) return;
-            if (state is "failed" or "closed") _peerLost = true;
+            if (state is "failed" or "closed")
+            {
+                _peerLost = true;
+                _peerInterrupted = false;
+                SyncModalState();
+            }
             else if (state == "disconnected") _peerInterrupted = true;
             else if (state == "connected") _peerInterrupted = false;
             StateHasChanged();
             return;
         }
-        if (state is "failed" or "disconnected" or "closed")
+        // Pre-game: treat transient ICE "disconnected" as recoverable (30 s timeout guards it);
+        // terminal "failed" or "closed" fails cleanly with actionable advice.
+        if (state is "failed" or "closed")
         {
-            Fail($"Peer connection {state}. The blobs may be stale — reload and try again.");
+            _connectEpoch++;
+            Console.WriteLine($"peer connection {state} before the match started (no TURN relay in net-config.js?)");
+            Fail("Couldn't connect to the other player. Try again, or try another network.");
             StateHasChanged();
         }
     }
@@ -465,7 +805,8 @@ public partial class Index : IDisposable
         try { meta = await JsRuntime.InvokeAsync<string>("mtileRtc.readOfferMeta", offerBlob); }
         catch (Exception ex)
         {
-            _error = "That doesn't look like a host offer: " + ex.Message;
+            Console.WriteLine("bad offer: " + CleanJsMessage(ex));
+            _error = "That text isn't from a host. Copy all of it and try again.";
             return false;
         }
         meta ??= "";
@@ -485,14 +826,46 @@ public partial class Index : IDisposable
     private void FailVersions(string theirs)
     {
         _connectEpoch++;
+        _versionMismatch = true;
         _failTitle = "Different versions";
-        Fail("You and the other player are running different builds of MTile, so the match "
-           + "would desync. Both of you reload the page (a hard refresh, Ctrl/Cmd+Shift+R, "
-           + "if it keeps happening) to get the latest version, then try again.\n\n"
-           + $"yours: {LobbyHello.BuildId}   theirs: {theirs}");
+        Console.WriteLine($"build mismatch: ours {LobbyHello.BuildId}, theirs {theirs}");
+        Fail("You and the other player have different versions of the game. Both reload the page, then try again.");
     }
 
-    private void DismissOverlay() => _overlayDismissed = true;
+    // ── Game1 netcode event callbacks ───────────────────────────────────────────
+
+    private void HandleNetDesync(int firstFrame, ulong ours, ulong theirs, int totalReports)
+    {
+        bool first = !_desyncDetected;
+        _desyncDetected = true;
+        _desyncFrame = firstFrame;
+        if (first)
+        {
+            _desyncOurs = ours;
+            _desyncTheirs = theirs;
+            _desyncDismissed = false;
+        }
+        _desyncCount = totalReports;
+        if (first || totalReports % 15 == 0)
+        {
+            SyncModalState();
+            StateHasChanged();
+        }
+    }
+
+    private void HandleNetStallTimeout(int confirmedFrame)
+    {
+        _peerStalled = true;
+        _stallFrame = confirmedFrame;
+        StateHasChanged();
+    }
+
+    private void HandleNetStallRecovered()
+    {
+        if (!_peerStalled) return;
+        _peerStalled = false;
+        StateHasChanged();
+    }
 
     // ── game loop ───────────────────────────────────────────────────────────────
 
@@ -500,12 +873,13 @@ public partial class Index : IDisposable
     [JSInvokable]
     public bool TickDotNet(int cssWidth, int cssHeight, double pixelScale)
     {
+        if (_disposed) return false;
         try
         {
             s_cssSize = new Microsoft.Xna.Framework.Point(cssWidth, cssHeight);
             s_pixelScale = (float)pixelScale;
 
-            // Let the loading overlay reach the screen before the boot freeze.
+            // Let the loading overlay reach the screen before the synchronous boot step.
             if (!_paintedOnce) { _paintedOnce = true; return true; }
 
             if (_game == null)
@@ -519,20 +893,35 @@ public partial class Index : IDisposable
                 // A networked match forces P2 on and never runs a bot.
                 g.SecondPlayerOverride = _bot.Length > 0;
                 g.BotOpponentOverride  = _bot;
+                // Quick match / Duel-stage online and bot games play to 3 KOs; the warm-up is endless.
+                g.MatchRulesOverride   = BootRules;
+                g.OnNetDesync         += HandleNetDesync;
+                g.OnNetStallTimeout   += HandleNetStallTimeout;
+                g.OnNetStallRecovered += HandleNetStallRecovered;
                 _game = g;
                 _game.Run();
+                _audioMuted = _game.AudioMuted;
                 _bootDone = true;
+                SyncModalState();
                 StateHasChanged();
+                if (_net != null) _ = PollNetStatsAsync(_connectEpoch);
             }
 
             _game.Tick();
-            if (_game is MTile.Game1 { ExitRequested: true })
+            AfterTickMatch();
+
+            // Keep the HUD mute pill in sync when the player toggles mute with M / F10.
+            if (_game.AudioMuted != _audioMuted)
+            {
+                _audioMuted = _game.AudioMuted;
+                StateHasChanged();
+            }
+
+            if (_game.ExitRequested)
             {
                 // Escape: drop the connection (the partner gets the disconnect overlay) and
-                // reload the page onto the lobby — the same as the overlay's "Back to lobby".
-                _ticking = false;
-                _ = JsRuntime.InvokeVoidAsync("mtileRtc.close");
-                Nav.NavigateTo(Nav.BaseUri, forceLoad: true);
+                // reload the page onto the clean lobby URL.
+                ReturnToLobby();
                 return false;
             }
             return true;
@@ -540,6 +929,7 @@ public partial class Index : IDisposable
         catch (Exception ex)
         {
             _ticking = false;
+            _ = JsRuntime.InvokeVoidAsync("mtileStopRenderJS");
             Fail(ex.ToString());
             StateHasChanged();
             return false;
@@ -554,8 +944,33 @@ public partial class Index : IDisposable
         _phase = Phase.Playing;
         StateHasChanged();
 
-        _selfRef ??= DotNetObjectReference.Create(this);
-        _ = JsRuntime.InvokeVoidAsync("initRenderJS", _selfRef, _sharp);
+        _ = JsRuntime.InvokeVoidAsync("initRenderJS", SelfRef(), _sharp);
+    }
+
+    private async Task PollNetStatsAsync(int epoch)
+    {
+        while (!_disposed && epoch == _connectEpoch && _phase == Phase.Playing && !_peerLost)
+        {
+            await Task.Delay(NetStatsPollMs);
+            if (_disposed || epoch != _connectEpoch || _phase != Phase.Playing || _peerLost) break;
+            try
+            {
+                var rtc = await JsRuntime.InvokeAsync<RtcStatsDto>("mtileRtc.getStats");
+                if (rtc != null)
+                {
+                    _rttMs = rtc.RttMs;
+                    _candidateType = rtc.CandidateType ?? "";
+                }
+                if (_game != null)
+                {
+                    var ns = _game.NetStats;
+                    _rollbackCount = ns.Rollbacks;
+                    _worstRollbackDepth = ns.WorstRollbackDepth;
+                }
+                StateHasChanged();
+            }
+            catch { /* telemetry is best-effort */ }
+        }
     }
 
     // ── plumbing ────────────────────────────────────────────────────────────────
@@ -565,7 +980,7 @@ public partial class Index : IDisposable
     // are ~100 bytes at 60 Hz, so the encode cost is noise either way).
     private void SendBytes(byte[] bytes)
     {
-        if (bytes == null) return;
+        if (bytes == null || _disposed) return;
 
         if (JsRuntime is IJSInProcessRuntime sync)
         {
@@ -586,17 +1001,18 @@ public partial class Index : IDisposable
         }
     }
 
+    // Keyed on its own flag, not on _selfRef: StartTicking (a bot game started first) and the
+    // account strip create _selfRef too, which used to leave the transport with no callback target.
+    private bool _rtcInit;
     private async Task EnsureRtcAsync()
     {
-        if (_selfRef == null)
-        {
-            _selfRef = DotNetObjectReference.Create(this);
-            await JsRuntime.InvokeVoidAsync("mtileRtc.init", _selfRef);
-        }
+        if (_rtcInit) return;
+        await JsRuntime.InvokeVoidAsync("mtileRtc.init", SelfRef());
+        _rtcInit = true;
     }
 
     // Mirrors the desktop console flow's 30 s open timeout.
-    private void ArmConnectTimeout(string message = "Timed out after 30 s waiting for the data channel to open.")
+    private void ArmConnectTimeout(string message = "The connection timed out.")
     {
         int epoch = ++_connectEpoch;
         _ = TimeoutAsync(epoch, message);
@@ -605,17 +1021,63 @@ public partial class Index : IDisposable
     private async Task TimeoutAsync(int epoch, string message)
     {
         await Task.Delay(ConnectTimeoutMs);
-        if (epoch != _connectEpoch || _phase == Phase.Playing || _phase == Phase.Failed) return;
+        if (_disposed || epoch != _connectEpoch || _phase is Phase.Playing or Phase.Failed or Phase.Menu) return;
 
-        Fail(message);
+        _ = JsRuntime.InvokeVoidAsync("mtileRtc.close");
+        Fail(message + " Try again, or try another network.");
         StateHasChanged();
     }
 
     private void Fail(string message)
     {
+        if (_qm is not (Qm.Off or Qm.InMatch)) QmTearDownPending(leaveQueue: true);
+        if (_qm != Qm.InMatch) _qm = Qm.Off;
         _error = message;
         _phase = Phase.Failed;
+        _ = JsRuntime.InvokeVoidAsync("mtileSetPlayState", false, false);
     }
 
-    public void Dispose() => _selfRef?.Dispose();
+    private static string NormalizeRoomCode(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        var s = raw.Trim();
+        var m = Regex.Match(s, @"[?&]room=([A-Za-z0-9]+)", RegexOptions.IgnoreCase);
+        if (m.Success) s = m.Groups[1].Value;
+        return Regex.Replace(s, @"[^A-Za-z0-9]", "").ToUpperInvariant();
+    }
+
+    private static bool IsCancelled(Exception ex)
+        => ex.Message.Contains("cancelled", StringComparison.OrdinalIgnoreCase);
+
+    private static string CleanJsMessage(Exception ex)
+    {
+        if (ex == null) return "Unexpected error.";
+        var msg = ex.Message ?? "Unexpected error.";
+        // Blazor JSException often appends a multiline JS stack trace after the first line.
+        int nl = msg.IndexOf('\n');
+        return nl > 0 ? msg.Substring(0, nl).Trim() : msg.Trim();
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _connectEpoch++;
+        _ticking = false;
+        if (_game != null)
+        {
+            _game.OnNetDesync         -= HandleNetDesync;
+            _game.OnNetStallTimeout   -= HandleNetStallTimeout;
+            _game.OnNetStallRecovered -= HandleNetStallRecovered;
+        }
+        try
+        {
+            _ = JsRuntime.InvokeVoidAsync("mtileStopRenderJS");
+            _ = JsRuntime.InvokeVoidAsync("mtileSignal.cancel");
+            _ = JsRuntime.InvokeVoidAsync("mtileRtc.close");
+            if (_qm is not (Qm.Off or Qm.InMatch)) _ = JsRuntime.InvokeVoidAsync("mtileQueue.stop");
+        }
+        catch { /* runtime may already be tearing down */ }
+        _selfRef?.Dispose();
+    }
 }

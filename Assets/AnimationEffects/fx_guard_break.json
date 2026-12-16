@@ -1,0 +1,131 @@
+{
+ "frames": [
+  {
+   "filename": "fx_guard_break 0",
+   "frame": {
+    "x": 1,
+    "y": 1,
+    "w": 216,
+    "h": 269
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 0,
+    "y": 93,
+    "w": 216,
+    "h": 269
+   },
+   "sourceSize": {
+    "w": 278,
+    "h": 362
+   },
+   "duration": 25
+  },
+  {
+   "filename": "fx_guard_break 1",
+   "frame": {
+    "x": 219,
+    "y": 1,
+    "w": 246,
+    "h": 248
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 5,
+    "y": 51,
+    "w": 246,
+    "h": 248
+   },
+   "sourceSize": {
+    "w": 278,
+    "h": 362
+   },
+   "duration": 70
+  },
+  {
+   "filename": "fx_guard_break 2",
+   "frame": {
+    "x": 467,
+    "y": 1,
+    "w": 229,
+    "h": 233
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 16,
+    "y": 61,
+    "w": 229,
+    "h": 233
+   },
+   "sourceSize": {
+    "w": 278,
+    "h": 362
+   },
+   "duration": 60
+  },
+  {
+   "filename": "fx_guard_break 3",
+   "frame": {
+    "x": 698,
+    "y": 1,
+    "w": 259,
+    "h": 362
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 19,
+    "y": 0,
+    "w": 259,
+    "h": 362
+   },
+   "sourceSize": {
+    "w": 278,
+    "h": 362
+   },
+   "duration": 50
+  }
+ ],
+ "meta": {
+  "app": "scripts/import-strip.py",
+  "image": "fx_guard_break.png",
+  "format": "RGBA8888",
+  "size": {
+   "w": 958,
+   "h": 364
+  },
+  "scale": "0.5",
+  "frameTags": [
+   {
+    "name": "fx_guard_break",
+    "from": 0,
+    "to": 3,
+    "direction": "forward"
+   }
+  ],
+  "slices": [
+   {
+    "name": "pivot",
+    "color": "#0000ffff",
+    "keys": [
+     {
+      "frame": 0,
+      "bounds": {
+       "x": 148,
+       "y": 180,
+       "w": 1,
+       "h": 1
+      },
+      "pivot": {
+       "x": 0,
+       "y": 0
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

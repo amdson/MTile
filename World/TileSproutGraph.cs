@@ -95,6 +95,8 @@ public sealed class TileSproutGraph
         RequestTime = n.RequestTime,
         Owner       = n.Owner,
         Source      = n.Source,
+        PlaceOrder         = n.PlaceOrder,
+        DeferredSolidFaces = n.DeferredSolidFaces,
     };
 
     public void Restore(SproutGraphData data)
@@ -117,6 +119,8 @@ public sealed class TileSproutGraph
                 RequestTime = d.RequestTime,
                 Owner       = d.Owner,
                 Source      = d.Source,
+                PlaceOrder         = d.PlaceOrder,
+                DeferredSolidFaces = d.DeferredSolidFaces,
             };
             _nodes[(d.Gtx, d.Gty)] = n;
             if (d.Status == TileSproutStatus.Growing) _growing.Add(n); else _pending.Add(n);

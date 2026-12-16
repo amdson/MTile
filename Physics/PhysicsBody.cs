@@ -3,6 +3,14 @@ using Microsoft.Xna.Framework;
 
 namespace MTile;
 
+public enum FluidResponse : byte
+{
+    Standard   = 0,  // enemies, balls, dynamic props: buoyancy + drag + current + fall cushion
+    Character  = 1,  // players: drag + current + fall cushion (buoyancy folded into PlayerCharacter gravityScale)
+    Projectile = 2,  // projectiles & thrown clods: light drag + gentle current, no buoyancy
+    None       = 3,  // immune to fluid (rooted props, mass balls, helper points)
+}
+
 public class PhysicsBody
 {
     public Vector2 Position;
@@ -10,6 +18,8 @@ public class PhysicsBody
     public Vector2 AppliedForce;
     public Polygon Polygon;
     public List<PhysicsContact> Constraints = new();
+    // How FluidForces treats this body (construction-time property; never needs snapshotting).
+    public FluidResponse FluidResponse = FluidResponse.Standard;
     // Null = doesn't damage tiles on impact (the default — player, balloons).
     // Set by EntityFactory for "crasher" entities like Ball. PhysicsWorld checks
     // for null at each impulse site and dispatches damage when present.
@@ -60,6 +70,12 @@ public class PhysicsBody
     // length LastCrushImpulse tracks. Reset at the top of every StepSwept and only read
     // inside it, so it never crosses a frame boundary and needs no snapshot.
     internal Vector2 CrushDvThisStep;
+
+    // Net normal velocity change delivered by non-floating tile contacts during the
+    // previous StepSwept. Read on the next frame by delayed impact friction so a
+    // 2-frame concave corner hit (e.g. riser on frame N, tread on frame N+1) recognizes
+    // the combined corner normal instead of wiping out frame N's rebound. Snapshotted.
+    public Vector2 PrevNormalDv;
 
     // Number of sprout cells destroyed out from under this body during the most-recent
     // StepSwept because the depenetration solver could not resolve the overlap within

@@ -32,9 +32,10 @@ public class RecoveryTransitionTests(ITestOutputHelper output)
         OOOOOOOOOOOOOOOOOOOOOOOOOOOO
         XXXXXXXXXXXXXXXXXXXXXXXXXXXX", originTileX: 0, originTileY: 0);
 
-    private static readonly Vector2 Start        = new(70f, 20f);
-    private static readonly Vector2 PressMouse   = new(120f, 28f);
-    private static readonly Vector2 ReleaseMouse = new(180f, 28f);   // 60px swipe ⇒ Stab
+    private static readonly float   RestY        = 2f * Chunk.TileSize - PlayerCharacter.Radius;
+    private static readonly Vector2 Start        = new(70f, RestY);
+    private static readonly Vector2 PressMouse   = new(120f, RestY);
+    private static readonly Vector2 ReleaseMouse = new(180f, RestY);   // 60px swipe ⇒ Stab
 
     private static SimConfigMulti Build(InputScript script, int frames = 70) => new SimConfigMulti
     {
@@ -74,16 +75,16 @@ public class RecoveryTransitionTests(ITestOutputHelper output)
     [Fact]
     public void GuardDuringStabWindup_EvictsThroughRecovery_WithinAFewFrames()
     {
-        // Shift goes down one frame AFTER the release (a same-frame Shift would
-        // suppress the stab intent via its !Shift gate) — the stab enters and the
-        // guard request lands during its wind-up (0.18s ≈ 5 frames at this dt).
+        // 60 Hz stab gesture: 1f press + 16f swipe (> 0.2s click cap) + release at f32.
+        // Shift arrives 1f into the 10.8f wind-up: cheap Evict (6f) goes through RecoveryAction
+        // into GuardAction well before the strike window opens.
         var script = new InputScript()
             .For   (15, new PlayerInput { MouseWorldPosition = PressMouse })
             .For   ( 1, new PlayerInput { LeftClick = true, MouseWorldPosition = PressMouse })
-            .For   ( 8, new PlayerInput { LeftClick = true, MouseWorldPosition = ReleaseMouse })
+            .For   (16, new PlayerInput { LeftClick = true, MouseWorldPosition = ReleaseMouse })
             .For   ( 1, new PlayerInput { MouseWorldPosition = ReleaseMouse })
             .Forever   (new PlayerInput { Shift = true, MouseWorldPosition = ReleaseMouse });
-        var names = Trace(script);
+        var names = Trace(script, frames: 80);
 
         int stabFirst  = First(names, "StabAction");
         int guardFirst = First(names, "GuardAction");
@@ -92,15 +93,10 @@ public class RecoveryTransitionTests(ITestOutputHelper output)
 
         Assert.True(stabFirst >= 0, "Stab gesture should fire StabAction.");
         Assert.True(guardFirst > stabFirst, "Guard should follow the stab, not preempt its entry frame.");
-        // Evicted inside the wind-up: the stab never survives to its strike
-        // window (≈ frame 5 of the activation), let alone its 18-frame duration.
         Assert.True(stabFrames <= 6,
             $"Stab should be evicted during its wind-up, but stayed current {stabFrames} frames.");
-        // The whole detour — evict, short countdown, guard entry — is a handful
-        // of frames, not the stab's 0.3s recovery.
-        Assert.True(guardFirst - stabFirst <= 7,
-            $"Guard should arrive within ~7 frames of the stab start (got {guardFirst - stabFirst}).");
-        // And it goes THROUGH the airlock, not around it.
+        Assert.True(guardFirst - stabFirst <= 10,
+            $"Guard should arrive within ~10 frames of the stab start (got {guardFirst - stabFirst}).");
         int recoveryFirst = First(names, "RecoveryAction", stabFirst);
         Assert.True(recoveryFirst >= 0 && recoveryFirst < guardFirst,
             "Eviction must pass through RecoveryAction before guard fires.");
@@ -110,19 +106,16 @@ public class RecoveryTransitionTests(ITestOutputHelper output)
     [Fact]
     public void GuardDuringStabStrike_EvictsAtFullTailPrice()
     {
-        // Same gesture, but Shift arrives mid-strike (8 frames after release, ≈
-        // 0.23s into the 0.18–0.55s strike window). Guard's inherited bid (P40)
-        // beats the stab's Active 30, so the strike IS cut short — but the quote
-        // is the full 0.3s tail (9 frames), and guard only enters once the
-        // countdown reaches its 0.2s (6-frame) entry window.
+        // Shift arrives 14f after release (inside the strike window past 10.8f startup).
+        // Eviction quotes full EndLag (24f) and guard enters once countdown reaches <= 12f (0.2s).
         var script = new InputScript()
             .For   (15, new PlayerInput { MouseWorldPosition = PressMouse })
             .For   ( 1, new PlayerInput { LeftClick = true, MouseWorldPosition = PressMouse })
-            .For   ( 8, new PlayerInput { LeftClick = true, MouseWorldPosition = ReleaseMouse })
-            .For   ( 8, new PlayerInput { MouseWorldPosition = ReleaseMouse })
+            .For   (16, new PlayerInput { LeftClick = true, MouseWorldPosition = ReleaseMouse })
+            .For   (14, new PlayerInput { MouseWorldPosition = ReleaseMouse })
             .Forever   (new PlayerInput { Shift = true, MouseWorldPosition = ReleaseMouse });
 
-        var names = Trace(script);
+        var names = Trace(script, frames: 100);
         int stabFirst  = First(names, "StabAction");
         int guardFirst = First(names, "GuardAction");
         int stabFrames = Count(names, "StabAction");
@@ -130,13 +123,9 @@ public class RecoveryTransitionTests(ITestOutputHelper output)
 
         Assert.True(stabFirst >= 0, "Stab gesture should fire StabAction.");
         Assert.True(guardFirst >= 0, "Guard should be reachable mid-strike (user intent).");
-        // Evicted when the Shift lands (~8 frames in) — well short of the
-        // 18-frame full activation.
-        Assert.True(stabFrames >= 5 && stabFrames <= 12,
+        Assert.True(stabFrames >= 12 && stabFrames <= 20,
             $"Stab should be evicted mid-strike around the Shift frame (current {stabFrames} frames).");
-        // The price: full 9-frame tail quoted, guard enters at index ≤ 6 — so the
-        // detour costs ~3 frames of recovery on top of the evicted strike.
-        Assert.True(guardFirst - stabFirst >= 8 && guardFirst - stabFirst <= 16,
+        Assert.True(guardFirst - stabFirst >= 20 && guardFirst - stabFirst <= 35,
             $"Guard should arrive through the full-tail countdown (Δ {guardFirst - stabFirst} frames).");
         int recoveryFirst = First(names, "RecoveryAction", stabFirst);
         Assert.True(recoveryFirst >= 0 && recoveryFirst < guardFirst,
@@ -147,35 +136,28 @@ public class RecoveryTransitionTests(ITestOutputHelper output)
     [Fact]
     public void PressHeldThroughRecovery_ChargesAtIndexZero_AndFiresOnRelease()
     {
-        // Quick click ⇒ GroundSlash1 (0.14s + 0.1s recovery), with LMB re-pressed
-        // one frame after the click and held with a swipe, releasing well after
-        // the slash's recovery expired. The press must survive the countdown as
-        // the charge posture and the release must fire the stab immediately.
+        // Quick click ⇒ GroundSlash1 (12f + 36f whiff recovery = 48f), with LMB re-pressed
+        // one frame after the click and held with a swipe past recovery index 0.
         var script = new InputScript()
-            .For   (10, new PlayerInput { MouseWorldPosition = PressMouse })
+            .For   (15, new PlayerInput { MouseWorldPosition = PressMouse })
             .For   ( 1, new PlayerInput { LeftClick = true, MouseWorldPosition = PressMouse })
             .For   ( 1, new PlayerInput { MouseWorldPosition = PressMouse })              // release ⇒ Click ⇒ Slash1
-            .For   (14, new PlayerInput { LeftClick = true, MouseWorldPosition = PressMouse })   // re-press + hold through recovery
+            .For   (52, new PlayerInput { LeftClick = true, MouseWorldPosition = PressMouse })   // re-press + hold through recovery
             .For   ( 4, new PlayerInput { LeftClick = true, MouseWorldPosition = ReleaseMouse }) // swipe
             .Forever   (new PlayerInput { MouseWorldPosition = ReleaseMouse });           // release ⇒ Stab
 
-        var names = Trace(script);
+        var names = Trace(script, frames: 100);
         int slashFirst = First(names, "GroundSlash1");
         int stabFirst  = First(names, "StabAction");
         output.WriteLine($"slash@{slashFirst}, stab@{stabFirst}");
         Assert.True(slashFirst >= 0, "Click should fire GroundSlash1.");
         Assert.True(stabFirst  >= 0, "Held press through recovery should still deliver the stab on release.");
 
-        // Between the slash and the stab the player sits in the airlock the whole
-        // time — recovery counting down, then charging at index 0 — never dropping
-        // to NullAction (which is what used to strand a buffered wind-up).
         for (int f = slashFirst; f < stabFirst; f++)
             Assert.True(names[f] is "GroundSlash1" or "RecoveryAction",
                 $"frame {f}: expected the airlock to hold the buffered press, got {names[f]}.");
 
-        // Release frame → stab with no dead-time: the release lands at script
-        // frame 30 (10+1+1+14+4), and the intent fires the same or next frame.
-        int releaseFrame = 30;
+        int releaseFrame = 73;
         Assert.True(stabFirst - releaseFrame <= 2,
             $"Stab should fire within ~2 frames of release (release≈f{releaseFrame}, stab@f{stabFirst}).");
     }
@@ -184,35 +166,31 @@ public class RecoveryTransitionTests(ITestOutputHelper output)
     [Fact]
     public void MashedClickDuringStabStrike_DoesNotEvict()
     {
-        // Stab gesture, then a quick click 10 frames into the stab (inside the
-        // strike). GroundSlash1's Passive 30 does not beat the stab's Active 30,
-        // so recovery's inherited bid loses: the stab must run its full 18-frame
-        // activation, and the buffered click fires only once the countdown
-        // reaches index 0 (9 frames of tail). The click has to land late enough
-        // to still be inside IntentBuffer.DefaultLookbackFrames when the tail ends.
+        // Stab enters at f32 (36f activation -> f68, plus 24f EndLag -> f92).
+        // A click mashed mid-strike (f48) must NOT evict the stab (Passive 30 <= Active 30);
+        // a buffered click near the end of recovery (f89) fires right at index 0.
         var script = new InputScript()
             .For   (15, new PlayerInput { MouseWorldPosition = PressMouse })
             .For   ( 1, new PlayerInput { LeftClick = true, MouseWorldPosition = PressMouse })
-            .For   ( 8, new PlayerInput { LeftClick = true, MouseWorldPosition = ReleaseMouse })
-            .For   (10, new PlayerInput { MouseWorldPosition = ReleaseMouse })
-            .For   ( 1, new PlayerInput { LeftClick = true, MouseWorldPosition = ReleaseMouse })  // mash press
-            .Forever   (new PlayerInput { MouseWorldPosition = ReleaseMouse });                   // release ⇒ Click
+            .For   (16, new PlayerInput { LeftClick = true, MouseWorldPosition = ReleaseMouse })
+            .For   (16, new PlayerInput { MouseWorldPosition = ReleaseMouse })
+            .For   ( 1, new PlayerInput { LeftClick = true, MouseWorldPosition = ReleaseMouse })  // mid-strike mash
+            .For   (40, new PlayerInput { MouseWorldPosition = ReleaseMouse })
+            .For   ( 1, new PlayerInput { LeftClick = true, MouseWorldPosition = ReleaseMouse })  // tail buffer click
+            .Forever   (new PlayerInput { MouseWorldPosition = ReleaseMouse });
 
-        var names = Trace(script, frames: 80);
+        var names = Trace(script, frames: 120);
         int stabFirst  = First(names, "StabAction");
         int stabFrames = Count(names, "StabAction");
-        // The stab's lunge can leave the player momentarily airborne, so the
-        // buffered click may resolve as AirSlash1 rather than GroundSlash1.
         int slashFirst = First(names, "GroundSlash1");
         if (slashFirst < 0) slashFirst = First(names, "AirSlash1");
         output.WriteLine($"stab@{stabFirst} for {stabFrames}f, slash@{slashFirst}");
 
         Assert.True(stabFirst >= 0, "Stab gesture should fire StabAction.");
-        Assert.True(stabFrames >= 16,
+        Assert.True(stabFrames >= 34,
             $"A mashed click must NOT cut the stab short (current only {stabFrames} frames).");
         Assert.True(slashFirst > 0, "The buffered click should still fire after the tail.");
-        // Full activation (18f) + full recovery to index 0 (9f) before the slash.
-        Assert.True(slashFirst - stabFirst >= 24,
+        Assert.True(slashFirst - stabFirst >= 55,
             $"Slash fired early (Δ {slashFirst - stabFirst} frames) — it must wait out the whole tail.");
     }
 

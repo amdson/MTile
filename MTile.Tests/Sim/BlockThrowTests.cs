@@ -97,8 +97,10 @@ public class BlockThrowTests(ITestOutputHelper output)
     {
         var cfg  = MovementConfig.Current;
         bool prev = cfg.BlockPeelEnabled;
+        bool prevAuto = cfg.GrabAutoThrowOnBreakout;
         cfg.BlockPeelEnabled = true;
-        try { run(); } finally { cfg.BlockPeelEnabled = prev; }
+        cfg.GrabAutoThrowOnBreakout = false;
+        try { run(); } finally { cfg.BlockPeelEnabled = prev; cfg.GrabAutoThrowOnBreakout = prevAuto; }
     }
 
     // Mouse parked, then released: the point hands off at ≈0, the ball is already on
@@ -147,8 +149,9 @@ public class BlockThrowTests(ITestOutputHelper output)
         });
     }
 
-    // The held clod follows the cursor but never strays past GrabHoldReach from the
-    // body, even with the cursor parked well beyond it.
+    // The held clod settles within GrabHoldReach of the body even with the cursor parked
+    // well beyond it. Outside the spawn control zone, momentum can briefly overshoot on
+    // the initial pull before outer drag settles it back onto the hold reach.
     [Fact]
     public void HeldClod_StaysWithinHoldReach()
     {
@@ -157,14 +160,254 @@ public class BlockThrowTests(ITestOutputHelper output)
             var far    = Start + new Vector2(110f, -10f);
             var script = GrabThenHold(far, 40)
                 .Forever(new PlayerInput { MouseWorldPosition = far });
-            var t = Run(script, 80, output);
+            float settledDist = 0f;
+            int   lastHeld    = -1;
+            bool  sawTracking = false;
+            SimRunner.RunMulti(Build(script, FloatingBlock(), 80),
+                onFrameEntities: (f, ps, es) =>
+                {
+                    foreach (var e in es)
+                    {
+                        if (e is not LobbedAreaProjectile ball || !ball.Tracking) continue;
+                        sawTracking = true;
+                        if (ps[0].CurrentActionVars.OrbHeld)
+                        {
+                            lastHeld    = f;
+                            settledDist = (ball.Body.Position - ps[0].Body.Position).Length();
+                        }
+                    }
+                });
 
             var cfg = MovementConfig.Current;
-            float limit = cfg.GrabHoldReach + 6f;   // + tracker lag
-            Assert.True(t.SawTracking);
-            Assert.True(t.LastHeldFrame > 40, "the clod should be held through the hold window");
-            Assert.True(t.MaxHeldDist <= limit, $"held clod strayed to {t.MaxHeldDist:F1} px (limit {limit:F1})");
+            float limit = cfg.GrabHoldReach + 12f;
+            output.WriteLine($"tracking={sawTracking} lastHeld=f{lastHeld} settledDist={settledDist:F1} limit={limit:F1}");
+            Assert.True(sawTracking);
+            Assert.True(lastHeld > 40, "the clod should be held through the hold window");
+            Assert.True(settledDist <= limit, $"held clod settled at {settledDist:F1} px (limit {limit:F1})");
         });
+    }
+
+    // ── Mass + zone-of-control physics ────────────────────────────────────────────
+
+    // Heavier clods (more blocks or denser material) get a strictly lower max throw speed,
+    // and even a tiny light clod stays capped at GrabBallMaxSpeed so ~15-block throws stay
+    // reactable.
+    [Fact]
+    public void MassScaling_HeavierClodHasLowerMaxSpeed()
+    {
+        var cfg = MovementConfig.Current;
+        float tinySand  = LobbedAreaProjectile.MaxSpeedForMass(LobbedAreaProjectile.ComputeClodMass(1, TileType.Sand, cfg), cfg);
+        float smallDirt = LobbedAreaProjectile.MaxSpeedForMass(LobbedAreaProjectile.ComputeClodMass(3, TileType.Dirt, cfg), cfg);
+        float bigDirt   = LobbedAreaProjectile.MaxSpeedForMass(LobbedAreaProjectile.ComputeClodMass(9, TileType.Dirt, cfg), cfg);
+        float bigStone  = LobbedAreaProjectile.MaxSpeedForMass(LobbedAreaProjectile.ComputeClodMass(9, TileType.Stone, cfg), cfg);
+
+        output.WriteLine($"max speeds: 1-sand={tinySand:F0}, 3-dirt={smallDirt:F0}, 9-dirt={bigDirt:F0}, 9-stone={bigStone:F0}");
+        Assert.True(tinySand <= cfg.GrabBallMaxSpeed + 1e-3f);
+        Assert.True(tinySand >= smallDirt);
+        Assert.True(smallDirt > bigDirt, "a 9-block dirt clod should have a lower max speed than a 3-block one");
+        Assert.True(bigDirt > bigStone, "stone should have a lower max speed than dirt of the same block count");
+        Assert.True(bigStone >= cfg.GrabBallMinSpeed - 1e-3f);
+    }
+
+    // A fast flick far above GrabBallMaxSpeed detaches promptly (no long zero-gravity
+    // laser chase) at <= MaxThrowSpeed with GrabClodGravityScale active.
+    [Fact]
+    public void FastFlick_DetachesPromptly_WithClodGravity()
+    {
+        WithPeel(() =>
+        {
+            // Keep the hold inside GrabControlZoneRadius of OnBlock so we test the
+            // responsive in-zone flick hand-off.
+            var hold   = OnBlock + new Vector2(18f, 6f);
+            var script = GrabThenHold(hold, 15);
+            var p = hold;
+            for (int i = 0; i < 6; i++)
+            {
+                p += new Vector2(-28f, 0f);   // 1680 px/s flick (well above GrabBallMaxSpeed)
+                script.For(1, new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = p });
+            }
+            script.Forever(new PlayerInput { MouseWorldPosition = p });
+
+            int   releaseFrame = 10 + 15 + 10 + 15 + 6;
+            int   detachFrame  = -1;
+            float detachSpeed  = 0f;
+            float detachGrav   = 0f;
+            float cap          = 0f;
+            SimRunner.RunMulti(Build(script, FloatingBlock(), 90),
+                onFrameEntities: (f, ps, es) =>
+                {
+                    foreach (var e in es)
+                    {
+                        if (e is not LobbedAreaProjectile ball) continue;
+                        cap = ball.MaxThrowSpeed;
+                        if (!ball.Tracking && detachFrame < 0)
+                        {
+                            detachFrame = f;
+                            detachSpeed = ball.Body.Velocity.Length();
+                            detachGrav  = ball.GravityScale;
+                        }
+                    }
+                });
+
+            var cfg = MovementConfig.Current;
+            output.WriteLine($"release=f{releaseFrame} detach=f{detachFrame} speed={detachSpeed:F0} cap={cap:F0} grav={detachGrav:F2}");
+            Assert.True(detachFrame >= releaseFrame && detachFrame - releaseFrame <= 5,
+                        $"fast flick should detach promptly instead of riding 0-g chase (took {detachFrame - releaseFrame} frames)");
+            Assert.True(detachSpeed <= cap + 25f, $"detach speed {detachSpeed:F0} should respect mass cap {cap:F0}");
+            Assert.Equal(cfg.GrabClodGravityScale, detachGrav, precision: 3);
+        });
+    }
+
+    // Outside GrabControlZoneRadius from where the clod broke out, it transitions to low
+    // acceleration + drag and detaches immediately into ballistic flight on release.
+    [Fact]
+    public void OutsideControlZone_TransitionsToLowAccel_AndDetachesOnRelease()
+    {
+        var cfg = MovementConfig.Current;
+        var spawn = new Vector2(100f, 100f);
+        Assert.Equal(0f, LobbedAreaProjectile.ComputeOutsideT(spawn + new Vector2(cfg.GrabControlZoneRadius * 0.5f, 0f), spawn, cfg));
+        Assert.Equal(1f, LobbedAreaProjectile.ComputeOutsideT(spawn + new Vector2(cfg.GrabControlZoneRadius + cfg.GrabControlZoneBlend + 2f, 0f), spawn, cfg));
+
+        float lightOuterA = LobbedAreaProjectile.OuterAccelForMass(LobbedAreaProjectile.ComputeClodMass(2, TileType.Dirt, cfg), cfg);
+        float heavyOuterA = LobbedAreaProjectile.OuterAccelForMass(LobbedAreaProjectile.ComputeClodMass(9, TileType.Stone, cfg), cfg);
+        Assert.True(lightOuterA < cfg.GrabControlAccel, "outside-zone accel should be much lower than in-zone control accel");
+        Assert.True(heavyOuterA < lightOuterA, "heavier clods should accelerate more slowly outside the control zone");
+    }
+
+    // Experimental auto-throw: breaking a block free immediately launches it ballistically,
+    // with mouse speed modulating throw speed (distance) and mouse movement direction
+    // steering the launch vector.
+    [Fact]
+    public void AutoThrowOnBreakout_MouseSpeedAndDirectionModulateThrow()
+    {
+        var cfg = MovementConfig.Current;
+        bool prevPeel = cfg.BlockPeelEnabled;
+        bool prevAuto = cfg.GrabAutoThrowOnBreakout;
+        cfg.BlockPeelEnabled = true;
+        cfg.GrabAutoThrowOnBreakout = true;
+        try
+        {
+            (Vector2 vel, float grav, bool sawTracking) RunPull(float stepPerFrame, Vector2 stepDir)
+            {
+                var script = new InputScript()
+                    .For(10, new PlayerInput { MouseWorldPosition = OnBlock })
+                    .For(15, new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = OnBlock });
+                var p = OnBlock;
+                for (int i = 0; i < 35; i++)
+                {
+                    p += stepDir * stepPerFrame;
+                    script.For(1, new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = p });
+                }
+                script.Forever(new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = p });
+
+                Vector2 launchVel = Vector2.Zero;
+                float   launchGrav = 0f;
+                bool    sawTrack = false, got = false;
+                SimRunner.RunMulti(Build(script, FloatingBlock(), 65),
+                    onFrameEntities: (f, ps, es) =>
+                    {
+                        foreach (var e in es)
+                        {
+                            if (e is not LobbedAreaProjectile ball) continue;
+                            if (ball.Tracking) sawTrack = true;
+                            if (!got)
+                            {
+                                got = true;
+                                launchVel  = ball.Body.Velocity;
+                                launchGrav = ball.GravityScale;
+                            }
+                        }
+                    });
+                Assert.True(got, "pulled block should break out and auto-throw");
+                return (launchVel, launchGrav, sawTrack);
+            }
+
+            var dir   = Vector2.Normalize(new Vector2(2f, -1f));
+            var slow  = RunPull(1.8f, dir);   // ~108 px/s gentle pull
+            var cap   = RunPull(8.0f, dir);   // ~480 px/s (past GrabAutoThrowSwipeMaxSpeed=400)
+            var super = RunPull(18.0f, dir);  // ~1080 px/s hard flick — should saturate identically
+
+            output.WriteLine($"slow |v|={slow.vel.Length():F0}; cap |v|={cap.vel.Length():F0}; super |v|={super.vel.Length():F0}");
+            Assert.False(slow.sawTracking);
+            Assert.False(cap.sawTracking);
+            Assert.Equal(cfg.GrabClodGravityScale, slow.grav, precision: 3);
+            Assert.Equal(cfg.GrabClodGravityScale, cap.grav, precision: 3);
+            Assert.True(cap.vel.Length() > slow.vel.Length() * 1.4f,
+                        $"pull at max mouse speed ({cap.vel.Length():F0}) should throw faster than slow pull ({slow.vel.Length():F0})");
+            Assert.True(MathF.Abs(super.vel.Length() - cap.vel.Length()) < 15f,
+                        $"past GrabAutoThrowSwipeMaxSpeed, throw speed should saturate ({cap.vel.Length():F0} vs {super.vel.Length():F0})");
+            Assert.True(Vector2.Dot(dir, Vector2.Normalize(cap.vel)) > 0.95f,
+                        "launch direction should follow the pull/mouse motion");
+
+            // Range sanity: even a massive 9-block stone clod hits 100% at GrabAutoThrowSwipeMaxSpeed
+            // and reaches >= 20 blocks (~220 px) on a 45° arc.
+            float heavyMass  = LobbedAreaProjectile.ComputeClodMass(9, TileType.Stone, cfg);
+            float heavySpeed = LobbedAreaProjectile.MaxSpeedForMass(heavyMass, cfg) * cfg.GrabAutoThrowSpeedScale;
+            float heavyRange = (heavySpeed * heavySpeed) / (Simulation.WorldGravityY * cfg.GrabClodGravityScale);
+            output.WriteLine($"9-stone max speed={heavySpeed:F0} px/s, 45° range={heavyRange:F0} px ({heavyRange / Chunk.TileSize:F1} blocks)");
+            Assert.True(heavyRange >= 20f * Chunk.TileSize,
+                        $"very large clod should reach at least 20 blocks at 45° (got {heavyRange / Chunk.TileSize:F1} blocks)");
+        }
+        finally
+        {
+            cfg.BlockPeelEnabled = prevPeel;
+            cfg.GrabAutoThrowOnBreakout = prevAuto;
+        }
+    }
+
+    // Terrain intangibility at the start of an auto-thrown clod's flight lets it pass
+    // cleanly through an adjacent outcrop right next to the crater, while still bursting
+    // on terrain once GrabClodTerrainGraceSeconds elapses.
+    [Fact]
+    public void AutoThrow_TerrainGrace_ClearsAdjacentOutcrop_ThenBurstsNormally()
+    {
+        // Peelable block at (4,0); 1-tile outcrop right next to it at (6,0) (~22 px away);
+        // distant wall at col 14 (~110 px away, well past 0.12 s flight).
+        var terrain = SimTerrain.FromAscii(@"
+            OOOOXOXOOOOOOOXO
+            OOOOOOOOOOOOOOXO
+            OOOOOOOOOOOOOOXO
+            XXXXXXXXXXXXXXXX
+            XXXXXXXXXXXXXXXX", originTileX: 0, originTileY: 0);
+
+        var cfg = MovementConfig.Current;
+        bool prevPeel = cfg.BlockPeelEnabled;
+        bool prevAuto = cfg.GrabAutoThrowOnBreakout;
+        cfg.BlockPeelEnabled = true;
+        cfg.GrabAutoThrowOnBreakout = true;
+        try
+        {
+            var script = new InputScript()
+                .For(10, new PlayerInput { MouseWorldPosition = OnBlock })
+                .For(15, new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = OnBlock });
+            var p = OnBlock;
+            var dir = Vector2.Normalize(new Vector2(4f, -1f));
+            for (int i = 0; i < 20; i++)
+            {
+                p += dir * 9f;
+                script.For(1, new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = p });
+            }
+            script.Forever(new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = p });
+
+            float burstX = -1f;
+            SimRunner.RunMulti(Build(script, terrain, 90),
+                onFrameEntities: (f, ps, es) =>
+                {
+                    foreach (var e in es)
+                        if (e is LobbedAreaProjectile b && b.Detonated && burstX < 0f)
+                            burstX = b.Body.Position.X;
+                });
+
+            float outcropRightX = 7f * Chunk.TileSize;
+            output.WriteLine($"burstX={burstX:F1} (outcropRight={outcropRightX:F1})");
+            Assert.True(burstX > outcropRightX,
+                        $"auto-thrown clod should clear the adjacent outcrop during terrain grace (burst at x={burstX:F1} vs outcrop {outcropRightX:F1})");
+        }
+        finally
+        {
+            cfg.BlockPeelEnabled = prevPeel;
+            cfg.GrabAutoThrowOnBreakout = prevAuto;
+        }
     }
 
     // ── T5: release before the blocks have come loose ─────────────────────────────
@@ -623,6 +866,151 @@ public class BlockThrowTests(ITestOutputHelper output)
             // (dropped, still falling) is the one thing left of the grab.
             Assert.True(pointGoneFrame >= 55 && pointGoneFrame <= 65, $"point should die shortly after release, gone at f{pointGoneFrame}");
             Assert.Equal(1, ballsWhenPointGone);
+        });
+    }
+
+    // Pull-phase directional indicator: silent while painting inside solid earth, emits a
+    // subtle fading ballistic arc streak once pulling in open air under AutoThrow, and
+    // matches the exact semi-implicit Euler trajectory the clod actually launches onto.
+    [Fact]
+    public void PullArcStreak_EmitsWhilePullingAndMatchesBreakoutTrajectory()
+    {
+        var cfg = MovementConfig.Current;
+        bool prevPeel = cfg.BlockPeelEnabled;
+        bool prevAuto = cfg.GrabAutoThrowOnBreakout;
+        cfg.BlockPeelEnabled = true;
+        cfg.GrabAutoThrowOnBreakout = true;
+        try
+        {
+            // Surface cell at (5,3) embedded in DeepGround: outward solid neighbors hold
+            // it for several straining frames while the player pulls up-right into open air.
+            var onFloor = new Vector2(5 * Chunk.TileSize + Chunk.TileSize * 0.5f,
+                                      3 * Chunk.TileSize + Chunk.TileSize * 0.5f);
+            var dir = Vector2.Normalize(new Vector2(1.5f, -1f));
+            var script = new InputScript()
+                .For(10, new PlayerInput { MouseWorldPosition = onFloor })
+                .For(12, new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = onFloor });
+            var p = onFloor;
+            for (int i = 0; i < 35; i++)
+            {
+                p += dir * 2.5f;
+                script.For(1, new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = p });
+            }
+            script.Forever(new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = p });
+
+            int paintingLines = -1;
+            int pullingArcLines = 0;
+            Vector2[] capturedCorePts = null;
+            float[]   capturedCoreAlpha = null;
+            Vector2   capturedVel = Vector2.Zero;
+            Vector2   capturedCom = Vector2.Zero;
+            bool      sawPull = false;
+
+            SimRunner.RunMulti(Build(script, DeepGround(), 75),
+                onFrameEntities: (f, ps, es) =>
+                {
+                    foreach (var e in es)
+                    {
+                        if (e is not PullPointEntity pt || pt.IsDead || pt.PeelCount == 0) continue;
+                        var t = new TelegraphList();
+                        pt.Telegraph(t);
+
+                        int lines = 0;
+                        for (int i = 0; i < t.Count; i++)
+                            if (t[i].Kind == TelegraphKind.Line) lines++;
+
+                        if (pt.PeelStrain == 0f)
+                        {
+                            paintingLines = lines;
+                        }
+                        else if (!sawPull && pt.PeelStrain > 0.05f)
+                        {
+                            sawPull = true;
+                            pullingArcLines = lines;
+                            // Layout: PeelCount boxes, ArcPreviewFrames fringe lines,
+                            // ArcPreviewFrames core lines, then 1 taut tether line.
+                            int coreStart = pt.PeelCount + PullPointEntity.ArcPreviewFrames;
+                            capturedCorePts   = new Vector2[PullPointEntity.ArcPreviewFrames + 1];
+                            capturedCoreAlpha = new float[PullPointEntity.ArcPreviewFrames];
+                            capturedCorePts[0] = t[coreStart].A;
+                            for (int k = 0; k < PullPointEntity.ArcPreviewFrames; k++)
+                            {
+                                capturedCorePts[k + 1] = t[coreStart + k].B;
+                                capturedCoreAlpha[k]   = t[coreStart + k].Color.A / 255f;
+                            }
+                            capturedCom = capturedCorePts[0];
+                            capturedVel = pt.ComputeAutoThrowVelocity(capturedCom, pt.PeelCount, pt.OrbType, cfg);
+                        }
+                    }
+                });
+
+            Assert.Equal(0, paintingLines);
+            Assert.True(sawPull, "expected a straining pull frame before break-out");
+            Assert.Equal(PullPointEntity.ArcPreviewFrames * 2 + 1, pullingArcLines);
+
+            // Core streak vertices must match exact semi-implicit Euler ballistic steps
+            // and curve downward under gravity while tapering smoothly in opacity.
+            var simPos = capturedCom;
+            var simVel = capturedVel;
+            float gravY = Simulation.WorldGravityY * cfg.GrabClodGravityScale;
+            for (int k = 1; k <= PullPointEntity.ArcPreviewFrames; k++)
+            {
+                simVel.Y += gravY * Simulation.FixedDt;
+                simPos   += simVel * Simulation.FixedDt;
+                Assert.Equal(simPos.X, capturedCorePts[k].X, precision: 3);
+                Assert.Equal(simPos.Y, capturedCorePts[k].Y, precision: 3);
+            }
+            // Tail must fade noticeably dimmer than the body near the head.
+            Assert.True(capturedCoreAlpha[1] > capturedCoreAlpha[^1] * 3f,
+                        $"streak should fade smoothly along arc (seg1={capturedCoreAlpha[1]:F3}, last={capturedCoreAlpha[^1]:F3})");
+        }
+        finally
+        {
+            cfg.BlockPeelEnabled = prevPeel;
+            cfg.GrabAutoThrowOnBreakout = prevAuto;
+        }
+    }
+
+    [Fact]
+    public void PullArcStreak_OmittedWhenAutoThrowDisabled()
+    {
+        WithPeel(() =>
+        {
+            var onFloor = new Vector2(5 * Chunk.TileSize + Chunk.TileSize * 0.5f,
+                                      3 * Chunk.TileSize + Chunk.TileSize * 0.5f);
+            var dir = Vector2.Normalize(new Vector2(1.5f, -1f));
+            var script = new InputScript()
+                .For(10, new PlayerInput { MouseWorldPosition = onFloor })
+                .For(12, new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = onFloor });
+            var p = onFloor;
+            for (int i = 0; i < 35; i++)
+            {
+                p += dir * 2.5f;
+                script.For(1, new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = p });
+            }
+            script.Forever(new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = p });
+
+            int maxLinesDuringPull = 0;
+            bool sawStrain = false;
+            SimRunner.RunMulti(Build(script, DeepGround(), 75),
+                onFrameEntities: (f, ps, es) =>
+                {
+                    foreach (var e in es)
+                    {
+                        if (e is not PullPointEntity pt || pt.IsDead || pt.PeelCount == 0 || pt.PeelStrain <= 0.05f)
+                            continue;
+                        sawStrain = true;
+                        var t = new TelegraphList();
+                        pt.Telegraph(t);
+                        int lines = 0;
+                        for (int i = 0; i < t.Count; i++)
+                            if (t[i].Kind == TelegraphKind.Line) lines++;
+                        maxLinesDuringPull = Math.Max(maxLinesDuringPull, lines);
+                    }
+                });
+
+            Assert.True(sawStrain);
+            Assert.Equal(1, maxLinesDuringPull);   // only the taut tether, no arc streak
         });
     }
 }

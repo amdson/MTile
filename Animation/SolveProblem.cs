@@ -50,8 +50,8 @@ public sealed class SolveProblem
     public const int IdxDy = 0, IdxDx = 1, IdxTheta0 = 2;
 
     public const int MaxPins     = 4;   // sizes the residual scratch; excess pins are dropped
-    public const int MaxSurfaces = 16;  // caps the frozen face list; excess faces are dropped
-                                        // (terrain extraction emits a handful + the wall plane)
+    public const int MaxSurfaces = 48;  // caps the frozen face list; excess faces are dropped
+                                        // (full-chain limb tips + dense stairs/tunnels + wall plane)
     // How near an upward-facing face must be to a toe to count as SUPPORTING its plant. One
     // meaning, two users that must agree: CharacterAnimator.SnapToSupport captures the target
     // onto such a face, and NoPenetrationConstraint.SkipPair mutes its own row against the
@@ -100,6 +100,12 @@ public sealed class SolveProblem
     public bool[]  IsCore;                // torso bones take CorePosePrior, the rest LimbPosePrior
     public float[] LambdaSmooth;          // per-bone λs_i of the Δθ smoothness row
     public readonly float[] SmoothTarget; // per-bone t_i = wrapAngle(emitted_i − composedEntry_i)
+    // Anatomical √m_i stiffness multiplier applied equally to PosePriorConstraint and
+    // ThetaSmoothnessConstraint on non-core bones: pseudo-3D pelvis/clavicle struts
+    // (hip_l/r, shoulder_l/r: m=15 ⇒ λ_θ=60 at LimbPosePrior=4) and tiny sole stubs
+    // (foot_l/r: m=3 ⇒ λ_θ=12) resist IK twist/ankle-flip while m_i cancels in λs/(λp+λs),
+    // preserving exact unconstrained ease parity with the closed-form no-solve path.
+    public readonly float[] SqrtPriorScale;
 
     // ── The objective ─────────────────────────────────────────────────────────────────
     // Row order = list order (load-bearing: the LM core and the FD oracle assume a fixed row
@@ -109,10 +115,19 @@ public sealed class SolveProblem
 
     public SolveProblem(Skeleton rig)
     {
-        Skeleton     = rig;
-        BasePose     = rig.CreatePose();
-        SmoothTarget = new float[rig.Count];
-        SurfaceBones = new int[rig.Count];
+        Skeleton       = rig;
+        BasePose       = rig.CreatePose();
+        SmoothTarget   = new float[rig.Count];
+        SurfaceBones   = new int[rig.Count];
+        SqrtPriorScale = new float[rig.Count];
+        for (int i = 0; i < rig.Count; i++)
+        {
+            string name = rig.Bones[i].Name;
+            float m = name is "hip_l" or "hip_r" or "shoulder_l" or "shoulder_r" ? 15f
+                    : name is "foot_l" or "foot_r" ? 3f
+                    : 1f;
+            SqrtPriorScale[i] = MathF.Sqrt(m);
+        }
     }
 
     public static float Wrap01(float x) => x - MathF.Floor(x);

@@ -130,13 +130,25 @@ public static class TileReach
     // in place. Returns the number of cells that broke.
     public static int DamageReachable(ChunkMap chunks, Vector2 origin,
                                       List<(float key, int gtx, int gty)> cells, float damage)
+        => DamageReachable(chunks, origin, cells, damage, breakIntensity: -1f);
+
+    public static int DamageReachable(ChunkMap chunks, Vector2 origin,
+                                      List<(float key, int gtx, int gty)> cells, float damage,
+                                      float breakIntensity)
     {
         cells.Sort();
         int broken = 0;
+        float intensity = breakIntensity >= 0f
+            ? breakIntensity
+            : MathHelper.Clamp(0.55f + damage * 0.12f, 0.55f, 1.25f);
         foreach (var (_, gtx, gty) in cells)
         {
             if (!IsCellReachable(chunks, origin, gtx, gty)) continue;
-            if (chunks.DamageCell(gtx, gty, damage)) broken++;
+            var cellCenter = new Vector2(gtx * Chunk.TileSize + Chunk.TileSize * 0.5f,
+                                         gty * Chunk.TileSize + Chunk.TileSize * 0.5f);
+            var delta = cellCenter - origin;
+            var dir = delta.LengthSquared() > 1e-4f ? Vector2.Normalize(delta) : new Vector2(0f, -1f);
+            if (chunks.DamageCell(gtx, gty, damage, dir, intensity)) broken++;
         }
         return broken;
     }
@@ -144,12 +156,13 @@ public static class TileReach
     // Area damage in one call: `damage` to every cell within `radius` of `origin`
     // that the blast can reach. Returns the number of cells broken.
     public static int DamageDisc(ChunkMap chunks, Vector2 origin, float radius, float damage,
-                                 List<(float key, int gtx, int gty)> scratch = null)
+                                 List<(float key, int gtx, int gty)> scratch = null,
+                                 float breakIntensity = -1f)
     {
         scratch ??= new List<(float, int, int)>();
         scratch.Clear();
         CollectDisc(chunks, origin, radius, scratch);
-        return DamageReachable(chunks, origin, scratch, damage);
+        return DamageReachable(chunks, origin, scratch, damage, breakIntensity);
     }
 
     // True iff the segment a→b crosses the interior of no Solid cell, ignoring the

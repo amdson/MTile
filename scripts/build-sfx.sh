@@ -52,6 +52,11 @@ done
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo"
 
+# On macOS Homebrew, `ffmpeg` may omit libvorbis while keg-only `ffmpeg-full` includes it.
+if [ -x "/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg" ] && ! ffmpeg -hide_banner -encoders 2>/dev/null | grep -q 'libvorbis'; then
+    export PATH="/opt/homebrew/opt/ffmpeg-full/bin:$PATH"
+fi
+
 for exe in ffmpeg ffprobe; do
     command -v "$exe" >/dev/null 2>&1 || {
         echo "$exe not found on PATH. Install with: brew install ffmpeg" >&2; exit 1; }
@@ -142,9 +147,16 @@ for src in "${sources[@]}"; do
         -c:a libvorbis -q:a "$quality" \
         -- "$dst"
 
+    out_dur="$(ffprobe -v error -of csv=p=0 -show_entries format=duration -- "$dst" 2>/dev/null || echo 0)"
+    if ! awk -v d="${out_dur:-0}" 'BEGIN{exit !(d > 0.01)}'; then
+        rm -f -- "$dst"
+        echo "  FAIL  $stem.ogg produced empty/corrupt audio (check silence trim / source slice)" >&2
+        exit 1
+    fi
+
     in_kb="$(awk -v b="$(wc -c < "$in_dir/$src")" 'BEGIN{printf "%.1f", b/1024}')"
     out_kb="$(awk -v b="$(wc -c < "$dst")" 'BEGIN{printf "%.1f", b/1024}')"
-    printf '  ok    %-28s %7s KB -> %6s KB   %5.2fs\n' "$stem.ogg" "$in_kb" "$out_kb" "$dur"
+    printf '  ok    %-28s %7s KB -> %6s KB   %5.2fs\n' "$stem.ogg" "$in_kb" "$out_kb" "$out_dur"
     written=$((written + 1))
     total_kb="$(awk -v a="$total_kb" -v b="$out_kb" 'BEGIN{printf "%.1f", a+b}')"
 done

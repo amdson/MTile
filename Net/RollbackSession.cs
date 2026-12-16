@@ -93,7 +93,23 @@ public sealed class RollbackSession
     public int  ConfirmedThrough   => _confirmedThrough;
     // Highest frame whose state is final on our side: remote inputs confirmed AND the
     // frame has been stepped. Checksum comparisons only happen at/below this.
-    private int ConfirmedFrame => Math.Min(_confirmedThrough, _frame - 1);
+    // Public for MatchTracker: a frame at or below this never rolls back again.
+    public int ConfirmedFrame => Math.Min(_confirmedThrough, _frame - 1);
+    // Highest session frame whose peer checksum claim matched ours; -1 until one does.
+    // Session frame f = the step that starts at Simulation.Frame f, so its checksum is of
+    // the state with Simulation.Frame == f + 1.
+    public int LastVerifiedFrame { get; private set; } = -1;
+
+    // Our recorded checksum for session frame `frame` (see LastVerifiedFrame for the
+    // numbering), if it is still in the BufferLen-frame ring. A frame above ConfirmedFrame
+    // may still change on a rollback.
+    public bool TryGetChecksum(int frame, out ulong checksum)
+    {
+        int idx = ((frame % BufferLen) + BufferLen) % BufferLen;
+        if (frame >= 0 && _checksumFrames[idx] == frame) { checksum = _checksums[idx]; return true; }
+        checksum = 0UL;
+        return false;
+    }
     // Fired when a peer's checksum claim disagrees with ours for a frame both have
     // confirmed: (frame, ourChecksum, theirChecksum). Hard desync — see §F.
     public Action<int, ulong, ulong> OnDesync;
@@ -312,6 +328,7 @@ public sealed class RollbackSession
                 DesyncCount++;
                 OnDesync?.Invoke(frame, ours, theirs);
             }
+            else if (frame > LastVerifiedFrame) LastVerifiedFrame = frame;
         }
     }
 

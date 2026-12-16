@@ -33,6 +33,7 @@ public sealed class TerrainJournal
         public TileState PrevState;   // TileWrite: cell's state/type BEFORE the write
         public TileType  PrevType;
         public byte      PrevTeam;    // spike tiles' owning team (Tile.Team)
+        public byte      PrevFluid;   // Tile.Fluid before the write
     }
 
     private readonly List<Entry> _entries = new();
@@ -56,9 +57,11 @@ public sealed class TerrainJournal
 
     // Record a cell's prior (state, type) before it is overwritten. Sprout refs are
     // NOT journaled — they're re-linked from the restored sprout graph (see ChunkMap).
-    public void RecordTileWrite(Point chunk, int tx, int ty, TileState prevState, TileType prevType, byte prevTeam)
+    public void RecordTileWrite(Point chunk, int tx, int ty, TileState prevState, TileType prevType, byte prevTeam,
+                                byte prevFluid = 0)
         => _entries.Add(new Entry { Kind = Kind.TileWrite, Chunk = chunk, Tx = tx, Ty = ty,
-                                    PrevState = prevState, PrevType = prevType, PrevTeam = prevTeam });
+                                    PrevState = prevState, PrevType = prevType, PrevTeam = prevTeam,
+                                    PrevFluid = prevFluid });
 
     // Record that a chunk was lazily created (a sprout/build landed in an unloaded
     // chunk). Inverse drops it so _dict matches the snapshot exactly.
@@ -69,7 +72,7 @@ public sealed class TerrainJournal
     // cell's prior state/type; removeChunk drops a lazily-created chunk. Both write
     // directly (no re-journaling, no break events).
     public void RewindTo(int mark,
-                         Action<Point, int, int, TileState, TileType, byte> revertTile,
+                         Action<Point, int, int, TileState, TileType, byte, byte> revertTile,
                          Action<Point> removeChunk)
     {
         int localMark = mark - _baseMark;
@@ -78,7 +81,7 @@ public sealed class TerrainJournal
         for (int i = _entries.Count - 1; i >= localMark; i--)
         {
             var e = _entries[i];
-            if (e.Kind == Kind.TileWrite) revertTile(e.Chunk, e.Tx, e.Ty, e.PrevState, e.PrevType, e.PrevTeam);
+            if (e.Kind == Kind.TileWrite) revertTile(e.Chunk, e.Tx, e.Ty, e.PrevState, e.PrevType, e.PrevTeam, e.PrevFluid);
             else                          removeChunk(e.Chunk);
         }
         if (localMark < _entries.Count) _entries.RemoveRange(localMark, _entries.Count - localMark);

@@ -183,6 +183,100 @@ public sealed class GlowRenderer
         _prims.End();
     }
 
+    // Expanding luminous wave-of-force ring for PulseAction: a soft additive halo band
+    // with a sharp bright leading ridge at `radius` and a wider fading wake trailing
+    // inward across `thickness`, plus a subtle outer bloom edge. Pure vertex-colored
+    // quads — no shaders or textures, portable to Web/KNI.
+    public void DrawPulseWaveRing(Matrix cam, Vector2 center, float radius, float thickness,
+                                  Color color, float intensity, int segments = 36)
+    {
+        if (radius <= 1f || thickness <= 0.5f || intensity <= 0.01f) return;
+        float rOuter = radius + thickness * 0.28f;
+        float rCrest = radius;
+        float rInner = MathF.Max(0.5f, radius - thickness);
+
+        Color rim   = color * 0f;
+        Color crest = Color.Lerp(color, Color.White, 0.45f) * (0.78f * intensity);
+        Color wake  = color * (0.28f * intensity);
+
+        _prims.Begin(cam, PrimitiveType.TriangleList, BlendState.Additive);
+        float step = MathHelper.TwoPi / segments;
+        for (int i = 0; i < segments; i++)
+        {
+            float a0 = i * step;
+            float a1 = (i + 1) * step;
+            var d0 = new Vector2(MathF.Cos(a0), MathF.Sin(a0));
+            var d1 = new Vector2(MathF.Cos(a1), MathF.Sin(a1));
+
+            Vector2 in0  = center + d0 * rInner;
+            Vector2 in1  = center + d1 * rInner;
+            Vector2 mid0 = center + d0 * MathHelper.Lerp(rInner, rCrest, 0.55f);
+            Vector2 mid1 = center + d1 * MathHelper.Lerp(rInner, rCrest, 0.55f);
+            Vector2 cr0  = center + d0 * rCrest;
+            Vector2 cr1  = center + d1 * rCrest;
+            Vector2 out0 = center + d0 * rOuter;
+            Vector2 out1 = center + d1 * rOuter;
+
+            // Inner fade -> trailing wake -> bright leading ridge -> outer soft bloom
+            _prims.Quad(in0,  mid0, mid1, in1,  rim,   wake,  wake,  rim);
+            _prims.Quad(mid0, cr0,  cr1,  mid1, wake,  crest, crest, wake);
+            _prims.Quad(cr0,  out0, out1, cr1,  crest, rim,   rim,   crest);
+        }
+        _prims.End();
+    }
+
+    // Expanding directional shockwave arc for BurstAction: a tapered additive halo band
+    // across [centerAngle - halfAngle, centerAngle + halfAngle] with a bright leading
+    // ridge at `radius` and fading wake behind it, tapering smoothly to zero at both tips.
+    public void DrawBurstWaveArc(Matrix cam, Vector2 center, float radius, float centerAngle,
+                                 float halfAngle, float thickness, Color color, float intensity,
+                                 int segments = 18)
+    {
+        if (radius <= 1f || thickness <= 0.5f || halfAngle <= 0.01f || intensity <= 0.01f) return;
+        Color rim = color * 0f;
+
+        _prims.Begin(cam, PrimitiveType.TriangleList, BlendState.Additive);
+        for (int i = 0; i < segments; i++)
+        {
+            float f0 = i / (float)segments;
+            float f1 = (i + 1) / (float)segments;
+            float a0 = centerAngle + (f0 * 2f - 1f) * halfAngle;
+            float a1 = centerAngle + (f1 * 2f - 1f) * halfAngle;
+
+            float t0 = MathF.Sin(f0 * MathF.PI);
+            float t1 = MathF.Sin(f1 * MathF.PI);
+            float th0 = thickness * (0.35f + 0.65f * t0);
+            float th1 = thickness * (0.35f + 0.65f * t1);
+
+            float rOuter0 = radius + th0 * 0.28f;
+            float rOuter1 = radius + th1 * 0.28f;
+            float rInner0 = MathF.Max(0.5f, radius - th0);
+            float rInner1 = MathF.Max(0.5f, radius - th1);
+
+            var d0 = new Vector2(MathF.Cos(a0), MathF.Sin(a0));
+            var d1 = new Vector2(MathF.Cos(a1), MathF.Sin(a1));
+
+            Vector2 in0  = center + d0 * rInner0;
+            Vector2 in1  = center + d1 * rInner1;
+            Vector2 mid0 = center + d0 * MathHelper.Lerp(rInner0, radius, 0.55f);
+            Vector2 mid1 = center + d1 * MathHelper.Lerp(rInner1, radius, 0.55f);
+            Vector2 cr0  = center + d0 * radius;
+            Vector2 cr1  = center + d1 * radius;
+            Vector2 out0 = center + d0 * rOuter0;
+            Vector2 out1 = center + d1 * rOuter1;
+
+            Color crest0 = Color.Lerp(color, Color.White, 0.45f) * (0.82f * intensity * t0);
+            Color crest1 = Color.Lerp(color, Color.White, 0.45f) * (0.82f * intensity * t1);
+            Color wake0  = color * (0.30f * intensity * t0);
+            Color wake1  = color * (0.30f * intensity * t1);
+
+            _prims.Quad(in0,  mid0, mid1, in1,  rim,    wake0,  wake1,  rim);
+            _prims.Quad(mid0, cr0,  cr1,  mid1, wake0,  crest0, crest1, wake1);
+            _prims.Quad(cr0,  out0, out1, cr1,  crest0, rim,    rim,    crest1);
+        }
+        _prims.End();
+    }
+
     // Render a glowing triangle trailing along `trail`: an aura disc at each trail sample
     // (shrinking + fading with age) plus a soft triangle core at the head. `intensity`
     // (0..1) scales the whole effect's brightness — keep it low for a subtle glow.

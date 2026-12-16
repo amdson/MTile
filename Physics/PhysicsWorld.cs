@@ -55,19 +55,23 @@ public static class PhysicsWorld
             // For static tiles shape.Velocity is zero and this collapses to absolute.
             float vnRel = Vector2.Dot(body.Velocity - bestShapeVel, normal);
             Vector2 frictionDv = Vector2.Zero;
+            bool bounced = false;
             if (vnRel < 0f)
             {
                 body.Velocity -= vnRel * normal;
                 float mag = MathF.Abs(vnRel);
                 RecordImpulse(body, mag, mag, normal);
-                frictionDv = ApplyFrictionAtImpact(body, normal, bestShapeVel, ComputeFrictionForNormal(body, normal), savedForce, dt);
-                bool bounced = TryBounce(body, MathF.Abs(vnRel), out float e);
+                bounced = TryBounce(body, mag, out float e);
                 if (bounced)
                 {
                     // Carry-zero already applied above (relative normal V = 0). Stack
                     // the rebound on top: net Δv = -(1+e)·vnRel·normal, i.e. body
                     // emerges moving away from the surface at e·|vnRel|.
                     body.Velocity -= vnRel * e * normal;
+                }
+                else
+                {
+                    frictionDv = ApplyFrictionAtImpact(body, normal, bestShapeVel, ComputeFrictionForNormal(body, normal), savedForce, dt);
                 }
                 if (bestShapeVel.LengthSquared() > 1f) body.LastCrushMovingSurface = true;
                 body.ContactEvents.Add(new ContactEvent(normal, bestShapeVel, vnRel,
@@ -78,12 +82,19 @@ public static class PhysicsWorld
                 // have been delivered to their per-contact LastImpulse fields.
             }
 
-            var sd = UpdateSurfaceConstraint(body, nextPos, normal, bestShapeVel);
-            // Accumulate impulse delivered TO the body through this contact: the
-            // normal-resolve component (-vnRel*normal — sign matches "force on
-            // body") plus any tangential friction delta.
-            if (vnRel < 0f) sd.LastImpulse += -vnRel * normal;
-            sd.LastImpulse += frictionDv;
+            if (bounced)
+            {
+                ClearSurfaceConstraint(body, normal);
+            }
+            else
+            {
+                var sd = UpdateSurfaceConstraint(body, nextPos, normal, bestShapeVel);
+                // Accumulate impulse delivered TO the body through this contact: the
+                // normal-resolve component (-vnRel*normal — sign matches "force on
+                // body") plus any tangential friction delta.
+                if (vnRel < 0f) sd.LastImpulse += -vnRel * normal;
+                sd.LastImpulse += frictionDv;
+            }
         }
 
         // Budget exhausted and the body is STILL overlapping — the loop only falls
@@ -150,6 +161,16 @@ public static class PhysicsWorld
     // without double-counting: each hit only removes velocity the previous ones left.
     // A launched body bounces at its launch's restitution above this approach speed,
     // whatever its Impact profile says (a slammed body pops back up for the follow-up).
+    // Velocity-gated Coulomb impact friction, applied ONCE at the end of
+    // ResolveChunkCollisionsSwept perpendicular to the step's net normal impulse
+    // J_n = Σ Δv_n. Below ImpactFrictionMinSpeed (220 px/s — above walk/air/walljump/dash)
+    // this stays completely off; above it, ramps smoothly to full μ over RampWidth so
+    // hard bevel/stair impacts scrub violent sideways/upward slingshots without creating
+    // order-dependent asymmetry inside concave step pockets.
+    public const float ImpactFrictionMinSpeed  = 220f;
+    public const float ImpactFrictionRampWidth = 80f;
+    public const float ImpactFrictionMu        = 0.5f;
+
     private const float LaunchBounceMinSpeed = 150f;
 
     // Whether a hard stop at approach speed `vnAbs` rebounds, and with what restitution:
@@ -213,6 +234,7 @@ public static class PhysicsWorld
             // Terrain-transparent bodies just integrate (see PhysicsBody.IgnoreTiles).
             if (body.IgnoreTiles)
             {
+                body.PrevNormalDv = Vector2.Zero;
                 body.Position += body.Velocity * dt;
                 continue;
             }
@@ -253,8 +275,14 @@ public static class PhysicsWorld
                 }
                 // See the matching note in Step(): friction is gated on contact
                 // presence, not on the impulse condition, so soft spring contacts
-                // still brake tangential motion in steady state.
-                ApplyContactFriction(body, sc, savedForce, dt);
+                // still brake tangential motion in steady state. Skip friction on
+                // hard tile constraints when the body is already separating cleanly
+                // away (e.g. rebounding or launched off the surface).
+                if (c is FloatingSurfaceDistance
+                    || Vector2.Dot(body.Velocity - sc.SurfaceVelocity, sc.Normal) <= 10f)
+                {
+                    ApplyContactFriction(body, sc, savedForce, dt);
+                }
             }
 
             // Depenetration pre-pass. The swept solver only ejects by Epsilon per bounce
@@ -382,6 +410,11 @@ public static class PhysicsWorld
         var shapes = ShapesScratch;
 
         var displacement = targetPos - pos;
+        float remainingDt = dt;
+        Vector2 prevNormalDv = body.PrevNormalDv;
+        Vector2 netNormalDv = Vector2.Zero;
+        Vector2 weightedSurfVel = Vector2.Zero;
+        float netNormalWeight = 0f;
 
         int bounce = 0;
         for (; bounce < maxBounces; bounce++)
@@ -447,6 +480,7 @@ public static class PhysicsWorld
             pos += displacement * minT + hitNormal * Epsilon;
             if (!hitFromFloating) NotePinContact(body, chunks, hitNormal, hitSurfaceVel, hitSrc, hitGx, hitGy);
             displacement *= 1f - minT;
+            remainingDt  *= 1f - minT;
 
             // Carry-zero with absorption cap: the body would ideally lose
             // |vnRel| of inbound normal velocity (full stop along normal). But
@@ -464,6 +498,7 @@ public static class PhysicsWorld
             Vector2 frictionDv = Vector2.Zero;
             float dvNormalMag = 0f;
             bool brokeThrough = false;
+            bool bounced = false;
             if (vnRel < 0f)
             {
                 float vnAbs = MathF.Abs(vnRel);
@@ -488,7 +523,7 @@ public static class PhysicsWorld
                     // over every damaged cell, so a wider region made break-through
                     // proportionally harder and the body simply bounced off everything.
                     var pathCells = _impactCellsScratch ??= new(4);
-                    ComputeImpactCells(body, pos, hitNormal, chunks, pathCells);
+                    ComputeImpactCells(body, pos, hitNormal, hitSrc, hitGx, hitGy, chunks, pathCells);
                     if (pathCells.Count > 0)
                     {
                         float mass = MathF.Max(body.Impact.Mass * body.ImpactMassScale, 1e-6f);
@@ -536,16 +571,30 @@ public static class PhysicsWorld
                 float crushMag = MathF.Min(dvCapMag, MathF.Max(0f, vnHard - (vnAbs - dvCapMag)));
                 RecordImpulse(body, dvCapMag, crushMag, hitNormal);
 
-                frictionDv = ApplyFrictionAtImpact(body, hitNormal, hitSurfaceVel, hitFriction, savedForce, dt);
-
                 // Bounce only on hard-stop (no break-through). A break-through
                 // body is already carrying inbound momentum into the empty
                 // space behind the broken cells — restitution on top would
                 // double-count the redirect.
                 float e = 0f;
-                bool bounced = !brokeThrough && TryBounce(body, vnAbs, out e);
+                bounced = !brokeThrough && TryBounce(body, vnAbs, out e);
                 if (bounced)
+                {
                     body.Velocity -= vnRel * e * hitNormal;
+                }
+                else if (hitFromFloating || vnAbs < ImpactFrictionMinSpeed)
+                {
+                    // Resting/sliding friction only on low-speed or floating contacts;
+                    // hard tile impacts defer to end-of-step net-normal Coulomb friction
+                    // so multi-face corners resolve order-independently.
+                    frictionDv = ApplyFrictionAtImpact(body, hitNormal, hitSurfaceVel, hitFriction, savedForce, dt);
+                }
+                if (!hitFromFloating)
+                {
+                    float dvN = bounced ? dvNormalMag - vnRel * e : dvNormalMag;
+                    netNormalDv     += dvN * hitNormal;
+                    weightedSurfVel += dvN * hitSurfaceVel;
+                    netNormalWeight += dvN;
+                }
                 if (hitSurfaceVel.LengthSquared() > 1f) body.LastCrushMovingSurface = true;
                 body.ContactEvents.Add(new ContactEvent(hitNormal, hitSurfaceVel, vnRel,
                     brokeThrough ? ContactOutcome.BreakThrough
@@ -553,35 +602,52 @@ public static class PhysicsWorld
                     bounced ? e : 0f));
             }
 
-            float dn2 = Vector2.Dot(displacement, hitNormal);
-            if (dn2 < 0f)
+            if (bounced)
             {
-                if (brokeThrough)
+                // Advance the remaining fraction of the step along the post-bounce
+                // velocity instead of sliding along the struck face into neighbouring steps.
+                displacement = body.Velocity * remainingDt;
+            }
+            else
+            {
+                float dn2 = Vector2.Dot(displacement, hitNormal);
+                if (dn2 < 0f)
                 {
-                    // Body retains (vnRel + dvCapMag) of inbound normal velocity
-                    // (still negative — going INTO surface). Match that fraction
-                    // in the displacement so the next iteration's sweep starts
-                    // from a consistent position/velocity pair.
-                    float retainRatio = (vnRel + dvNormalMag) / vnRel;  // ∈ (0, 1]
-                    displacement -= dn2 * (1f - retainRatio) * hitNormal;
-                }
-                else
-                {
-                    displacement -= dn2 * hitNormal;
+                    if (brokeThrough)
+                    {
+                        // Body retains (vnRel + dvCapMag) of inbound normal velocity
+                        // (still negative — going INTO surface). Match that fraction
+                        // in the displacement so the next iteration's sweep starts
+                        // from a consistent position/velocity pair.
+                        float retainRatio = (vnRel + dvNormalMag) / vnRel;  // ∈ (0, 1]
+                        displacement -= dn2 * (1f - retainRatio) * hitNormal;
+                    }
+                    else
+                    {
+                        displacement -= dn2 * hitNormal;
+                    }
                 }
             }
 
             // The contact this impulse is delivered through: tile-hit creates/refreshes
             // a solver-owned SurfaceDistance; FSD-hit already has the state-owned
             // contact. LastImpulse reflects the impulse actually delivered (clipped
-            // by the absorption cap), not the would-be impulse.
-            SurfaceContact contact = hitFromFloating
-                ? hitFsd
-                : UpdateSurfaceConstraint(body, pos, hitNormal, hitSurfaceVel);
-            if (contact != null)
+            // by the absorption cap), not the would-be impulse. Skip stamping a sticky
+            // SurfaceDistance on a bounce so next step doesn't brake the rebounding body.
+            if (bounced && !hitFromFloating)
             {
-                if (vnRel < 0f) contact.LastImpulse += dvNormalMag * hitNormal;
-                contact.LastImpulse += frictionDv;
+                ClearSurfaceConstraint(body, hitNormal);
+            }
+            else
+            {
+                SurfaceContact contact = hitFromFloating
+                    ? hitFsd
+                    : UpdateSurfaceConstraint(body, pos, hitNormal, hitSurfaceVel);
+                if (contact != null)
+                {
+                    if (vnRel < 0f) contact.LastImpulse += dvNormalMag * hitNormal;
+                    contact.LastImpulse += frictionDv;
+                }
             }
         }
 
@@ -602,7 +668,54 @@ public static class PhysicsWorld
         if (bounce >= maxBounces)
             displacement = ClipToFirstContact(body, chunks, pos, displacement);
 
+        body.PrevNormalDv = netNormalDv;
+        ApplyDelayedImpactFriction(body, netNormalDv, prevNormalDv, weightedSurfVel, netNormalWeight);
+
         return pos + displacement;
+    }
+
+    // Delayed Coulomb impact friction: applied once after the sweep resolves using the
+    // step's net normal impulse J_n = Σ Δv_n. Because multi-face corners sum their
+    // orthogonal normal impulses into one effective normal before scrubbing tangential
+    // velocity, tread→riser and riser→tread produce the same rebound. When this step is
+    // a floor/bevel hit immediately following an orthogonal hard hit on the previous
+    // frame (2-frame riser→tread corner), combines both normals so frame N's rebound is
+    // preserved. Vertical walls and ceilings stay frictionless (rawNormal.Y < -0.5).
+    private static void ApplyDelayedImpactFriction(
+        PhysicsBody body, Vector2 netNormalDv, Vector2 prevNormalDv,
+        Vector2 weightedSurfVel, float netNormalWeight)
+    {
+        if (body.FrictionScale <= 0f) return;
+        float jnMag = netNormalDv.Length();
+        if (jnMag <= ImpactFrictionMinSpeed) return;
+
+        Vector2 rawNormal = netNormalDv / jnMag;
+        if (rawNormal.Y >= -0.5f) return;
+
+        Vector2 effNormal = rawNormal;
+        if (prevNormalDv.LengthSquared() > ImpactFrictionMinSpeed * ImpactFrictionMinSpeed)
+        {
+            Vector2 prevDir = Vector2.Normalize(prevNormalDv);
+            if (MathF.Abs(Vector2.Dot(rawNormal, prevDir)) < 0.35f)
+            {
+                Vector2 combined = netNormalDv + prevNormalDv;
+                if (combined.LengthSquared() > 1e-6f)
+                    effNormal = Vector2.Normalize(combined);
+            }
+        }
+
+        float ramp = Math.Clamp((jnMag - ImpactFrictionMinSpeed) / ImpactFrictionRampWidth, 0f, 1f);
+        float maxDv = ImpactFrictionMu * body.FrictionScale * ramp * jnMag;
+        if (maxDv <= 0f) return;
+
+        Vector2 avgSurfVel = netNormalWeight > 0f ? weightedSurfVel / netNormalWeight : Vector2.Zero;
+        Vector2 vRel = body.Velocity - avgSurfVel;
+        Vector2 vTan = vRel - Vector2.Dot(vRel, effNormal) * effNormal;
+        float vTanMag = vTan.Length();
+        if (vTanMag < 0.001f) return;
+
+        float dvMag = MathF.Min(vTanMag, maxDv);
+        body.Velocity -= (vTan / vTanMag) * dvMag;
     }
 
     // How far the body can travel along `displacement` from `pos` before it touches
@@ -643,35 +756,36 @@ public static class PhysicsWorld
     // results and throws "collection was modified" mid-enumeration.
     [ThreadStatic] private static List<(int gtx, int gty)> _impactCellsScratch;
 
-    // Cells touching the impact face along -normal. Mirrors the old
-    // ApplyContactDamage strip query: inset along the face by 2 px so a hex
-    // body's AABB-graze on adjacent columns doesn't count (mirrors
-    // GroundChecker.HorizontalInset).
-    private static void ComputeImpactCells(PhysicsBody body, Vector2 pos, Vector2 normal, ChunkMap chunks, List<(int gtx, int gty)> cells)
+    // Cells directly in the body's impact path along -normal: always seeds with the
+    // swept tile (hitGx, hitGy) first so ImpactSpringField centers on the actual struck
+    // cell (including diagonal hex-bevel corner hits where an AABB face strip misses),
+    // then adds any other solid tile overlapped when the body polygon is nudged
+    // (Epsilon + probe) past its backed-off position along -normal.
+    private static void ComputeImpactCells(
+        PhysicsBody body, Vector2 pos, Vector2 normal,
+        SolidShapeSource hitSrc, int hitGx, int hitGy,
+        ChunkMap chunks, List<(int gtx, int gty)> cells)
     {
         cells.Clear();
-        const float probe = 1f;
-        const float inset = 2f;
-        var bounds = body.Polygon.GetBoundingBox(pos);
-        BoundingBox strip;
-        if (MathF.Abs(normal.Y) >= MathF.Abs(normal.X))
-        {
-            var face = bounds.InsetHorizontal(inset);
-            strip = normal.Y < 0 ? face.StripBelow(probe) : face.StripAbove(probe);
-        }
-        else
-        {
-            var face = bounds.InsetVertical(inset);
-            strip = normal.X < 0 ? face.StripRight(probe) : face.StripLeft(probe);
-        }
+        if (hitSrc == SolidShapeSource.Tile && chunks.GetCellState(hitGx, hitGy) == TileState.Solid)
+            cells.Add((hitGx, hitGy));
+
+        const float probe = 0.5f;
+        var probePos = pos - normal * (Epsilon + probe);
+        var bounds = body.Polygon.GetBoundingBox(probePos);
         var shapes = ShapesScratch;
-        WorldQuery.FillSolidShapesInRect(chunks, strip, shapes);
+        WorldQuery.FillSolidShapesInRect(chunks, bounds, shapes);
         for (int i = 0; i < shapes.Count; i++)
         {
             var shape = shapes[i];
-            int gtx = (int)MathF.Floor(shape.WorldCenterX / Chunk.TileSize);
-            int gty = (int)MathF.Floor(shape.WorldCenterY / Chunk.TileSize);
-            cells.Add((gtx, gty));
+            if (shape.Source != SolidShapeSource.Tile) continue;
+            if (chunks.GetCellState(shape.Gtx, shape.Gty) != TileState.Solid) continue;
+            if (!Collision.Check(body.Polygon, probePos, 0f, shape.Polygon, shape.Position, 0f).Intersects)
+                continue;
+            bool dup = false;
+            for (int j = 0; j < cells.Count; j++)
+                if (cells[j].gtx == shape.Gtx && cells[j].gty == shape.Gty) { dup = true; break; }
+            if (!dup) cells.Add((shape.Gtx, shape.Gty));
         }
     }
 
@@ -684,6 +798,16 @@ public static class PhysicsWorld
             MathF.Min(b0.Top,    b1.Top),
             MathF.Max(b0.Right,  b1.Right),
             MathF.Max(b0.Bottom, b1.Bottom));
+    }
+
+    private static void ClearSurfaceConstraint(PhysicsBody body, Vector2 normal)
+    {
+        var cons = body.Constraints;
+        for (int i = cons.Count - 1; i >= 0; i--)
+        {
+            if (cons[i] is SurfaceDistance sd && Vector2.Dot(sd.Normal, normal) > 0.9f)
+                cons.RemoveAt(i);
+        }
     }
 
     // Returns the SurfaceDistance that represents this collision contact — either the

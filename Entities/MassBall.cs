@@ -84,8 +84,9 @@ public class MassBall : Projectile
         : base(new PhysicsBody(Polygon.CreateRegular(4f, 6), pos), health: 0.1f, lifetime: LifeSeconds, owner: owner)
     {
         _crystal         = crystal;
-        Body.Velocity    = velocity;
-        Body.IgnoreTiles = true;
+        Body.Velocity      = velocity;
+        Body.IgnoreTiles   = true;
+        Body.FluidResponse = FluidResponse.None;
         Mass             = 0.5f;
         GravityScale     = 0f;
         Color            = crystal ? new Color(200, 235, 255) : new Color(255, 170, 60);

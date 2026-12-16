@@ -18,71 +18,66 @@ list, ordered so that the first tier alone makes the game feel alive.
 
 ---
 
-## TODO — gap audit (2026-10-20)
+## TODO — gap audit (2026-12-02)
 
-Every sound the game plausibly needs that is missing or weak, audited against
-`Audio/GameAudio.cs`, `Audio/SoundKind.cs` and `Assets/Sounds/` after the dash / whip-kick
-merges. Supersedes the tier tables below where they overlap (those predate most of the combat
-kit). Hook labels: *event* = a `PresentationKind` already exists; *derivable* = readable off
-the snapshotted state/action ring like Jump/DoubleJump; *needs stamp* = needs a small sim-side
-frame stamp first.
+Every sound the game needs that is missing, broken, or placeholder, audited against
+`Audio/GameAudio.cs`, `Audio/SoundKind.cs`, `Assets/Sounds/` (111 clips across 44 stems,
+all verified by `ffprobe` and auditioned by ear — 100% licensed CC0/CC-BY recordings with
+zero synthesized gameplay audio and zero untracked clips), and the current sim (including
+plants, tutorial, clank, spikes, and the combat refactor). Supersedes the older tier
+tables below where they overlap. Hook labels: *event* = a `PresentationKind` already
+exists; *derivable* = readable off snapshotted sim state/stamps; *needs stamp* = needs a
+small sim-side stamp or event first.
 
-Suggested order: the five no-sim-work items (wall scrape, respawn, and the three ready events)
-→ enemy hit sound → swing split → stab charge sweet-spot ping → tile-break / footstep variants.
+### Completed (2026-12-02)
+- [x] **Laser blast** — removed orphaned `laser_blast_01.ogg` and `SoundKind.LaserBlast`.
+- [x] **Throw** — stamped `CombatState.LastThrowFrame`, wired `GameAudio.Throw` (excluded from `HitConnect`), and built `throw_01..02.ogg` (`qubodup` CC0).
+- [x] **Hit on enemy / object, enemy death & heavy hitstop boost** — wired `GameAudio.EntityHitsAndDeaths` off `Entity.HitGeneration` + `EnemyEntity.IsDead`/despawn (`enemy_death_01.ogg`, `rubberduck` CC0); `HitConnect` boosts gain and lowers pitch on heavy hitstop (`LastHitStopSeconds >= 0.08s`).
+- [x] **Combat & movement wiring + real CC0/CC-BY clips** — wired `GuardRetaliate` (`guard_retaliate_01..03.ogg`, real steel blades), `Pulse` (`pulse_01.ogg`), `Burst` (`burst_01.ogg`), `GrabWhiff`, `GrabLatch`, `CrushDamage` (`crush_damage_01..03.ogg`, exposed `PlayerCharacter.LastCrushFrame`/`LastWavePinFrame`), `LedgeGrab` (`ledge_grab_01..02.ogg`, Yo Frankie!), `Tumble`, `WallJump`, `LedgeJump`, `WhipKick` (`whip_kick_01.ogg`), `ChargeLoop` (`charge_loop_01.ogg`, real CC0 `spell_fire_03` crossfaded loop), and `SweetSpotPing` (`sweet_spot_ping_01.ogg`, real CC0 `bell_01` trim).
+- [x] **Terrain, building & tutorial wiring + real CC0/CC-BY clips** — wired `GroundBrace` (`ground_brace_01.ogg` + `Effects.BraceGravel`), `MassLand` (`mass_land_01..02.ogg`), `ShotBurst` (`shot_burst_01.ogg`), `EruptCharge` (`erupt_charge_01.ogg`, real `stone_door` crossfaded loop shaped across `Ramping`/`Peak`/`Overheld`), `PaintHiss` (`paint_hiss_01.ogg`), `PeelTension` (`peel_tension_01.ogg` riding `ActionVars.PeelStrain`), `PeelSnap` (`peel_snap_01.ogg` on `LobbedAreaProjectile` spawn), `TileBreak` per-material pitch/gain shaping off `TileType`, and `TutorialPlate` (`01..02`), `TutorialDoor` (`01`), `TutorialCrystal` (`01..03` + rejected-hit `ClankMetal`).
+- [x] **Stride-phase footsteps** — `GameAudio.Footsteps` now syncs directly to `CharacterAnimator.State.Phase` (0.0 / 0.5 gait crossings, passed from `Game1.cs`), with headless distance-bucket fallback; expanded bank to 8 natural L/R Fantozzi CC0 steps (`footstep_01..08.ogg`).
+- [x] **AudioMixer coalescing & policy fixes** — `AudioMixer` folds per-frame bursts past `SoundKinds.MaxPerFrame` into centroid + sublinear gain boost; fixed `Land` false positives (stairs/mantle/ledge/grab), `Swing` back-to-back chaining, and simultaneous `PlayerRespawn` dedup.
+- [x] **Full external CC0/CC-BY clip refresh** — replaced `land` (`01..05` cohesive dry body thuds), `guard_parry` (`01..03` StarNinjas steel sword clashes), `clank_metal` (`01..03` StarNinjas blade clashes), `clank_blast` (`01..03` StarNinjas/rubberduck heavy impacts), `terrain_strike` (`01..04` rock/metal strike clinks, no longer duplicating `tile_break`), `tile_break` (`01..07` cohesive rock/rubble breaks, eliminating the last untracked placeholder), `tile_place` (`01..04` real stone thunks), `hit_connect` (`01..06`), `guard_block` (`01..05`), `swing` (`01..05`), `swing_heavy` (`01..04`), `stab` (`01..02`), `dash_slash` (`01..02`), `air_hammer` (`01..03`), `dash` (`01..03`), `eruption` (`01..03`), `jump` (`01..02`), `double_jump` (`01..02`), `grunt` (`01..02`), and `wall_scrape` (`01`, seamless 2.0 s stone-grit loop). Updated `Audio/CREDITS.md` (100% provenance) and hardened `scripts/build-sfx.sh` (`ffmpeg-full` fallback + `ffprobe` validation).
+- [x] **Web & mute UX parity** — added plain `M` mute hotkey alongside `F10` in `Game1.cs` (not intercepted by Chrome), Web `AudioContext` gesture unlock in `MTile.Web/wwwroot/index.html`, and audio console-error assertions in `MTile.Web/smoke/web_smoke.py`.
 
-### Fix what's there
-- [ ] **Wall-slide scrape** — wired in `GameAudio.WallScrape` but has no clip, so it's silent. Needs a seamless loop.
-- [ ] **Respawn** — wired in `GameAudio.Present` but has no clip, so it's silent. One clip.
-- [ ] **Tile break** — 1 clip for the most-heard sound in the game. Needs 6–8, ideally one set per material (stone / dirt / sand / foam). The `TileBreak` event only carries tile coords, so the material has to be looked up (or added to the payload).
-- [ ] **Tile place** — 1 clip; fires in bursts from paint/place. Needs 4–6.
-- [ ] **Footsteps** — 2 clips, distance-bucket cadence placeholder. Needs 6–8, and timing from the animator's stride phase (`AUDIO_PLAN.md` §9).
-- [ ] **Landing** — borrows the footstep clips at `LandGain`. A dedicated `land_*` set takes over automatically; then drop `LandGain` toward 1.0.
-- [ ] **Swing split** — 2 whooshes shared by every slash/stab/whip-kick/hammer/dash-slash (`GameAudio.IsSwing`). Split by family: light slash, heavy finisher (GroundSlash3 / AirSlash2), stab thrust, air hammer, whip kick, dash-slash.
-- [ ] **Jump / double jump / climb grunt** — 1 clip each; 2–4 each to stop the repetition.
-- [ ] **Guard block / parry** — synthesized tones (`scripts/gen-guard-sfx.py`); real metal-on-metal would sell the parry.
-- [ ] **Eruption** — 1 clip.
-- [ ] **Throw** — clip exists, unwired. *needs stamp*: `CombatState.RegisterThrown` shares the hit stamp, so a throw is indistinguishable from a hit render-side.
-- [ ] **Laser blast** — orphaned (its action was removed); delete the clip + `SoundKind`.
+### Optional polish / remaining unwired systems
+#### Clip polish (optional)
+- [ ] **Per-material `tile_break` clips** — `tile_break_01..07.ogg` already shapes pitch/gain by `TileType`; optionally split dedicated dirt/sand/foam/spike clip sets later.
+- [ ] **Movement variant polish** — optionally add dedicated `wall_jump` / `ledge_jump` clips (currently cleanly falling back to `jump` with pitch offset) or swap `wall_scrape`/`ground_brace` with Freesound CC0 stone/gravel drag recordings.
 
-### Combat
-- [ ] **Hit on enemy / object** — the biggest combat gap. `HitConnect` keys off the *victim's* `CombatState`, so only player victims make a sound; hitting an enemy or the practice ball is silent except the swing. *derivable* from the attacker's HitId connect counts (`CombatSystem.PeekHits`).
-- [ ] **Sweet-spot hit layer** — heavy extra layer for the air-hammer core, whip-kick tip and full-charge stab; precision should be audible.
-- [ ] **Stab charge loop + sweet-spot ping** — loop rides `RecoveryAction.ChargeFraction`; a ping when `InSweetSpot` opens makes the release timing playable by ear.
-- [ ] **Dash** — `DashState` entry, *derivable*. Short air burst, distinct from the double jump.
-- [ ] **Dash-slash** — sharper, higher whoosh than the generic swing.
-- [ ] **Pulse ring** — circle gesture.
-- [ ] **Burst** — RMB during a wind-up.
-- [ ] **Beam** — charge loop → firing loop → end.
-- [ ] **Grab latch / grabbed struggle** — grab connects; the held player mashing.
-- [ ] **Guard retaliate** — bright counter slash; could reuse the parry ring.
-- [ ] **Crush damage** — hard fall / wall slam / sprout crush; should be the most painful sound in the bank. Impulse crushes already go through `OnHitRegistered` (*derivable*); sprout crush *needs stamp*.
-- [ ] **Tumble / stun onset** — short whoosh or wobble on entry.
-- [ ] **Hitstop crunch** — probably a pitch/filter treatment on the hit during hitstop, not a new clip.
+#### Combat
+- [ ] **Guard raise / break & stun onset** — subtle `GuardAction` stance-up cue, guard-break shatter, and `StunnedState` onset.
+- [ ] **Grab struggle** — subtle loop/periodic foley while held in `GrabbedState`.
 
-### Terrain & building
-- [ ] **Attack into terrain** — *event* `TerrainStrike` (carries the into-surface angle), unhandled. Pick-on-stone clink.
-- [ ] **Mass ball lands** — *event* `MassLand` (carries tile type + block count), unhandled.
-- [ ] **Charged block detonates** — *event* `ChargedBlast` (carries blast radius), unhandled.
-- [ ] **Paint hiss** — loop, gain on the funded deposition rate (stutters when the meter starves — keep that).
-- [ ] **Eruption charge whine** — loop through ramping / peak / overheld; overheld should sound like a mistake.
-- [ ] **Block-grab peel tension + snap** — tension loop on `PeelStrain` (0..1); snap when the group tears free.
-- [ ] **Orb throw / impact** — the thrown peel orb.
-- [ ] **Mass ball in flight** — whoosh loop, voice-capped.
-- [ ] **Foam decay pop** — foam expiring. (The foam puff went with `BlockBurstAction`, removed 2026-11-13.)
-- [ ] **Spikes place / impale** — picker key 5.
-- [ ] **Sprout growth / terrain-carried rumble** — low loop.
-- [ ] **Meter empty** — "out of material" click when a build input does nothing.
+#### Terrain & building
+- [ ] **Mass ball in flight + extinguish** — whoosh loop (voice-capped) + fizzle.
+- [ ] **Foam decay pop / Spikes impale / Crystal wave** — `FoamDecay`, `SpikeContactSystem`, `CrystalWaveField`.
+- [ ] **Sprout growth / terrain-carried rumble** — low loop (`TileSproutGraph`, `TerrainCarriedState`).
+- [ ] **Meter empty** — dry "out of material" click when a build/plant input is refused.
+- [ ] **Charged block detonates (optional)** — `charged_blast_01.ogg` is no longer duplicated by `eruption`; optional punchier crack-detonation upgrade.
 
-### Enemies (nothing on the enemy side makes sound)
-- [ ] **Enemy hurt / death** — one shared set, pitched by enemy size.
-- [ ] **Attack telegraph** — wind-up cue; the sim already declares wind-up states for the overlays (`ITelegraphSource`).
-- [ ] **Signature attacks** — Zeus thunder column, Prism dash, Quillback quills, rail bolt / turret shots, fighter mines (beep → blast).
+### Plants & seeds (`ShotBurst` wired & voiced; rest silent)
+- [ ] **Seed channel & plant** — `BlockPlaceAction` seed mode + `SeedPlanting.TryPlant` (5 `SeedKind`s: `Spitter`, `Snapper`, `Thorns`, `SiegePod`, `BlockEater`).
+- [ ] **Spitter fire** — `SpitterPlant` launch cue (`PresentationKind.ShotBurst` already wired & voiced with `shot_burst_01.ogg`).
+- [ ] **Snapper lunge / bite** — `SnapperPlant`.
+- [ ] **Siege pod grow telegraph + lance fire** — `SiegePodPlant` & `SiegeBlast`.
+- [ ] **Thorns & Block eater** — `ThornPatches` grow/contact; `BlockEaterInfection` spread/eat.
 
-### Match / UI
-- [ ] **Death / stock lost** — distinct sting before the respawn sound.
-- [ ] **Low-HP warning** — optional heartbeat/loop below ~1.5 HP.
-- [ ] **Match start / win** — countdown, victory sting.
-- [ ] **Menu / lobby** — click, join. Low priority.
+### Enemies (hurt hits + `EnemyDeath` wired; telegraphs & signatures remain)
+- [ ] **Enemy stagger / vocalizations** — size-pitched hurt/stagger accents.
+- [ ] **Attack telegraph** — wind-up cue driven off `ITelegraphSource` / enemy action states.
+- [ ] **Signature attacks** — Zeus thunder column/bolts, Stormcaller beam/bomb/ice/updraft, Warlord cleave/ram/leap/cage, Quillback quills, Prism dash, Pulser, Spearman, Wizard, Warden, Shrike, Aspid, Frog, Turret/RailBolt, FighterMine (beep → blast), RayEmitter.
+
+### Tutorial contraptions (`Plate`/`Door`/`Crystal` wired & voiced; rest remain)
+- [ ] **Checkpoints / exit** — `TutorialCheckpoint`, `TutorialExit`.
+- [ ] **Pods / traps / dummies** — `TutorialBouncePod`, `TutorialRegrowPod`, `TutorialDartTrap`/`Dart`/`Pellet`/`Grapeshot`, `TutorialShieldDummy` block.
+
+### Match / UI / Web
+- [ ] **Death / stock lost** — distinct KO sting before `Respawn`.
+- [ ] **Low-HP warning** — optional subtle pulse/bed below ~1.5 HP.
+- [ ] **Match start / victory** — countdown, victory sting (`DepthsHud` / `TutorialExit`).
+- [ ] **Menu / lobby / volume UI** — clicks, room-join chime, on-screen volume control (`M` now mutes alongside `F10` so Chrome doesn't intercept it).
+- [ ] **Web / KNI parity** — `AudioContext` gesture unlock (`index.html`) and `web_smoke.py` audio-error assertion are in place; still verify live `Volume`/`Pitch`/`Pan`/`IsLooped` in Chrome/Safari and settle `Content.mgcb` `/compress` policy.
 
 ---
 

@@ -62,8 +62,9 @@ public struct ActionVars
     // mirrored back each frame for the movement modifiers and the tests.
     public EntityId PullPointId;
     public Vector2  SwipeVel;     // EMA of cursor world velocity — the point's hand-off velocity
-    public Vector2  PrevCursor;   // last frame's MouseWorldPosition, for the EMA
+    public Vector2  PrevCursor;   // last frame's cursor: MouseGesturePosition for the grabs' EMA, MouseWorldPosition elsewhere
     public bool     OrbHeld;      // mirror: a ball is in hand (tracking a driven point)
+    public float    OrbMass;      // mirror: live clod mass (blocks × PeelWeight) for carry slowdown
     public int      PeelCount;    // mirror: live group size
     public float    PeelStrain;   // mirror: spring load / snap cap, 0..1
     // (BallPos below doubles as the mirror of the held ball's position, for the animator.)
@@ -98,6 +99,8 @@ public struct ActionVars
     public Vector2 GrabDir;           // GrabAction — hold focus / throw direction
     public Vector2 GuardDir;          // Guard — unit aim (body → cursor), tracked every frame;
                                       // mirrors CombatState.GuardDir for the shield telegraph
+    public float   GuardAirTime;      // Guard — continuous airborne seconds in FallingState;
+                                      // lets the stance survive stepping down ledges before dropping
     // GrabAction — the one body this grab has hold of. A grab is a pair of hands, not
     // an area effect, so the action latches a single victim and stamps it on its force
     // field (ForceField.Only); everyone else the field's region covers is ignored.
@@ -109,6 +112,13 @@ public struct ActionVars
     // The hold ended because the victim was SLAMMED into terrain (GrabAction): the hand-off
     // keeps the victim's bounce instead of re-driving them at the swipe velocity.
     public bool     SlamReleased;
+
+    // TntSummonAction (RMB -> LMB in open air): creation/charge -> release phase tracking.
+    // Flat value types so rollback snapshots copy them verbatim.
+    public bool     TntReleased;     // false = materializing/charging in hands, true = release heave
+    public bool     TntSpawned;      // true once the live TntExplosive has detached into the world
+    public bool     TntLmbDown;      // tracks originating LMB hold so its release intent is consumed
+    public float    TntReleaseTime;  // elapsed seconds inside the release animation phase
 }
 
 // (PeelMember / PeelMemberBuffer lived here while the peel group rode ActionVars; they

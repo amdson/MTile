@@ -10,13 +10,12 @@ namespace MTile;
 // MovementConfig.CorrectorClimbEnabled for A/B; class names match the
 // vault-family sim fixtures ("Parkour" / "Mantle" / "ArcJump").
 //
-// Shape: intent generates the reference (a one-shot entry hop sized to clear the
-// lip with margin + a guided drive that preserves entry speed); the corrector
-// solve (ManeuverCorrector.Run — shared infrastructure, not this family's
-// private machinery) only deforms it. Each Update runs the two outer
-// sequential-convexification passes, then applies the summed tick-0 correction
-// through Body.AppliedForce. The ballistic crest envelope + gate delivery are
-// the authored feel, not solver output.
+// Shape: Enter launches a one-shot ballistic hop (ApexHopVy capped by ceiling
+// clearance and MaxAssistRiseSpeed), and Update tracks the authored Hermite clip
+// (or its C-space lattice fallback under low ceilings) through PathTracker +
+// GripPathPolicy. CheckPreConditions runs the same C-space clip-or-lattice-fallback
+// feasibility check so entry and execution agree on one planner without running
+// the legacy 128-iteration ManeuverCorrector.
 //
 // Split between the vault and the mantle is the entry-speed gate
 // (MantleMaxEntrySpeed); cancel-on-release and MaxLipManeuverTime liveness as
@@ -24,11 +23,6 @@ namespace MTile;
 // ambient layer must never fight an owned maneuver.
 public abstract class ClimbManeuverBase : MovementState
 {
-    // Entry feasibility solves the FULL arc once per candidate frame and can afford
-    // a deeper fixed iteration budget than the per-tick re-solve (opposed-row
-    // schedules — the slalom class — need the extra sweeps; see the anchor tests).
-    private const int FeasibilityIterations = 128;
-
     protected readonly int _dir;
     protected ClimbManeuverBase(int dir) => _dir = dir;
 
@@ -104,72 +98,44 @@ public abstract class ClimbManeuverBase : MovementState
         float dist = _dir * (rise.Pos.X - ctx.Body.Bounds.Side(_dir));
         if (dist > cfg.CorrectorClimbTriggerDistance) return false;
 
-        // Trigger-by-feasibility (plan step 5): the same solve that will run every
-        // Update, run at entry over the full arc — a maneuver may fire iff its
-        // corrected arc is feasible. Refusal is measured on the final TRUE corrected
-        // rollout, never on the surrogate residual: normal wall-scrape rows carry a
-        // nonzero tracking residual by design (feel > model purity), so the honest
-        // question is "does the corrected arc DELIVER into the gate before any
-        // unavoided impact", not "is the residual ≈ 0".
+        // Trigger-by-feasibility aligned with PathTracker execution: test the exact
+        // authored Hermite clip in C-space first (24 point queries, zero solver cost
+        // on open steps); only when an obstacle clips the authored crest, ask
+        // LatticePathPlanner.Solve — the same fallback Update will follow — whether
+        // a clear C-space route delivers past the lip at gate height.
         var s = ctx.Corrector;
         if (s == null) return true;   // hand-built test contexts: cheap gates only
+        var clip = ReferenceClipRegistry.Get(ClipName);
+        if (clip == null) return true;
 
         float targetY = corridor.ClimbTargetY(rise.Column);
-        var probe = s.ProbeBody;
-        probe.Polygon  = ctx.Body.Polygon;
-        probe.Position = ctx.Body.Position;
-        float vy0 = HopVy(ctx, rise, targetY);
-        probe.Velocity = new Vector2(ctx.Body.Velocity.X,
-                                     MathF.Min(ctx.Body.Velocity.Y, -vy0));
-        float entrySpeed = MathF.Max(_dir * ctx.Body.Velocity.X, cfg.MaxWalkSpeed);
+        var refEntry  = ctx.Body.Position;
+        var refGate   = new Vector2(rise.Pos.X + _dir * (0.5f * PlayerCharacter.Radius + 2f),
+                                    targetY + 2f);
+        var frame     = new ReferenceFrame(clip, refEntry, refGate);
+        int clipNv    = PathTracker.BuildClipPolyline(s, refEntry, clip, frame, out _);
+        if (PathTracker.IsPolylineClear(ctx.Chunks, ctx.Body.Polygon, s.BeadVerts, clipNv))
+            return true;
 
-        ManeuverCorrector.Run(ctx, probe, _dir, entrySpeed, out int rowCount,
-                              FeasibilityIterations);
-        if (Delivers(ctx, rowCount > 0 ? s.TickDv : null, entrySpeed, rise, targetY)) return true;
+        float vy0 = MathF.Min(ApexHopVy(ctx, targetY), CeilingCapVy(ctx, rise));
+        vy0 = MathF.Min(vy0, cfg.MaxAssistRiseSpeed);
+        var postHopVel  = new Vector2(ctx.Body.Velocity.X, MathF.Min(ctx.Body.Velocity.Y, -vy0));
+        var toGate      = refGate - refEntry;
+        var fallbackDir = toGate.LengthSquared() > 1e-6f
+            ? Vector2.Normalize(toGate)
+            : Vector2.Normalize(new Vector2(_dir, -0.5f));
+        float lookahead = MathF.Max(CorrectorChannels.GripReach,
+                                    toGate.Length() + Chunk.TileSize);
+        int latticeCount = s.Lattice.Solve(ctx.Chunks, ctx.Body.Polygon, refEntry, postHopVel,
+            fallbackDir, hover: false, 0f, riseCost: 0f, recoverCost: 0f,
+            s.LatticePath, out _, out _, lookahead);
+        if (latticeCount < 2) return false;
 
-        // Second look, uncorrected — the case where the SOLVE is what refuses.
-        // A body standing flush against the step it wants to climb is already
-        // inside the clearance margin of that step's own face at tick 0, so the
-        // solve spends its budget pushing back off a CONTACT instead of steering
-        // around an obstacle, and pays for the pushback out of the hop's rise:
-        // the corrected arc scrapes along the lip where the flown arc clears it.
-        // (A 2-block step is the case that bites — too tall for the mantle band,
-        // too short for a hang — so "walk up to it, then hold Up" refused.)
-        //
-        // This cannot green-light a jam. The raw arc counts only if it reaches
-        // the gate with NO unavoided impact anywhere along it, which is an arc
-        // the solver had nothing to fix in the first place. An arc that would
-        // actually hit something still truncates before the gate and still
-        // refuses — the slab-over-approach anchor keeps that honest.
-        if (rowCount == 0) return false;   // no correction ran: nothing to second-guess
-        probe.Position = ctx.Body.Position;
-        probe.Velocity = new Vector2(ctx.Body.Velocity.X,
-                                     MathF.Min(ctx.Body.Velocity.Y, -vy0));
-        return Delivers(ctx, null, entrySpeed, rise, targetY);
-    }
-
-    // Rolls the arc out from ctx.Corrector.ProbeBody under an optional per-tick
-    // correction and asks the delivery question: does some sample BEFORE any
-    // unavoided impact reach the gate band past the lip? CorrectorRefusalResidual
-    // is the gate tolerance — the spring settles a couple px below the exact line.
-    private bool Delivers(EnvironmentContext ctx, Vector2[] tickDv, float entrySpeed,
-                          in CorridorCorner rise, float targetY)
-    {
-        var cfg = MovementConfig.Current;
-        var s   = ctx.Corrector;
-        int H = Math.Min(cfg.CorrectorHorizon, BallisticPredictor.MaxHorizon);
-        int n = BallisticPredictor.PredictGuided(
-            s.ProbeBody, ctx.Chunks, _dir, entrySpeed, startGrounded: false,
-            ctx.Gravity, ctx.Dt, H, s.Samples, tickDv);
-        ClearanceConstraintBuilder.Build(
-            ctx.Chunks, s.ProbeBody.Polygon, s.Samples, n,
-            cfg.CorrectorMargin, ClearanceConstraintBuilder.DefaultDeepViolation,
-            s.Rows, out int truncatedAt);
-        int usable = Math.Min(truncatedAt, n);
-        for (int k = 0; k < usable; k++)
+        for (int k = 0; k < latticeCount; k++)
         {
-            if (s.Samples[k].Pos.Y <= targetY + cfg.CorrectorRefusalResidual
-                && _dir * (s.Samples[k].Pos.X - rise.Pos.X) > 0f)
+            var pt = s.LatticePath[k].Pos;
+            if (pt.Y <= targetY + cfg.CorrectorRefusalResidual
+                && _dir * (pt.X - rise.Pos.X) > 0f)
                 return true;
         }
         return false;
@@ -342,13 +308,20 @@ public abstract class ClimbManeuverBase : MovementState
         // family's speed-cap principle (BACKLOG 1.21, SpeedInvariantTests): the
         // arms may carry the body at a run but never add speed past it; a faster
         // entry keeps its own momentum (the fades never brake).
+        // Clip-first, C-space lattice fallback: open steps follow the exact authored
+        // clip; when a low ceiling, overhang, or hanging block intersects the clip's
+        // crest, LatticePathPlanner.Solve routes around it within GripReach.
         ctx.Body.AppliedForce = Vector2.Zero;
         var clip = ReferenceClipRegistry.Get(ClipName);
         var s = ctx.Corrector;
         if (clip != null && s != null && ctx.Dt > 0f)
         {
-            int nv = PathTracker.BuildClipPolyline(s, ctx.Body.Position, clip,
-                new ReferenceFrame(clip, vars.RefEntry, vars.RefGate), out float arcLength);
+            var frame = new ReferenceFrame(clip, vars.RefEntry, vars.RefGate);
+            var fallbackDir = Vector2.Normalize(new Vector2(_dir, -0.15f));
+            int nv = PathTracker.BuildClipOrFallback(ctx.Chunks, ctx.Body.Polygon, s,
+                ctx.Body.Position, ctx.Body.Velocity, clip, frame,
+                fallbackDir, hover: false, 0f, riseCost: 2.5f, recoverCost: 0f,
+                out _, out _, out _, CorrectorChannels.GripReach);
             float pace = MovementConfig.Current.MaxWalkSpeed;
             var grip = new GripPathPolicy(vars.MantleCorner, _dir, pace);
             PathTracker.FollowPolyline(ctx, s, nv, ref grip);

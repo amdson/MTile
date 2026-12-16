@@ -594,9 +594,10 @@ public sealed class SpriteSkin : IDisposable
     }
 
     // Back-to-front draw order for this frame: the bound order, except that a layer owning
-    // any bone in `front` (a clip's InFront window) moves to just above the torso layer —
-    // the one that owns "chest". Layers already above the torso, and single-layer skins,
-    // are left alone.
+    // any bone in `front` (a clip's InFront window) moves forward: a layer behind the torso
+    // moves to just above the torso ("chest"), while a layer already above the torso (e.g.,
+    // an arm drawn under scarf/head during ledge hang) promotes to the very front so the
+    // helmet/head does not swallow the raised limb. Single-layer skins are left alone.
     private readonly List<Layer> _order = new();
     private void OrderLayers(IReadOnlyList<string> front)
     {
@@ -612,10 +613,14 @@ public sealed class SpriteSkin : IDisposable
             if (l == torso || l.Spec?.Bones is not { Count: > 0 }) continue;
             bool wanted = false;
             foreach (var b in front) if (l.Spec.IncludesBone(b)) { wanted = true; break; }
+            if (!wanted) continue;
             int at = _order.IndexOf(l);
-            if (!wanted || at > _order.IndexOf(torso)) continue;
+            int torsoAt = _order.IndexOf(torso);
             _order.RemoveAt(at);
-            _order.Insert(_order.IndexOf(torso) + 1, l);
+            if (at < torsoAt)
+                _order.Insert(_order.IndexOf(torso) + 1, l);
+            else
+                _order.Add(l);
         }
     }
 

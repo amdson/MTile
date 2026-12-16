@@ -1,0 +1,32 @@
+{
+  "//": "Wasteland biome showcase (Stages 'wasteland'; painted as ash / cracked hardpan / basalt by Drawing/TerrainBiome.cs). Endless, the adventure generator with flat pans and jagged hills: thin drifts of ash in places, a thick bed of hardpan, basalt below with a few pockets. The hills are bare basalt. Not hot-reloaded (a mid-match change would desync rollback peers).",
+  "WorldGen": {
+    "Seed": 9055,
+    "GroundLevel": 0,
+
+    "BaseScale": 0.009,
+    "BaseOctaves": 3,
+    "BaseAmplitude": 6,
+
+    "HillScale": 0.026,
+    "HillFloor": 0.6,
+    "HillSharpness": 2.6,
+    "HillAmplitude": 34,
+    "SpireAmplitude": 0,
+    "MaxHeight": 64,
+
+    "SoilFadeStart": 10,
+    "SoilFadeSpan": 12,
+    "AridScale": 0.015,
+    "SandMin": -3,
+    "SandRange": 6,
+    "DirtMin": 5,
+    "DirtRange": 5,
+
+    "DirtPocketLevel": 0.4,
+    "SandPocketLevel": 0.5,
+
+    "StreamRadiusX": 8,
+    "StreamRadiusY": 6
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "//": "Lush hilly forest level (Stage 'forest'; painted with forest biome textures — loam, moss stone, silt, wood, leaves, planks, cobblestone, mud, gravel, ore — by Drawing/TerrainBiome.cs). Endless rolling hills and grassy ridges with muddy hollows, mossy cliffs, dense multi-tier climbable trees (spreading oaks, towering ancient giants with timber lookout decks, hilltop pines, shrubs), elevated wooden plank bridges, and weathered cobblestone ruins. Not hot-reloaded (a mid-match change would desync rollback peers).",
+  "WorldGen": {
+    "Seed": 5419,
+    "GroundLevel": 0,
+
+    "BaseScale": 0.012,
+    "BaseOctaves": 3,
+    "BaseAmplitude": 11,
+
+    "HillScale": 0.013,
+    "HillOctaves": 3,
+    "HillFloor": 0.28,
+    "HillSharpness": 1.15,
+    "HillAmplitude": 20,
+    "SpireAmplitude": 0,
+    "MaxHeight": 64,
+
+    "SoilFadeStart": 28,
+    "SoilFadeSpan": 22,
+    "SlopeFadeStart": 1.35,
+    "SlopeFadeSpan": 1.5,
+    "AridScale": 0.025,
+    "SandMin": -2.2,
+    "SandRange": 3.0,
+    "DirtMin": 6,
+    "DirtRange": 5,
+
+    "DirtPocketLevel": 0.34,
+    "SandPocketLevel": 0.48,
+
+    "ForestFeatures": true,
+    "TreeSpacing": 12,
+    "TreeDensity": 0.92,
+    "BridgeChance": 0.48,
+    "RuinChance": 0.30,
+    "MudLevel": 3,
+    "GravelLevel": 0.42,
+    "OrePocketLevel": 0.60,
+
+    "StreamRadiusX": 8,
+    "StreamRadiusY": 6
+  }
+}

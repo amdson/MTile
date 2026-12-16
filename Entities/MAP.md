@@ -40,6 +40,7 @@ Enemies/Types/ (one per enemy; most headers name the "Run it" stage. `TemplateEn
 - `PulserEnemy` surface crawler + terrain-occluded pulse.
 - `ShrikeEnemy` patrol/hover/dive-detonate blueprint.
 - `AspidEnemy` hover flier, fireball fans (+`AspidFireballProjectile`).
+- `HopshotEnemy` `EnemyEntity` subclass (in `SubclassEnemy`): brain-planned hop to a firing spot (creeps between hops), then a scattered, turn-rate-limited burst of `HopshotBolt`s (burst on blocks: tile blast + linger for the flash, `_burst` in `AIState`). Figure drawn by hand in `Telegraph`; phase memory in `Scratch` F0/I0; numbers in `HopshotTuning`. Stage `hopshot`, tests `HopshotEnemyTests`.
 Enemies/Fighters/ (spec -> priced blueprint pipeline; tool/test code except the compiled output)
 - `FighterSpec`, `FighterCompiler` (`Compile` :70, `Register` :148), `FighterCost(s)`/`FighterCosts` (cost model + `configs/fighter_costs.json`, loaded once), `FighterRoster` (6 stock specs, `RegisterAll` :190), `FighterBrains` (Closer/Kiter/HoverDive), `FighterSenses` (`FighterController` :306, `BrainRandom` :272), `FighterArena`/`FightRecord`/`FighterLeague`/`FighterCompetition`/`FighterRating`/`FighterForge`/`FighterSpecPrinter` (match runner, saved fights, league, ratings, search), `TimedController` (wall-clock wrapper, tools only), `Packages/*.cs` (34 `IFighterPackage` files found by reflection; `IFighterPackage.cs` holds `FighterPackages.Discover`).
 

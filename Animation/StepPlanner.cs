@@ -66,6 +66,7 @@ public struct PlannerInputs
     public ChunkMap Chunks;
     public Func<float, Vector2> PredictAt;   // dt-ahead body prediction; null → velocity fallback
     public LoopBackPlan? LoopBack;          // optional same-clip continuation for stance lookahead
+    public AnimSolverConfig Config;         // effective per-frame solver config (null → Current)
 }
 
 public sealed class StepPlanner
@@ -123,7 +124,7 @@ public sealed class StepPlanner
         FeetCount = track == null ? 0 : Math.Min(track.Feet.Length, MaxFeet);
         if (FeetCount == 0 || inp.Chunks == null) { FeetCount = 0; return; }
 
-        var cfg = AnimSolverConfig.Current;
+        var cfg = inp.Config ?? AnimSolverConfig.Current;
         int dir = inp.Facing == 0 ? 1 : inp.Facing;
         float release = inp.Dt / MathF.Max(1e-3f, cfg.ContactReleaseTime);
 
@@ -137,7 +138,7 @@ public sealed class StepPlanner
             float maxReach = ft.MaxReachRig * inp.Scale;
 
             // Where in the cycle is this foot?
-            int stanceIdx = FindStance(ft, inp.Phase, out _);
+            int stanceIdx = FindStance(ft, inp.Phase, out float stanceU);
             int swingIdx = stanceIdx >= 0 ? -1 : FindSwing(ft, inp.Phase, out plan.SwingU);
 
             if (stanceIdx >= 0)
@@ -148,6 +149,11 @@ public sealed class StepPlanner
                 // Establish the plant during the first half of even a short stance.
                 float engage = inp.Dt / MathF.Max(inp.Dt,
                     MathF.Min(cfg.ContactEngageTime, remaining * .5f));
+                // At touchdown (within one discrete frame step of u=0) place the authored
+                // touchdown offset; when acquiring mid-stance (clip entry or recovery after
+                // unreachable frames), place where the stance sweep actually sits at stanceU.
+                float wishU = stanceU <= 0.12f ? 0f : stanceU;
+                Vector2 stanceOffset = Vector2.Lerp(stance.TdOffset, stance.LoOffset, wishU);
                 if (st.State != FootPlanState.Stance)
                 {
                     // Touchdown: land on the support selected during swing; if none (or it
@@ -156,10 +162,14 @@ public sealed class StepPlanner
                     if (!st.HasSupport || !SupportQuery.Revalidate(inp.Chunks, MakeSegment(st.SupportId, inp.Chunks))
                         || !reach.Contains(st.SupportPoint, maxReach))
                     {
-                        Vector2 wish = inp.BodyPos + Place(stance.TdOffset, dir, inp.Scale);
+                        Vector2 wish = inp.BodyPos + Place(stanceOffset, dir, inp.Scale);
                         st.HasSupport = TrySelect(inp, treads, wish, reach, maxReach,
                                                   held: -1, out var seg, out var pt, out plan.Reject,
                                                   corner: stance.Corner);
+                        if (!st.HasSupport && stance.Corner)
+                            st.HasSupport = TrySelect(inp, treads, wish, reach, maxReach,
+                                                      held: -1, out seg, out pt, out plan.Reject,
+                                                      corner: false);
                         if (st.HasSupport) { st.SupportId = seg.Id; st.SupportPoint = pt; }
                     }
                     st.State = st.HasSupport ? FootPlanState.Stance : FootPlanState.Unplanned;
@@ -178,7 +188,7 @@ public sealed class StepPlanner
                                           : MathF.Max(0f, st.Weight - release);
                 plan.State = st.State = st.HasSupport ? FootPlanState.Stance : FootPlanState.Unplanned;
                 plan.Target = st.SupportPoint;
-                plan.Preferred = inp.BodyPos + Place(stance.TdOffset, dir, inp.Scale);
+                plan.Preferred = inp.BodyPos + Place(stanceOffset, dir, inp.Scale);
                 if (st.HasSupport) { plan.Support = MakeSegment(st.SupportId, inp.Chunks); plan.HasSupport = true; }
             }
             else if (swingIdx >= 0)
@@ -243,10 +253,16 @@ public sealed class StepPlanner
                 //    the same point is a quiet re-commit, not a replan.
                 if (reselect)
                 {
+                    long heldId = st.HasSupport ? st.SupportId : long.MinValue;
                     bool found = TrySelect(inp, treads, plan.Preferred, reach, maxReach,
-                                           held: st.HasSupport ? st.SupportId : long.MinValue,
+                                           held: heldId,
                                            out var seg, out var pt, out var rej, out int shape,
                                            swing, st.Takeoff, dir, fromU, carried, landStance.Corner);
+                    if (!found && landStance.Corner)
+                        found = TrySelect(inp, treads, plan.Preferred, reach, maxReach,
+                                          held: heldId,
+                                          out seg, out pt, out rej, out shape,
+                                          swing, st.Takeoff, dir, fromU, carried, corner: false);
                     if (found)
                     {
                         bool same = st.HasSupport && seg.Id == st.SupportId && (pt - st.SupportPoint).LengthSquared() < 1e-6f
@@ -273,7 +289,7 @@ public sealed class StepPlanner
                 //    source change re-captures it at the carried position; it fades to zero by
                 //    touchdown so the emitted target bends onto the new path.
                 Vector2 nominal = plan.HasSupport
-                    ? Chord(st.Takeoff, st.SupportPoint, u, st.Shape) + Place(Residual(swing, u), dir, inp.Scale)
+                    ? NominalAt(swing, st.Takeoff, st.SupportPoint, dir, inp.Scale, u, st.Shape)
                     : inp.BodyPos + Place(SampleAuthored(ft, swingIdx, u), dir, inp.Scale);
                 if (replan != StepReplan.None && st.HasLast)
                 {
@@ -281,6 +297,13 @@ public sealed class StepPlanner
                     st.Replans++;
                 }
                 plan.Target = nominal + st.Blend * Decay(u, st.BlendU0);
+                // Keep replan-extrapolated swing targets anatomically reachable below the torso
+                // so repeated stutter-replans at near-zero Δu cannot integrate LastVel out of reach.
+                if (plan.Target.Y < inp.BodyPos.Y) plan.Target.Y = inp.BodyPos.Y;
+                Vector2 relTgt = plan.Target - inp.BodyPos;
+                float relLen = relTgt.Length();
+                if (relLen > maxReach && relLen > 1e-4f)
+                    plan.Target = inp.BodyPos + relTgt * (maxReach / relLen);
                 if (plan.HasSupport) { plan.Support = MakeSegment(st.SupportId, inp.Chunks); plan.Landing = st.SupportPoint; }
                 plan.State = plan.HasSupport ? FootPlanState.Swing : FootPlanState.Unplanned;
                 plan.Replan = replan; plan.Replans = st.Replans; plan.Shape = plan.HasSupport ? st.Shape : 0;
@@ -320,9 +343,23 @@ public sealed class StepPlanner
         Vector2 d = landing - takeoff;
         float ry = u;
         if (k > 1f && d.Y < -1f) ry = 1f - MathF.Pow(1f - u, k);   // rising landing: climb first
+        else if (k > 1f && d.Y > 1f) ry = MathF.Pow(u, k);         // descending landing: clear upper lip horizontally before dropping
         Vector2 p = new(takeoff.X + d.X * u, takeoff.Y + d.Y * ry);
         if (bump > 0f) p.Y -= bump * Chunk.TileSize * MathF.Sin(MathF.PI * u);
         return p;
+    }
+
+    // Nominal swing position at progress u along the committed chord + authored residual,
+    // clamped so downward residual dips never burrow below the lower support tread
+    // max(takeoff.Y, landing.Y) (+Y is down). Prevents flat-ground swing residuals from
+    // exceeding SwingProbeLift into the floor tile itself and firing bogus Obstruction replans,
+    // while keeping raised blocks/risers (Y < max(takeoff.Y, landing.Y)) fully detectable.
+    private static Vector2 NominalAt(in StrideSwing swing, Vector2 takeoff, Vector2 landing,
+                                     int dir, float scale, float u, int shape)
+    {
+        Vector2 nominal = Chord(takeoff, landing, u, shape) + Place(Residual(swing, u), dir, scale);
+        nominal.Y = MathF.Min(nominal.Y, MathF.Max(takeoff.Y, landing.Y));
+        return nominal;
     }
 
     // The path a swing follows from progress u0 (where the foot is at `from`) to `landing`:
@@ -331,10 +368,12 @@ public sealed class StepPlanner
     private static Vector2 PathAt(in StrideSwing swing, Vector2 takeoff, Vector2 landing, int dir, float scale,
                                   float u, float u0, Vector2 from, int shape)
     {
-        Vector2 nominal = Chord(takeoff, landing, u, shape) + Place(Residual(swing, u), dir, scale);
+        Vector2 nominal = NominalAt(swing, takeoff, landing, dir, scale, u, shape);
         if (u0 <= 0f) return nominal;
-        Vector2 at0 = Chord(takeoff, landing, u0, shape) + Place(Residual(swing, u0), dir, scale);
-        return nominal + (from - at0) * Decay(u, u0);
+        Vector2 at0 = NominalAt(swing, takeoff, landing, dir, scale, u0, shape);
+        Vector2 p = nominal + (from - at0) * Decay(u, u0);
+        p.Y = MathF.Min(p.Y, MathF.Max(takeoff.Y, landing.Y));
+        return p;
     }
 
     private readonly record struct StanceReach(Vector2 Start, Vector2 Middle, Vector2 End)
@@ -366,7 +405,8 @@ public sealed class StepPlanner
     private static float StanceTime(in PlannerInputs inp, FootStrideTrack foot, int index, float phase)
     {
         var stance = foot.Stances[index];
-        if (stance.Persistent) return AnimSolverConfig.Current.ContactEngageTime * 2;
+        var cfg = inp.Config ?? AnimSolverConfig.Current;
+        if (stance.Persistent) return cfg.ContactEngageTime * 2;
         float unwrapped = phase < stance.Touchdown ? phase + 1 : phase;
         float remaining = MathF.Max(0, stance.Liftoff - unwrapped);
         // A compatible loop-back may extend this plant into an earlier stance interval.
@@ -495,7 +535,7 @@ public sealed class StepPlanner
         best = default; point = default; shape = 0;
         int n = SupportQuery.QueryTreads(inp.Chunks, wish, QueryRadius, treads);
         if (n == 0) { reject = StepReject.NoSupport; return false; }
-        float hysteresis = AnimSolverConfig.Current.PlannerHysteresis;
+        float hysteresis = (inp.Config ?? AnimSolverConfig.Current).PlannerHysteresis;
         float bestScore = float.MaxValue;
         bool anyInReach = false, anyClear = false;
         for (int i = 0; i < n; i++)

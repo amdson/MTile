@@ -61,7 +61,8 @@ public sealed class BackWallRenderer
     private readonly List<(int X, int Y, float A, Color Color)> _wallCells = new();
     private int[] _line = Array.Empty<int>();
 
-    private static readonly Color WallColor = BuildWallColor();
+    // Rebuilt each Draw: it follows the biome's stone (TilePalette.Skin).
+    private Color WallColor;
 
     public BackWallRenderer(SpriteBatch spriteBatch, Texture2D pixel)
     {
@@ -92,6 +93,7 @@ public sealed class BackWallRenderer
         for (int x = 0; x < cols; x++) _line[x] = _ground.At(minGx + x);
 
         _wallCells.Clear();
+        WallColor = BuildWallColor();
 
         // Pass 1: wall fills (one texture: the atlas, or the pixel without one). Full
         // cell, no gutter: the grid is what marks the play layer, so its absence is half

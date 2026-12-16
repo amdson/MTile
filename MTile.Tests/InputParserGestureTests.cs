@@ -55,6 +55,56 @@ public class InputParserGestureTests
         Assert.False(buf.Peek(IntentType.Click, frame, out _), "long hold is not a click");
     }
 
+    // Zoom and display scale must not change what a hand movement means: the same screen
+    // points travelled give the same gesture position whatever the camera is showing.
+    [Theory]
+    [InlineData(1.5f, 1f)]
+    [InlineData(2.75f, 1f)]
+    [InlineData(4.8f, 1f)]
+    [InlineData(4.8f, 2f)]
+    public void HandMovement_ReadsTheSameAtAnyZoom(float zoom, float dpi)
+    {
+        var center = new Vector2(700f, 400f);
+        var from   = new Vector2(710f, 390f);
+        var hand   = new Vector2(45f, -20f);   // screen points
+
+        Vector2 Travel(float z, float d)
+        {
+            var cam = new Camera { Position = new Vector2(300f, 420f), Zoom = z * d };
+            return cam.ScreenToGesture((from + hand) * d, center * d, d)
+                 - cam.ScreenToGesture(from * d, center * d, d);
+        }
+        var want = Travel(Camera.CanonicalZoom, 1f);
+        var got  = Travel(zoom, dpi);
+        Assert.Equal(want.X, got.X, 3);
+        Assert.Equal(want.Y, got.Y, 3);
+
+        // And the parser listens to it: an aim that never moves in the world still stabs
+        // when the hand swiped, and an aim that moved does not when the hand was still.
+        Assert.True(Stabs(new Vector2(InputParser.StabSwipeThreshold * 2f, 0f), Vector2.Zero));
+        Assert.False(Stabs(Vector2.Zero, new Vector2(InputParser.StabSwipeThreshold * 2f, 0f)));
+
+        static bool Stabs(Vector2 gestureTravel, Vector2 aimTravel)
+        {
+            var parser = new InputParser(); var ctl = new Controller(); var buf = new IntentBuffer();
+            int f = 0;
+            void Step(bool lmb, bool moved)
+            {
+                ctl.InjectInput(new PlayerInput
+                {
+                    LeftClick            = lmb,
+                    MouseWorldPosition   = moved ? aimTravel : Vector2.Zero,
+                    MouseGesturePosition = moved ? gestureTravel : Vector2.Zero,
+                });
+                parser.Detect(ctl, buf, f++, Dt, Vector2.Zero);
+            }
+            Step(false, false);
+            for (int i = 0; i < LongHoldFrames; i++) Step(true, false);
+            Step(false, true);
+            return buf.Peek(IntentType.Stab, f, out _);
+        }
+    }
+
     [Fact]
     public void SwipeWhilePlayerRuns_StabDirectionFollowsTheHandNotThePlayer()
     {
@@ -244,5 +294,124 @@ public class InputParserGestureTests
 
         Assert.True(buf.Peek(IntentType.Click, frame, out _),
             "Shift+LMB tap must still reach EnergyBallAction");
+    }
+
+    // Pressing on the rim and tracing a loop (or orbiting the character from an
+    // off-centre start) previously capped out at <= 180 deg around the press point
+    // and could never fire Circle. Tangent-turn tracking detects it cleanly.
+    [Fact]
+    public void RimStartedCircle_EmitsCircle()
+    {
+        var parser = new InputParser();
+        var ctl    = new Controller();
+        var buf    = new IntentBuffer();
+        int frame  = 0;
+
+        var pos    = new Vector2(100f, 100f);
+        var center = new Vector2(30f, 0f);
+        float r    = 18f;
+        // Start on the rim (left side of the circle) and sweep 300° counter-clockwise.
+        Vector2 rim0 = center + new Vector2(-r, 0f);
+        Frame(parser, ctl, buf, ref frame, pos, rim0, lmb: false);
+        for (int i = 0; i <= 16; i++)
+        {
+            float a = MathF.PI + i / 16f * (MathF.PI * 5f / 3f);
+            Frame(parser, ctl, buf, ref frame, pos,
+                  center + new Vector2(MathF.Cos(a) * r, MathF.Sin(a) * r), lmb: true);
+        }
+        Frame(parser, ctl, buf, ref frame, pos,
+              center + new Vector2(MathF.Cos(MathF.PI + MathF.PI * 5f / 3f) * r,
+                                   MathF.Sin(MathF.PI + MathF.PI * 5f / 3f) * r), lmb: false);
+
+        Assert.True(buf.Peek(IntentType.Circle, frame, out _),
+            "a natural rim-started circle must emit Circle");
+        Assert.False(buf.Peek(IntentType.Stab, frame, out _));
+        Assert.False(buf.Peek(IntentType.Click, frame, out _));
+    }
+
+    // Fast wrist circles completed in fewer than ClickMaxHoldSeconds (12f) should still
+    // classify as Circle rather than being eaten by Click.
+    [Fact]
+    public void FastRimCircle_UnderClickHoldWindow_BeatsClick()
+    {
+        var parser = new InputParser();
+        var ctl    = new Controller();
+        var buf    = new IntentBuffer();
+        int frame  = 0;
+
+        var pos = new Vector2(100f, 100f);
+        float r = 16f;
+        // 7-frame hold (< 12f click window) tracing a snappy full loop around the player.
+        Frame(parser, ctl, buf, ref frame, pos, new Vector2(r, 0f), lmb: false);
+        for (int i = 0; i < 7; i++)
+        {
+            float a = i / 6f * MathF.PI * 2f;
+            Frame(parser, ctl, buf, ref frame, pos,
+                  new Vector2(MathF.Cos(a) * r, MathF.Sin(a) * r), lmb: true);
+        }
+        Frame(parser, ctl, buf, ref frame, pos, new Vector2(r, 0f), lmb: false);
+
+        Assert.True(buf.Peek(IntentType.Circle, frame, out _),
+            "a quick full loop under 0.2s should beat Click and emit Circle");
+        Assert.False(buf.Peek(IntentType.Click, frame, out _));
+    }
+
+    // Shaking the cursor back and forth on a straight line (180° hairpin reversals) must
+    // not accumulate bogus ±π flips into a Circle.
+    [Fact]
+    public void BackAndForthWiggle_DoesNotEmitCircle()
+    {
+        var parser = new InputParser();
+        var ctl    = new Controller();
+        var buf    = new IntentBuffer();
+        int frame  = 0;
+
+        var pos = new Vector2(100f, 100f);
+        Frame(parser, ctl, buf, ref frame, pos, Vector2.Zero, lmb: false);
+        for (int i = 0; i < 16; i++)
+        {
+            float d = (i % 4 < 2 ? 1f : -1f) * 20f;
+            // Diagonal wiggle so both X and Y spans exceed MinCircleSpan.
+            Frame(parser, ctl, buf, ref frame, pos, new Vector2(d, d), lmb: true);
+        }
+        Frame(parser, ctl, buf, ref frame, pos, Vector2.Zero, lmb: false);
+
+        Assert.False(buf.Peek(IntentType.Circle, frame, out _),
+            "straight back-and-forth reversals must not register as a Circle");
+    }
+
+    // Snapshot/restore mid-circle preserves tangent accumulators deterministically.
+    [Fact]
+    public void SnapshotRestoreMidCircle_StillEmitsCircle()
+    {
+        var parser = new InputParser();
+        var ctl    = new Controller();
+        var buf    = new IntentBuffer();
+        int frame  = 0;
+
+        var pos = new Vector2(100f, 100f);
+        float r = 18f;
+        Frame(parser, ctl, buf, ref frame, pos, new Vector2(r, 0f), lmb: false);
+        for (int i = 0; i <= 8; i++)
+        {
+            float a = i / 16f * MathF.PI * 2f;
+            Frame(parser, ctl, buf, ref frame, pos,
+                  new Vector2(MathF.Cos(a) * r, MathF.Sin(a) * r), lmb: true);
+        }
+
+        var snap = parser.Capture();
+        var restored = new InputParser();
+        restored.Restore(in snap);
+
+        for (int i = 9; i <= 16; i++)
+        {
+            float a = i / 16f * MathF.PI * 2f;
+            Frame(restored, ctl, buf, ref frame, pos,
+                  new Vector2(MathF.Cos(a) * r, MathF.Sin(a) * r), lmb: true);
+        }
+        Frame(restored, ctl, buf, ref frame, pos, new Vector2(r, 0f), lmb: false);
+
+        Assert.True(buf.Peek(IntentType.Circle, frame, out _),
+            "circle accumulators must round-trip cleanly through InputParserState");
     }
 }

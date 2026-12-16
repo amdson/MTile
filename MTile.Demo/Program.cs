@@ -19,8 +19,10 @@ if (System.Array.IndexOf(args, "--strip") >= 0)
 
 // Standalone skeleton tooling — entirely separate from the main game (Game1).
 //
-// Animation editor:      dotnet run --project MTile.Demo [-- --rig <skeleton>]
-//   (default rig: biped; --rig biped_rabbit opens the strutted one.)
+// Animation editor:      dotnet run --project MTile.Demo [-- --rig <skeleton>] [--drafts]
+//   (default rig: biped; --rig biped_rabbit opens the strutted one; --drafts opens
+//    SkeletonDrafts/<rig>/. Passing a draft clip name by bare arg also falls back
+//    to SkeletonDrafts/<rig>/ automatically.)
 // Open a clip by name:   dotnet run --project MTile.Demo -- walk
 // ... with sprite skin:  dotnet run --project MTile.Demo -- --usebind pumpkin_man_downsampled
 //   (superimposes the binding's sprite on the rig through scrub/playback;
@@ -47,10 +49,11 @@ if (System.Array.IndexOf(args, "--strip") >= 0)
 
 string bindPng = null, useBind = null, clip = null, takePath = null, refClip = null, rig = null;
 string importDir = null, importOut = "SpriteBindings"; float importScale = 0.25f;
-bool trees = false;
+bool trees = false, openDrafts = false;
 for (int i = 0; i < args.Length; i++)
 {
     if (args[i] == "--trees")                               trees = true;
+    else if (args[i] == "--drafts")                         openDrafts = true;
     else if (args[i] == "--bind" && i + 1 < args.Length)    bindPng = args[++i];
     else if (args[i] == "--rig" && i + 1 < args.Length)     rig = args[++i];
     else if (args[i] == "--usebind" && i + 1 < args.Length) useBind = args[++i];
@@ -89,6 +92,6 @@ else if (bindPng != null)
 }
 else
 {
-    using var demo = new DemoGame(clip, useBind, rig);
+    using var demo = new DemoGame(clip, useBind, rig, openDrafts);
     demo.Run();
 }
