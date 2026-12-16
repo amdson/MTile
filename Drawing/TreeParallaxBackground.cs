@@ -81,13 +81,37 @@ public sealed class TreeParallaxBackground : IBackdrop, IDisposable
     public Color Grass      = new Color(74, 110, 58);
     public Color Dirt       = new Color(72, 54, 40);
     public Color DeepRock   = new Color(34, 26, 22);
+    public Color VoidMist   = new Color(132, 160, 168);
+    public Color VoidDeep   = new Color(34, 46, 56);
+
+    // Optional per-stage presentation overrides (surface Y anchor, damped vertical parallax,
+    // ray strength, atmospheric wash, floating-island void mist). Null keeps default behavior.
+    public StageBackdrop Backdrop { get; set; }
 
     // Perspective model: pinhole camera, depth measured in focal lengths. A plane
     // at depth Z projects with factor s = 1/(1+Z) (similar triangles) — and that
     // ONE factor is simultaneously the plane's parallax rate, its size scale, and
     // how far its ground line has converged toward the vanishing horizon. Z = 0
     // would be the play plane (s = 1); Z → ∞ pins to the horizon (s → 0).
-    private static float Proj(float z) => 1f / (1f + z);
+    internal static float Proj(float z) => 1f / (1f + z);
+
+    // Pure camera-relative vertical tracking helper shared by Draw and unit tests.
+    // When `backdrop` is null, reproduces the legacy absolute cameraY formula identically.
+    public static float ComputeCamYTrack(float cameraY, float zoom, int screenH,
+                                         float baseParallaxY, StageBackdrop backdrop)
+    {
+        if (backdrop == null)
+            return cameraY * baseParallaxY * zoom;
+        float lift = screenH * backdrop.LiftFrac;
+        return (cameraY - backdrop.SurfaceY) * zoom * (baseParallaxY * backdrop.ParallaxYScale) - lift;
+    }
+
+    public static float ComputeLayerGroundY(int screenH, float horizonFrac, float groundDrop,
+                                            float camYTrack, float layerZ)
+        => horizonFrac * screenH + (groundDrop - camYTrack) * Proj(layerZ);
+
+    public static float ComputeRayScale(StageBackdrop backdrop)
+        => backdrop == null ? 1f : Math.Clamp(backdrop.RayStrength, 0f, 1f);
 
     // Screen fraction of the VANISHING horizon (eye level) — the line all ground
     // planes converge to as Z → ∞.
@@ -357,9 +381,13 @@ public sealed class TreeParallaxBackground : IBackdrop, IDisposable
         }
         if (n == 0) return;
 
-        if (RayFilter > 0f)
+        float rayScale = ComputeRayScale(Backdrop);
+        if (rayScale <= 0f) return;
+
+        float effFilter = RayFilter * rayScale;
+        if (effFilter > 0f)
         {
-            var filter = Color.Lerp(Color.White, RayTransmission, RayFilter);
+            var filter = Color.Lerp(Color.White, RayTransmission, effFilter);
             sb.Begin(blendState: MultiplyBlend);
             for (int j = 0; j < n; j++)
             {
@@ -381,7 +409,7 @@ public sealed class TreeParallaxBackground : IBackdrop, IDisposable
             for (int g = 0; g < ray.Gradations; g++)
             {
                 float w = ray.Width * rs * (1f - GradationTaper * g / (float)ray.Gradations);
-                float a = ray.Alpha / ray.Gradations;
+                float a = (ray.Alpha * rayScale) / ray.Gradations;
                 sb.Draw(_wedge, sun, null, RayColor * a, vis[j].rot,
                         new Vector2(0f, WedgeH / 2f),
                         new Vector2(vis[j].len / WedgeW, w * 1.3f / WedgeH), SpriteEffects.None, 0f);
@@ -656,20 +684,20 @@ public sealed class TreeParallaxBackground : IBackdrop, IDisposable
         if (screenW <= 0 || screenH <= 0) return;
         if (_strips == null || _builtScreenH != screenH) BuildStrips(sb, screenH);
 
+        var backdrop = Backdrop;
+        bool floatingMist = backdrop?.FloatingVoidMist == true;
+
         // Each layer is a rigid plane at depth Z: ground line and trees share the
         // one projection factor Proj(Z), so they move together, and the lines
         // converge toward the vanishing horizon as Z grows.
         float horizonBase = HorizonFrac * screenH;
-        // Vertical tracking term: the world pass moves at -camY * Zoom screen px,
-        // so scaling the backdrop's camY by the live zoom makes ParallaxY = 1 mean
-        // "a Z=0 plane rides the terrain exactly" instead of drifting at 1/Zoom.
-        float camYTrack = camera.Position.Y * ParallaxY * camera.Zoom;
+        // Single camera-relative vertical tracking term shared by trees, bands, and mist.
+        float camYTrack = ComputeCamYTrack(camera.Position.Y, camera.Zoom, screenH, ParallaxY, backdrop);
         Span<float> groundYs = stackalloc float[_layers.Length];
         float minGroundY = float.MaxValue;
         for (int li = 0; li < _layers.Length; li++)
         {
-            groundYs[li] = horizonBase
-                           + (GroundDrop - camYTrack) * Proj(_layers[li].Z);
+            groundYs[li] = ComputeLayerGroundY(screenH, HorizonFrac, GroundDrop, camYTrack, _layers[li].Z);
             minGroundY = MathF.Min(minGroundY, groundYs[li]);
         }
 
@@ -678,25 +706,62 @@ public sealed class TreeParallaxBackground : IBackdrop, IDisposable
         // of via a source rect that runs past the texture edge.
         sb.Begin(samplerState: SamplerState.LinearClamp);
 
-        // Sky gradient, top of screen down to the topmost ground line (banded
-        // strips — cheap and invisible at this contrast). Every layer's band fills
-        // to the screen bottom, so sky only needs to reach the highest line.
+        _order ??= BuildOrder();
+        _mist ??= BuildMistTexture();
+
+        float nearGroundY = groundYs[_order[_order.Length - 1]];
+
+        // Sky gradient. Digging stages draw sky down to the topmost ground band (the
+        // opaque grass/dirt/rock bands cover the rest). Floating stages fade sky smoothly
+        // through misty horizon air all the way down into an open-air void drop so no
+        // horizontal band below the trees ever reads as a landable ledge.
         const int SkyBands = 48;
-        int skyBottom = Math.Max(0, (int)minGroundY);
-        if (skyBottom > 0)
+        if (floatingMist)
         {
-            float bandH = skyBottom / (float)SkyBands;
+            float horizonEnd = Math.Clamp(minGroundY + screenH * 0.08f, screenH * 0.25f, screenH * 0.85f);
+            float voidStart  = MathF.Max(horizonEnd + screenH * 0.08f, MathF.Min(nearGroundY, screenH * 0.92f));
+            var midMist = Color.Lerp(SkyHorizon, VoidMist, 0.55f);
+            var lowerAbyss = Color.Lerp(VoidMist, VoidDeep, 0.72f);
+            float bandH = screenH / (float)SkyBands;
             for (int i = 0; i < SkyBands; i++)
             {
-                var c = Color.Lerp(SkyTop, SkyHorizon, i / (float)(SkyBands - 1));
                 int y0 = (int)(i * bandH);
                 int y1 = (int)((i + 1) * bandH);
+                float yc = (y0 + y1) * 0.5f;
+                Color c;
+                if (yc <= horizonEnd)
+                {
+                    float t = horizonEnd > 1f ? Math.Clamp(yc / horizonEnd, 0f, 1f) : 1f;
+                    c = Color.Lerp(SkyTop, SkyHorizon, t);
+                }
+                else if (yc <= voidStart)
+                {
+                    float t = Smooth(Math.Clamp((yc - horizonEnd) / MathF.Max(1f, voidStart - horizonEnd), 0f, 1f));
+                    c = Color.Lerp(SkyHorizon, midMist, t);
+                }
+                else
+                {
+                    float t = Smooth(Math.Clamp((yc - voidStart) / MathF.Max(1f, screenH - voidStart), 0f, 1f));
+                    c = Color.Lerp(midMist, lowerAbyss, t);
+                }
                 sb.Draw(_pixel, new Rectangle(0, y0, screenW, Math.Max(1, y1 - y0)), c);
             }
         }
-
-        _order ??= BuildOrder();
-        _mist ??= BuildMistTexture();
+        else
+        {
+            int skyBottom = Math.Max(0, (int)minGroundY);
+            if (skyBottom > 0)
+            {
+                float bandH = skyBottom / (float)SkyBands;
+                for (int i = 0; i < SkyBands; i++)
+                {
+                    var c = Color.Lerp(SkyTop, SkyHorizon, i / (float)(SkyBands - 1));
+                    int y0 = (int)(i * bandH);
+                    int y1 = (int)((i + 1) * bandH);
+                    sb.Draw(_pixel, new Rectangle(0, y0, screenW, Math.Max(1, y1 - y0)), c);
+                }
+            }
+        }
 
         // Mist, then light, behind every tree plane — rays shine over the mist.
         DrawMistSlot(sb, -1, camera.Position.X, camYTrack, screenW, screenH, horizonBase);
@@ -707,7 +772,6 @@ public sealed class TreeParallaxBackground : IBackdrop, IDisposable
             sb.Begin(samplerState: SamplerState.LinearClamp);
         }
 
-        float nearGroundY = groundYs[_order[_order.Length - 1]];
         int dirtTop = (int)(nearGroundY + 34f);
         int rockTop = (int)(nearGroundY + 260f);
 
@@ -717,16 +781,19 @@ public sealed class TreeParallaxBackground : IBackdrop, IDisposable
             ref readonly var layer = ref _layers[li];
             float groundY = groundYs[li];
 
-            // Clip each opaque ground band to where the next closer opaque band starts
-            // (avoiding ~20× full-width bottom-half overdraw).
-            var bandColor = Color.Lerp(Shade(Grass, layer.Z), Fog, FogAt(layer, layer.Z));
-            int bandTop = Math.Max(0, (int)groundY);
-            int nextTop = k + 1 < _order.Length
-                ? (int)groundYs[_order[k + 1]] + 1
-                : dirtTop + 1;
-            int bandBot = Math.Min(screenH, nextTop);
-            if (bandBot > bandTop)
-                sb.Draw(_pixel, new Rectangle(0, bandTop, screenW, bandBot - bandTop), bandColor);
+            if (!floatingMist)
+            {
+                // Clip each opaque ground band to where the next closer opaque band starts
+                // (avoiding ~20× full-width bottom-half overdraw).
+                var bandColor = Color.Lerp(Shade(Grass, layer.Z), Fog, FogAt(layer, layer.Z));
+                int bandTop = Math.Max(0, (int)groundY);
+                int nextTop = k + 1 < _order.Length
+                    ? (int)groundYs[_order[k + 1]] + 1
+                    : dirtTop + 1;
+                int bandBot = Math.Min(screenH, nextTop);
+                if (bandBot > bandTop)
+                    sb.Draw(_pixel, new Rectangle(0, bandTop, screenW, bandBot - bandTop), bandColor);
+            }
 
             // Scroll the baked strip at 1:1 pixels — no per-frame rescaling.
             var rt = _strips[li];
@@ -747,6 +814,17 @@ public sealed class TreeParallaxBackground : IBackdrop, IDisposable
                 }
             }
 
+            if (floatingMist)
+            {
+                // Dissolve each tree strip's bottom edge into soft valley mist so no flat
+                // horizontal line appears beneath the trunks at the rim or satellite heights.
+                float s = Proj(layer.Z);
+                float featherH = Math.Clamp(72f * s + 24f, 24f, 96f);
+                var mistHue = Color.Lerp(VoidMist, Fog, 0.45f);
+                float peakAlpha = MathHelper.Lerp(0.32f, 0.16f, s);
+                DrawSoftMistSeam(sb, screenW, screenH, groundY + SinkPx, featherH, mistHue, peakAlpha);
+            }
+
             // Mist, then light, slotted in front of this plane (light needs its
             // own batch; mist rides the main one).
             DrawMistSlot(sb, k, camera.Position.X, camYTrack, screenW, screenH, horizonBase);
@@ -758,17 +836,98 @@ public sealed class TreeParallaxBackground : IBackdrop, IDisposable
             }
         }
 
-        // Underground: dirt just below the nearest (front-most) layer's ground line,
-        // deep rock further down — clipped to avoid overdrawing rock beneath dirt.
-        int dirtClampedTop = Math.Max(0, dirtTop);
-        int dirtBot = Math.Min(screenH, rockTop + 1);
-        if (dirtBot > dirtClampedTop)
-            sb.Draw(_pixel, new Rectangle(0, dirtClampedTop, screenW, dirtBot - dirtClampedTop), Dirt);
-        int rockClampedTop = Math.Max(0, rockTop);
-        if (rockClampedTop < screenH)
-            sb.Draw(_pixel, new Rectangle(0, rockClampedTop, screenW, screenH - rockClampedTop), DeepRock);
+        if (floatingMist)
+        {
+            // Soft atmospheric void drop below the nearest tree line: gently darkens into
+            // cool open-air mist when looking past the rim or falling toward VoidY.
+            DrawFloatingVoidDrop(sb, camera.Position.X, screenW, screenH, nearGroundY);
+        }
+        else
+        {
+            // Underground: dirt just below the nearest (front-most) layer's ground line,
+            // deep rock further down — clipped to avoid overdrawing rock beneath dirt.
+            int dirtClampedTop = Math.Max(0, dirtTop);
+            int dirtBot = Math.Min(screenH, rockTop + 1);
+            if (dirtBot > dirtClampedTop)
+                sb.Draw(_pixel, new Rectangle(0, dirtClampedTop, screenW, dirtBot - dirtClampedTop), Dirt);
+            int rockClampedTop = Math.Max(0, rockTop);
+            if (rockClampedTop < screenH)
+                sb.Draw(_pixel, new Rectangle(0, rockClampedTop, screenW, screenH - rockClampedTop), DeepRock);
+        }
+
+        // Stage-level atmospheric wash over the backdrop before the playable terrain draws,
+        // keeping dark tree silhouettes behind characters and bright shafts below pure white.
+        if (backdrop != null && backdrop.WashAlpha > 0f)
+        {
+            float wa = Math.Clamp(backdrop.WashAlpha, 0f, 1f);
+            sb.Draw(_pixel, new Rectangle(0, 0, screenW, screenH), backdrop.WashColor * wa);
+        }
 
         sb.End();
+    }
+
+    // Feathered horizontal mist veil centered slightly below `seamY` to hide the baked
+    // tree strip's straight bottom edge on floating stages without forming a solid shelf.
+    private void DrawSoftMistSeam(SpriteBatch sb, int screenW, int screenH, float seamY,
+                                  float halfHeight, Color tint, float peakAlpha)
+    {
+        int yMin = Math.Max(0, (int)(seamY - halfHeight));
+        int yMax = Math.Min(screenH, (int)(seamY + halfHeight * 1.35f));
+        if (yMax <= yMin) return;
+        const int Steps = 10;
+        float span = yMax - yMin;
+        for (int i = 0; i < Steps; i++)
+        {
+            int y0 = yMin + (int)(i * span / Steps);
+            int y1 = yMin + (int)((i + 1) * span / Steps);
+            if (y1 <= y0) continue;
+            float yc = (y0 + y1) * 0.5f;
+            float dist = yc < seamY
+                ? (seamY - yc) / MathF.Max(1f, halfHeight)
+                : (yc - seamY) / MathF.Max(1f, halfHeight * 1.35f);
+            float bell = Smooth(Math.Clamp(1f - dist, 0f, 1f));
+            float a = peakAlpha * bell;
+            if (a > 0.004f)
+                sb.Draw(_pixel, new Rectangle(0, y0, screenW, y1 - y0), tint * a);
+        }
+    }
+
+    // Continuous atmospheric mist-to-abyss gradient below the nearest tree line on floating
+    // stages, plus slow drifting cloud wisps so the drop unmistakably reads as empty void.
+    private void DrawFloatingVoidDrop(SpriteBatch sb, float camX, int screenW, int screenH, float nearGroundY)
+    {
+        float startY = nearGroundY - screenH * 0.10f;
+        int yMin = Math.Max(0, (int)startY);
+        if (yMin >= screenH) return;
+
+        // Soft drifting mist wisps hanging below the island keel.
+        float wispTop = MathF.Max(-screenH * 0.25f, nearGroundY - screenH * 0.22f);
+        int wispH = Math.Max(64, (int)(screenH * 0.42f));
+        float tileW = MathF.Max(256f, screenW * 0.9f);
+        float offset = (camX * 0.22f) % tileW;
+        if (offset < 0f) offset += tileW;
+        var wispTint = Color.Lerp(VoidMist, Color.White, 0.35f) * 0.22f;
+        int w = (int)MathF.Ceiling(tileW);
+        for (float x = -offset; x < screenW; x += tileW)
+            sb.Draw(_mist, new Rectangle((int)x, (int)wispTop, w + 1, wispH), wispTint);
+
+        // Smooth transition from valley mist into deep cool void as you descend.
+        const int Steps = 24;
+        float fadeSpan = MathF.Max(140f, screenH * 0.55f);
+        int spanPx = screenH - yMin;
+        for (int i = 0; i < Steps; i++)
+        {
+            int y0 = yMin + (int)(i * spanPx / (float)Steps);
+            int y1 = yMin + (int)((i + 1) * spanPx / (float)Steps);
+            if (y1 <= y0) continue;
+            float yc = (y0 + y1) * 0.5f;
+            float t = Smooth(Math.Clamp((yc - startY) / fadeSpan, 0f, 1f));
+            float deepT = Smooth(Math.Clamp((yc - (nearGroundY + screenH * 0.16f)) / (screenH * 0.50f), 0f, 1f));
+            var c = Color.Lerp(VoidMist, VoidDeep, deepT);
+            float a = MathHelper.Lerp(0f, 0.78f, t);
+            if (a > 0.004f)
+                sb.Draw(_pixel, new Rectangle(0, y0, screenW, y1 - y0), c * a);
+        }
     }
 
     public void Dispose()

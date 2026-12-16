@@ -1702,7 +1702,9 @@ public class Game1 : Game
 
         GraphicsDevice.Clear(Color.Black);
 
-        if (_chunkRenderer?.Light != null) _chunkRenderer.Light.Ambient = Stages.Get(_activeStage).AmbientLight;
+        var activeStage = Stages.Get(_activeStage);
+        if (_chunkRenderer?.Light != null) _chunkRenderer.Light.Ambient = activeStage.AmbientLight;
+        if (_background is TreeParallaxBackground treeBg) treeBg.Backdrop = activeStage.Backdrop;
         using (_prof.Measure(_sBackdrop))
         {
             if (_background != null && _dpiScale != 1f)

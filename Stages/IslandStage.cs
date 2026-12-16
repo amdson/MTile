@@ -131,6 +131,17 @@ public static partial class Stages
         return DuelAir;
     }
 
+    internal static StageBackdrop CreateFloatingIslandBackdrop(int surfaceRow) => new()
+    {
+        SurfaceY         = surfaceRow * Chunk.TileSize,
+        LiftFrac         = 0.267f,
+        ParallaxYScale   = 0.68f,
+        RayStrength      = 0.64f,
+        WashColor        = new Color(145, 174, 181),
+        WashAlpha        = 0.36f,
+        FloatingVoidMist = true,
+    };
+
     private static void RegisterIsland()
     {
         Register(new Stage {
@@ -140,6 +151,7 @@ public static partial class Stages
             PlayerSpawn = DuelSpawn(IslandMidX - 14, IslandSurface),
             SecondSpawn = DuelSpawn(IslandMidX + 13, IslandSurface),
             VoidY       = IslandVoidRow * Chunk.TileSize,
+            Backdrop    = CreateFloatingIslandBackdrop(IslandSurface),
             Populate    = _ => { },
         });
     }

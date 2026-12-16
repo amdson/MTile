@@ -54,6 +54,23 @@ public sealed class Stage
     public float?             VoidY;
     // Render-only light floor for sealed stages (TerrainLightField.Ambient). 0 = sky light only.
     public float              AmbientLight;
+    // Optional render-only backdrop presentation overrides (surface Y anchor, vertical
+    // parallax damping, ray attenuation, atmospheric wash, and floating-stage void mist).
+    // Null keeps the default underground tree-parallax behavior.
+    public StageBackdrop      Backdrop;
+}
+
+// Render-only per-stage backdrop tuning consumed by Drawing/TreeParallaxBackground.
+// Never read by the simulation or folded into rollback snapshots.
+public sealed class StageBackdrop
+{
+    public float SurfaceY;
+    public float LiftFrac         = 0.267f;
+    public float ParallaxYScale   = 0.68f;
+    public float RayStrength      = 0.64f;
+    public Color WashColor        = new Color(145, 174, 181);
+    public float WashAlpha        = 0.36f;
+    public bool  FloatingVoidMist;
 }
 
 public static partial class Stages
