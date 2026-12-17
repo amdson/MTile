@@ -215,12 +215,29 @@ public sealed class BiomeSkin
         if (tex.Width != Slot || tex.Height != Slot) return false;
         var data = new Color[Slot * Slot];
         tex.GetData(data);
-        long r = 0, g = 0, b = 0;
-        foreach (var c in data) { r += c.R; g += c.G; b += c.B; }
-        average = new Color((int)(r / data.Length), (int)(g / data.Length), (int)(b / data.Length));
-        WriteSlot(px, side, slot, (x, y) => data[y * Slot + x]);
+        average = AlphaWeightedAverage(data);
+        WriteSlot(px, side, slot, (x, y) => Premultiply(data[y * Slot + x]));
         return true;
     }
+
+    // Mean colour of a straight-alpha texture, weighted by alpha so the see-through parts
+    // of a canopy do not drag its flat stand-in colour toward whatever RGB the decoder left
+    // under them (DesktopGL zeroes it, KNI keeps it). Opaque; black if nothing is opaque.
+    internal static Color AlphaWeightedAverage(Color[] data)
+    {
+        long r = 0, g = 0, b = 0, w = 0;
+        foreach (var c in data) { r += c.R * c.A; g += c.G * c.A; b += c.B * c.A; w += c.A; }
+        if (w == 0) return new Color(0, 0, 0, 255);
+        return new Color((int)(r / w), (int)(g / w), (int)(b / w), 255);
+    }
+
+    // Texture2D.FromStream hands back STRAIGHT alpha on both hosts (DesktopGL's default
+    // processor only zeroes fully transparent texels; KNI's stb path does nothing), and
+    // the world batch blends premultiplied, so a translucent texel is premultiplied once
+    // here, as SpriteSkin / GrassTuftSheet / ThornArt do. Opaque texels pass through
+    // untouched, so every opaque material is bit-for-bit what it was.
+    internal static Color Premultiply(Color c)
+        => c.A == 255 ? c : Color.FromNonPremultiplied(c.R, c.G, c.B, c.A);
 
     // `open` resolves a path under Assets/ to a stream (null when missing). Returns null
     // if any of the biome's 3 core textures is absent or the wrong size — the caller then
@@ -275,14 +292,14 @@ public sealed class BiomeSkin
 
     // A slot with its one-texel border wrapped from the far side, so bilinear filtering
     // at the repeat edge reads the material's own opposite edge and not its neighbour.
+    // `at` returns PREMULTIPLIED colour; alpha is kept (leaves are translucent).
     private static void WriteSlot(Color[] px, int side, int slot, Func<int, int, Color> at)
     {
         int ox = (slot & (GridCols - 1)) * Pitch + 1, oy = (slot / GridCols) * Pitch + 1;
         for (int y = -1; y <= Slot; y++)
             for (int x = -1; x <= Slot; x++)
             {
-                var c = at((x + Slot) % Slot, (y + Slot) % Slot);
-                px[(oy + y) * side + ox + x] = new Color(c.R, c.G, c.B, (byte)255);
+                px[(oy + y) * side + ox + x] = at((x + Slot) % Slot, (y + Slot) % Slot);
             }
     }
 }

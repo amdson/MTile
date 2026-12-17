@@ -5,7 +5,9 @@ Each texture is a 512x512 seamlessly tileable painted swatch: 16 tiles at 32 tex
 per tile, the same layout as the ink terrain's wash (Drawing/TerrainInk.cs), so the
 renderer samples it continuously in world space. Full colour, authored in the muted
 ink-and-wash palette: pigment blotches, tide lines, granulation, and a little sepia
-ink detail per material (pebbles, cracks, strata, ripples).
+ink detail per material (pebbles, cracks, strata, ripples). Opaque RGB, except leaves,
+which is straight-alpha RGBA: the canopy is drawn over the players, so it is see-through
+(BiomeSkin premultiplies it on load).
 
 Needs numpy, pillow, scipy:
     python3 -m venv /tmp/tilegen && /tmp/tilegen/bin/pip install numpy pillow scipy
@@ -71,11 +73,11 @@ def fbm(seed, wl, octaves=4, gain=0.55, aspect=1.0):
     return out / tot
 
 
-def warp(img, dx, dy):
+def warp(img, dx, dy, order=1):
     yy, xx = np.mgrid[0:S, 0:S].astype(np.float64)
     coords = [yy + dy, xx + dx]
     if img.ndim == 2:
-        return map_coordinates(img, coords, order=1, mode="grid-wrap")
+        return map_coordinates(img, coords, order=order, mode="grid-wrap")
     return np.stack([map_coordinates(img[..., c], coords, order=1, mode="grid-wrap")
                      for c in range(img.shape[2])], axis=-1)
 
@@ -153,6 +155,14 @@ class Ink:
         a = np.asarray(self.img.resize((S, S), Image.LANCZOS)).astype(np.float64) / 255.0
         return rgb * (1 - a[..., 3:4]) + a[..., :3] * a[..., 3:4]
 
+    def over_rgba(self, rgba):
+        """Straight-alpha 'over' onto a translucent base; returns straight-alpha RGBA."""
+        a = np.asarray(self.img.resize((S, S), Image.LANCZOS)).astype(np.float64) / 255.0
+        ia, ba = np.clip(a[..., 3:4], 0, 1), rgba[..., 3:4]
+        out_a = ia + ba * (1 - ia)
+        out_rgb = (a[..., :3] * ia + rgba[..., :3] * ba * (1 - ia)) / np.maximum(out_a, 1e-6)
+        return np.concatenate([out_rgb, out_a], axis=-1)
+
 
 def blob_outline(rng, cx, cy, rx, ry, angle=0.0, lumps=0.18, n=14):
     ph = rng.random(3) * math.tau
@@ -227,8 +237,10 @@ def watercolour(rgb, seed, blot=0.07, tide=0.07, grain=0.035, paper=0.02):
     return rgb * f[..., None]
 
 
-def finish(rgb):
-    return Image.fromarray((np.clip(rgb, 0, 1) * 255 + 0.5).astype(np.uint8), "RGB")
+def finish(img):
+    """To an 8-bit PNG image: RGB, or straight-alpha RGBA when given 4 channels."""
+    return Image.fromarray((np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8),
+                           "RGBA" if img.shape[-1] == 4 else "RGB")
 
 
 def speckle(rgb, seed, color, density=0.02, size=1.0, alpha=0.5):
@@ -603,19 +615,58 @@ def planks():
 
 
 def leaves():
-    """Canopy: overlapping leaf clumps in three greens, dark gaps between them."""
+    """Foreground canopy, RGBA: the player walks BEHIND leaves (z = +1), so the swatch is
+    see-through by design. Watercolour clumps of overlapping leaf cells at partial
+    opacity, airy sunlit openings between them (nearly clear), and crisp ink leaves on
+    top that stay the most opaque thing in it, so the canopy still reads as in front."""
     rng = np.random.default_rng(1701)
     rgb = pigment((74, 112, 62), 1700, light=(96, 136, 72), dark=(48, 82, 52), hue=(66, 116, 78))
     edge, ids, n = voronoi(1702, 17, jitter=1.0)
     dx, dy = 3 * blobs(1703, 16), 3 * blobs(1704, 16)
-    edge, ids = warp(edge, dx, dy), np.clip(warp(ids.astype(np.float64), dx, dy).round().astype(int), 0, n - 1)
+    # Ids warp nearest-neighbour: interpolating them would invent a third cell along
+    # every boundary, which shows as dotted lines once the openings go see-through.
+    edge, ids = warp(edge, dx, dy), np.clip(warp(ids.astype(np.float64), dx, dy, order=0).round().astype(int), 0, n - 1)
     v = np.random.default_rng(1705).random(n)[ids]
     rgb = mix(rgb, col((120, 158, 78)), smooth(0.55, 1.0, v) * 0.6)
     rgb = mix(rgb, col((40, 72, 48)), smooth(0.35, 0.0, v) * 0.55)
-    rgb = rgb * (1 - 0.30 * (1 - smooth(0.3, 3.0, edge)))[..., None]
+    cell_line = 1 - smooth(0.3, 3.0, edge)
+
+    # Clumps vs openings: a broad lobed field, warped so the holes are ragged, not round,
+    # then decided per leaf cell so a clump's edge is scalloped by whole leaves instead
+    # of a smooth blot. The quantile pins the open share of the swatch.
+    field = fbm(1710, 76, 3, gain=0.5) + 0.35 * blobs(1711, 26)
+    field = warp(field, 6 * blobs(1712, 22), 6 * blobs(1713, 22))
+    per_cell = (np.bincount(ids.ravel(), field.ravel(), n) / np.maximum(np.bincount(ids.ravel(), None, n), 1))[ids]
+    field = 0.75 * per_cell + 0.25 * field
+    thr = np.quantile(field, 0.30)
+    clump = blur(smooth(thr - 0.03, thr + 0.06, field), 0.9)  # 0 = opening, 1 = clump
+    core = smooth(thr + 0.10, thr + 0.45, field)              # deep inside a clump
+    rim = clump * (1 - smooth(thr + 0.02, thr + 0.16, field)) # the clump's outer leaves
+    # Opacity: openings are a faint sunlit veil, clumps a translucent wash that thickens
+    # toward their cores, along the cell lines, and on the outer leaves (the tide line
+    # a wash leaves where it dried).
+    a_open = 0.08 + 0.14 * smooth(-0.6, 0.6, blobs(1714, 26))
+    a_clump = 0.54 + 0.10 * core + 0.05 * smooth(0.55, 1.0, v)
+    alpha = a_open * (1 - clump) + a_clump * clump
+    alpha = alpha + 0.12 * cell_line * clump + 0.08 * rim
+    alpha = alpha * (1 + 0.04 * blobs(1715, 3))               # granulation in the pigment load
+    # Leaf-cell lines belong to the clumps; an opening is a clean sunlit veil, and what
+    # pigment there is runs light and warm.
+    rgb = rgb * (1 - 0.30 * cell_line * clump)[..., None]
     rgb = watercolour(rgb, 1706, grain=0.03)
+    sun = pigment((172, 198, 112), 1716, light=(196, 214, 140), dark=(150, 182, 98), wl=60)
+    rgb = mix(rgb, sun, 1 - clump)
+    # Outer leaves pool darker, as a wet wash does where it collects.
+    rgb = mix(rgb, col((40, 70, 46)), rim * 0.30)
+    rgba = np.concatenate([rgb, np.clip(alpha, 0, 1)[..., None]], axis=-1)
+
+    # Ink leaves: crisp and the most opaque marks in the swatch; they cluster on the
+    # clumps and only a few stray into the openings.
     ink = Ink()
-    for (x, y) in scatter(rng, 240, 19):
+    for (x, y) in scatter(rng, 420, 14):
+        c_here = clump[int(y) % S, int(x) % S]
+        if rng.random() > 0.12 + 0.88 * c_here:
+            continue
         c = [(132, 170, 84), (104, 148, 76), (150, 180, 96), (84, 128, 70)][int(rng.integers(4))]
         ang = rng.random() * math.tau
         L, Wd = 6 + 3.5 * rng.random(), 2.4 + 1.2 * rng.random()
@@ -624,10 +675,10 @@ def leaves():
             t = i / 12 * math.tau
             px, py = L * math.cos(t), Wd * math.sin(t) * (1 - 0.45 * abs(math.cos(t)))
             pts.append((x + px * math.cos(ang) - py * math.sin(ang), y + px * math.sin(ang) + py * math.cos(ang)))
-        ink.poly(pts, color=c, alpha=0.8, outline=(34, 54, 36), outline_alpha=0.55, width=0.7)
+        ink.poly(pts, color=c, alpha=0.84, outline=(34, 54, 36), outline_alpha=0.85, width=0.7)
         ink.line([(x - L * 0.7 * math.cos(ang), y - L * 0.7 * math.sin(ang)),
-                  (x + L * 0.7 * math.cos(ang), y + L * 0.7 * math.sin(ang))], (40, 66, 40), 0.4, 0.5)
-    return ink.over(rgb)
+                  (x + L * 0.7 * math.cos(ang), y + L * 0.7 * math.sin(ang))], (40, 66, 40), 0.6, 0.5)
+    return ink.over_rgba(rgba)
 
 
 # ---- built and found stone -----------------------------------------------------------
