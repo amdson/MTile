@@ -442,22 +442,30 @@ public class MovementConfig
     // Player→group spring: F = Coeff * (|mouse − group COM| / 16px)^Power. The
     // divisor is a FIXED px scale, not Chunk.TileSize — see PullPointEntity.
     // Exceeding Max snaps the spring and cancels the whole attempt instantly.
-    public float PeelSpringCoeff { get; set; } = 4f;
+    // Calibrated with PeelGlueFloor/Core/Weight* so:
+    //   - 1 dirt on flat ground peels fast;
+    //   - 3–4 stone embedded in flat ground (5–6 outward edges) are pullable but
+    //     require sustained straining near max pull tension (~68 px snap distance);
+    //   - 5+ stone embedded in flat ground (7+ outward edges) have a glue floor
+    //     above PeelSpringMax and are impossible to rip straight out;
+    //   - 10 disconnected (or 1–2 edge attached) stone blocks stay cleanly pullable
+    //     because PeelGlueCore is low while outward edges dominate.
+    public float PeelSpringCoeff { get; set; } = 1.85f;
     public float PeelSpringPower { get; set; } = 1.5f;
-    public float PeelSpringMax   { get; set; } = 60f;
+    public float PeelSpringMax   { get; set; } = 16.2f;
     // Wear rates, per (force·second): group→block tethers erode with each block's
     // share of the spring force (dropping the block from the group at zero), and
     // the block→world glue erodes the same way — that's the "peeling" itself.
-    public float PeelTetherWear { get; set; } = 0.05f;
-    public float PeelGlueWear   { get; set; } = 0.4f;
+    public float PeelTetherWear { get; set; } = 0.015f;
+    public float PeelGlueWear   { get; set; } = 1.2f;
     // Glue never wears below this fraction of its live base value — the residual
     // stickiness that makes oversized groups permanently unliftable.
-    public float PeelGlueFloor { get; set; } = 0.15f;
+    public float PeelGlueFloor { get; set; } = 0.66f;
     // Per-block base glue = weight(material) * (Core + Σ outward-edge factors),
     // where an outward edge is a solid neighbor NOT in the group: 1.0 same
     // material, PeelCrossMaterialEdge if different. Core is the per-block term
     // (its own weight/inertia) that exists even for a free-hanging block.
-    public float PeelGlueCore          { get; set; } = 0.5f;
+    public float PeelGlueCore          { get; set; } = 0.25f;
     public float PeelCrossMaterialEdge { get; set; } = 0.2f;
     // Directional push-into-blocks breakaway resistance (PullPointEntity.UpdatePeel):
     // when the pull drives the group's leading cross-section directly INTO solid non-member
@@ -465,16 +473,16 @@ public class MovementConfig
     // surface), non-eroding compressive resistance is added to the breakaway threshold:
     //   PeelPushResistance * blockedFrac^1.5 * sqrt(avgNeighborWeight / PeelWeightDirt)
     //   + PeelPushPerFace * weightedBlockedFaces * blockedFrac
-    // Calibrated against PeelSpringMax (60) so stone/dirt blocks pushed straight into solid
+    // Calibrated well above PeelSpringMax so stone/dirt blocks pushed straight into solid
     // neighbors snap the grip instead of ripping through terrain, while outward and shallow
     // surface peels stay untouched.
     public float PeelPushResistance    { get; set; } = 50f;
     public float PeelPushPerFace       { get; set; } = 8f;
     // Material weights, descending by toughness (rough energy-to-break).
     public float PeelWeightStone { get; set; } = 3.0f;
-    public float PeelWeightDirt  { get; set; } = 1.5f;
-    public float PeelWeightSand  { get; set; } = 0.8f;
-    public float PeelWeightFoam  { get; set; } = 0.4f;
+    public float PeelWeightDirt  { get; set; } = 0.8f;
+    public float PeelWeightSand  { get; set; } = 0.45f;
+    public float PeelWeightFoam  { get; set; } = 0.3f;
     // Hardened rock is refused admission to the group outright (TileTypes.IsGrabbable),
     // so this is unreachable today — it's here so that if that gate is ever relaxed the
     // material lands at a glue no spring under PeelSpringMax can wear through, rather
