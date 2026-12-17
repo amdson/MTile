@@ -30,8 +30,9 @@ public readonly struct FluidSample
 
 // Minecraft-analogue water physics:
 //   - continuous area-weighted submersion against actual surface heights;
-//   - gentle sink buoyancy (MovementConfig.WaterBuoyancy < 1) so bodies settle in water
-//     and characters swim up deliberately rather than uncontrollably bobbing out;
+//   - buoyancy: characters hover at neutral buoyancy (folded into PlayerCharacter's
+//     gravityScale, MovementConfig.WaterBuoyancy), other dynamic bodies sink gently
+//     (WaterObjectBuoyancy < 1);
 //   - viscous + quadratic drag plus high-speed entry cushioning so plunging into even
 //     1-tile-deep water breaks a fall before crush damage can trigger;
 //   - directional flow currents (horizontal along streams, downward in waterfalls).
@@ -139,7 +140,7 @@ public static class FluidForces
             // PlayerCharacter's pre-movement gravityScale so StandingState's gravity hold
             // and the corrector never fight buoyancy).
             if (b.FluidResponse == FluidResponse.Standard)
-                b.AppliedForce -= gravity * (cfg.WaterBuoyancy * s.Submersion);
+                b.AppliedForce -= gravity * (cfg.WaterObjectBuoyancy * s.Submersion);
 
             // Directional water current (streams push sideways, waterfalls push down).
             if (s.Flow != Vector2.Zero)

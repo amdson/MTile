@@ -6,6 +6,9 @@ namespace MTile;
 // private nested enum) so it can live in MovementVars — the snapshot blob.
 public enum CoveredJumpPhase { SlidingOut, Jumping }
 
+// Which launch WaterJumpState picked at Enter (SwimmingState.cs).
+public enum WaterJumpKind { FloorPush, DoubleJump, SurfaceHop }
+
 // Plain-data per-activation state for the movement FSM. One instance lives on each
 // PlayerCharacter and is passed by ref into the current movement state's lifecycle
 // methods (Enter/Update/Exit/CheckConditions). Only the active state's fields are
@@ -36,6 +39,7 @@ public struct MovementVars
     public float EntrySpeed;        // Parkour
     public bool  ExitingAirborne;   // Dropdown
     public CoveredJumpPhase CoveredPhase;  // CoveredJump
+    public WaterJumpKind WaterJumpKind;    // WaterJump: the launch picked at Enter
     public Vector2 CarryVelocity;   // TerrainCarried: current ride target (live push, else the
                                     //   lead-weighted nearby-mass motion)
     public float   CarryHoldX;      // TerrainCarried: evidence grace keeping the state alive

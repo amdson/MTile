@@ -1,0 +1,335 @@
+using System;
+using System.Collections.Generic;
+using System.Text;
+using Microsoft.Xna.Framework;
+using MTile;
+using Xunit;
+
+namespace MTile.Tests.Sim;
+
+// Swimming controls (Plans/TODO_GROUP_D_PLAN.md §3, D7): Up/Down/Left/Right swim, Space
+// is a jump only (WaterJumpState), Shift-dash works in water on its own cooldown.
+// Behaviour only: no swim speeds, heights or cooldown lengths are pinned.
+public class SwimmingFluidTests
+{
+    private const float T = Chunk.TileSize;
+
+    // 40 columns: 6 air rows, then a pool of `depth` rows between solid banks, solid bed.
+    private static ChunkMap Pool(int depth, int x0 = 14, int width = 12)
+    {
+        var sb = new StringBuilder();
+        for (int y = 0; y < 6; y++) sb.Append(new string('.', 40)).Append('\n');
+        for (int y = 6; y < 6 + depth; y++)
+        {
+            for (int x = 0; x < 40; x++) sb.Append(x >= x0 && x < x0 + width ? '~' : 'X');
+            sb.Append('\n');
+        }
+        sb.Append(new string('X', 40)).Append('\n');
+        var c = AsciiTerrain.FromAscii(sb.ToString());
+        for (int i = 0; i < 40; i++) c.TickSprouts(Simulation.FixedDt);
+        return c;
+    }
+
+    // Headless loop with SimRunner's phase order, keeping the PlayerCharacter reachable.
+    private sealed class Swimmer
+    {
+        public readonly PlayerCharacter P;
+        public readonly ChunkMap C;
+        private readonly Controller _ctrl = new();
+        private readonly HitboxWorld _hit = new();
+        private readonly HurtboxWorld _hurt = new();
+        private readonly List<PhysicsBody> _bodies;
+        public readonly List<string> States = new();
+
+        public Swimmer(ChunkMap c, Vector2 start)
+        {
+            C = c;
+            P = new PlayerCharacter(start);
+            _bodies = new List<PhysicsBody> { P.Body };
+        }
+
+        public Swimmer Step(PlayerInput input, int frames = 1)
+        {
+            for (int i = 0; i < frames; i++)
+            {
+                input.MouseWorldPosition = P.Body.Position + Aim * 60f;   // dash aim
+                _ctrl.InjectInput(input);
+                C.TickSprouts(Simulation.FixedDt);
+                P.Update(_ctrl, C, _hit, _hurt, Simulation.FixedDt);
+                FluidForces.Apply(_bodies, C, Simulation.FixedDt, Simulation.Gravity);
+                LaunchSystem.StepSwept(_bodies, C, Simulation.FixedDt, Simulation.Gravity);
+                States.Add(P.CurrentStateName);
+            }
+            return this;
+        }
+
+        public Vector2 Aim = new(1f, 0f);
+        public string State => P.CurrentStateName;
+        public FluidSample Fluid => FluidForces.Sample(P.Body, C);
+        public int Count(string state, int from = 0)
+        {
+            int n = 0;
+            for (int i = Math.Max(from, 1); i < States.Count; i++)
+                if (States[i] == state && States[i - 1] != state) n++;
+            if (from == 0 && States.Count > 0 && States[0] == state) n++;
+            return n;
+        }
+    }
+
+    private static readonly PlayerInput Idle = default;
+    private static readonly PlayerInput Space = new() { Space = true };
+    private static readonly PlayerInput Dash = new() { Space = true, Shift = true };
+
+    private static int Frames(float seconds) => SimFrames.FromSeconds(seconds, Simulation.FixedDt);
+
+    [Fact]
+    public void IdleAtTheSurface_FloatsHeadOut_WithoutLeavingTheWater()
+    {
+        var s = new Swimmer(Pool(6), new Vector2(20 * T + 8f, 9 * T));
+        s.Step(new PlayerInput { Up = true }, 250).Step(Idle, 250);
+        float y0 = s.P.Body.Position.Y;
+        s.Step(Idle, 60);
+
+        Assert.Equal(nameof(SwimmingState), s.State);
+        Assert.False(s.Fluid.HeadSubmerged, "an idle surface swimmer should float head-out");
+        Assert.True(s.Fluid.Submersion >= SwimmingState.EntrySubmersion, "and stay in the water");
+        Assert.True(MathF.Abs(s.P.Body.Position.Y - y0) < 0.5f, "without bobbing");
+    }
+
+    [Fact]
+    public void HoldingDown_Dives()
+    {
+        var s = new Swimmer(Pool(8), new Vector2(20 * T + 8f, 8 * T));
+        float y0 = s.P.Body.Position.Y;
+        s.Step(new PlayerInput { Down = true }, 60);
+        Assert.Equal(nameof(SwimmingState), s.State);
+        Assert.True(s.P.Body.Position.Y > y0 + T, $"expected a dive, y0={y0} y={s.P.Body.Position.Y}");
+    }
+
+    [Fact]
+    public void HoldingSpace_IsOneJump_NeverAContinuousSwimUp()
+    {
+        var s = new Swimmer(Pool(12), new Vector2(20 * T + 8f, 10 * T));
+        s.Step(Idle, 10).Step(Space, 240);
+
+        Assert.Equal(1, s.Count(nameof(WaterJumpState)));
+        Assert.DoesNotContain(nameof(JumpingState), s.States);
+        Assert.DoesNotContain(nameof(DoubleJumpingState), s.States);
+        float y0 = s.P.Body.Position.Y;
+        s.Step(Space, 60);
+        Assert.True(MathF.Abs(s.P.Body.Position.Y - y0) < 1f, "held Space must not keep swimming up");
+    }
+
+    [Fact]
+    public void LeftRightOnTheLakebed_SwimsInsteadOfWalking()
+    {
+        var s = new Swimmer(Pool(6), new Vector2(17 * T + 8f, 10 * T));
+        s.Step(new PlayerInput { Down = true }, 90);
+        Assert.True(s.P.Body.Bounds.Bottom > 12 * T - 4f, "should have reached the bed");
+        float x0 = s.P.Body.Position.X;
+        s.Step(new PlayerInput { Right = true }, 90);
+
+        Assert.All(s.States, st => Assert.Equal(nameof(SwimmingState), st));
+        Assert.True(s.P.Body.Position.X > x0 + T, "swims along the bed");
+    }
+
+    [Fact]
+    public void FloorPushOff_LaunchesAndHandsBack_WithoutACooldown()
+    {
+        float Rise(int hold)
+        {
+            var s = new Swimmer(Pool(6), new Vector2(20 * T + 8f, 10 * T));
+            s.Step(new PlayerInput { Down = true }, 90).Step(Idle, 5);
+            float y0 = s.P.Body.Position.Y;
+            int before = s.P.Abilities.WaterDoubleJumpReadyFrame;
+            s.Step(Space, 1);
+            Assert.Equal(nameof(WaterJumpState), s.State);
+            Assert.Equal(WaterJumpKind.FloorPush, s.P.CurrentMoveVars.WaterJumpKind);
+            Assert.Equal(before, s.P.Abilities.WaterDoubleJumpReadyFrame);   // no cooldown
+            s.Step(Space, hold - 1).Step(Idle, 60);
+
+            // Time-bounded: back to swimming, never a dry jump stalled under zero gravity.
+            Assert.Equal(nameof(SwimmingState), s.State);
+            Assert.DoesNotContain(nameof(JumpingState), s.States);
+            return y0 - s.P.Body.Position.Y;
+        }
+        float tap = Rise(1), held = Rise(30);
+        Assert.True(tap > 0f, "a tap pushes off");
+        Assert.True(held > tap, $"holding pushes further (tap {tap}, held {held})");
+
+        // No cooldown: a second push right after the first fires too.
+        var s2 = new Swimmer(Pool(6), new Vector2(20 * T + 8f, 10 * T));
+        s2.Step(new PlayerInput { Down = true }, 90).Step(Space, 1).Step(new PlayerInput { Down = true }, 40)
+          .Step(Space, 1);
+        Assert.Equal(nameof(WaterJumpState), s2.State);
+        Assert.Equal(WaterJumpKind.FloorPush, s2.P.CurrentMoveVars.WaterJumpKind);
+    }
+
+    [Fact]
+    public void WaterDoubleJump_RefiresOnlyOffItsCooldown_AndKeepsTheAirDoubleJump()
+    {
+        int cd = Frames(MovementConfig.Current.WaterDoubleJumpCooldown);
+        var s = new Swimmer(Pool(14), new Vector2(20 * T + 8f, 12 * T));
+        s.Step(Idle, 10).Step(Space, 1);
+        Assert.Equal(nameof(WaterJumpState), s.State);
+        Assert.Equal(WaterJumpKind.DoubleJump, s.P.CurrentMoveVars.WaterJumpKind);
+        Assert.False(s.P.Abilities.HasDoubleJumped);
+
+        s.Step(Idle, cd / 2).Step(Space, 1);
+        Assert.NotEqual(nameof(WaterJumpState), s.State);     // still cooling down
+
+        s.Step(Idle, cd).Step(Space, 1);
+        Assert.Equal(nameof(WaterJumpState), s.State);         // ready again
+        Assert.Equal(2, s.Count(nameof(WaterJumpState)));
+    }
+
+    [Fact]
+    public void WadingBelowEntrySubmersion_JumpsLikeOnDryLand()
+    {
+        // A 1-deep channel of still water with one flowing cell on top at its left end:
+        // standing at the edge of that cell grazes the water, shallower than swimming.
+        var sb = new StringBuilder();
+        for (int y = 0; y < 9; y++) sb.Append(new string('.', 40)).Append('\n');
+        sb.Append("XXXXXXXXXX").Append(new string('.', 20)).Append("XXXXXXXXXX\n");
+        sb.Append("XXXXXXXXXX").Append(new string('~', 20)).Append("XXXXXXXXXX\n");
+        sb.Append(new string('X', 40)).Append('\n');
+        var c = AsciiTerrain.FromAscii(sb.ToString());
+        c.SetCellFluid(10, 9, Fluid.SourceCell);
+        for (int i = 0; i < 400; i++) c.TickSprouts(Simulation.FixedDt);
+
+        var s = new Swimmer(c, new Vector2(12 * T, 11 * T - SimRunner.StandRest));
+        s.Step(Idle, 30);
+        float sub = s.Fluid.Submersion;
+        Assert.True(sub > 0f && sub < SwimmingState.EntrySubmersion, $"fixture must wade, sub={sub}");
+        s.Step(Space, 5);
+        Assert.Contains(nameof(JumpingState), s.States);
+        Assert.DoesNotContain(nameof(WaterJumpState), s.States);
+    }
+
+    [Fact]
+    public void ShiftDash_RunsItsFullCourseAlongTheLakebed_AndAimsDown()
+    {
+        int DashFrames(Swimmer s)
+        {
+            int n = 0;
+            for (int i = s.States.Count - 1; i >= 0 && s.States[i] == nameof(DashState); i--) n++;
+            return n;
+        }
+
+        // Mid-water reference dash.
+        var open = new Swimmer(Pool(14), new Vector2(17 * T + 8f, 12 * T));
+        open.Step(Idle, 10).Step(Dash, 1);
+        Assert.Equal(nameof(DashState), open.State);
+        while (open.State == nameof(DashState)) open.Step(Idle);
+        int openFrames = CountRun(open.States, nameof(DashState));
+
+        // Along the bed: the dash must not be cut short by the floor.
+        var bed = new Swimmer(Pool(6), new Vector2(16 * T + 8f, 10 * T));
+        bed.Step(new PlayerInput { Down = true }, 90);
+        bed.Aim = new Vector2(1f, 0.2f);
+        bed.Step(Dash, 1);
+        Assert.Equal(nameof(DashState), bed.State);
+        while (bed.State == nameof(DashState)) bed.Step(Idle);
+        Assert.Equal(openFrames, CountRun(bed.States, nameof(DashState)));
+
+        // Aimed down from mid-water: the burst goes down (no take-off clamp).
+        var down = new Swimmer(Pool(14), new Vector2(20 * T + 8f, 10 * T));
+        down.Aim = Vector2.Normalize(new Vector2(0.3f, 1f));
+        down.Step(Idle, 10).Step(Dash, 1).Step(Idle, 3);
+        Assert.Equal(nameof(DashState), down.State);
+        Assert.True(down.P.Body.Velocity.Y > 0f, "a down-aimed water dash goes down");
+    }
+
+    private static int CountRun(List<string> states, string state)
+    {
+        int n = 0;
+        foreach (var st in states) if (st == state) n++;
+        return n;
+    }
+
+    [Fact]
+    public void ShiftDash_InWater_WaitsOutItsCooldown()
+    {
+        int cd = Frames(MovementConfig.Current.WaterDashCooldown);
+        var s = new Swimmer(Pool(14), new Vector2(17 * T + 8f, 12 * T));
+        s.Step(Idle, 10).Step(Dash, 1);
+        Assert.Equal(nameof(DashState), s.State);
+        while (s.State == nameof(DashState)) s.Step(Idle);
+        Assert.Equal(nameof(SwimmingState), s.State);
+
+        s.Aim = new Vector2(-1f, 0f);
+        s.Step(Dash, 1);
+        Assert.NotEqual(nameof(DashState), s.State);    // still cooling down
+
+        s.Step(Idle, cd).Step(Dash, 1);
+        Assert.Equal(nameof(DashState), s.State);
+    }
+
+    [Fact]
+    public void Swimming_IsSlowerThanMovingOnLand()
+    {
+        var water = new Swimmer(Pool(8), new Vector2(15 * T + 8f, 10 * T));
+        water.Step(new PlayerInput { Right = true }, 90);
+
+        var land = new Swimmer(Pool(8), new Vector2(3 * T, 6 * T - SimRunner.StandRest));
+        land.Step(Idle, 5).Step(new PlayerInput { Right = true }, 60);
+
+        Assert.True(water.P.Body.Velocity.X < land.P.Body.Velocity.X,
+            $"swim {water.P.Body.Velocity.X} vs land {land.P.Body.Velocity.X}");
+    }
+
+    [Fact]
+    public void LooseObjects_StillSinkInWater()
+    {
+        var c = Pool(8);
+        var body = new PhysicsBody(Polygon.CreateRegular(4f, 6), new Vector2(20 * T, 8 * T));
+        var list = new List<PhysicsBody> { body };
+        float y0 = body.Position.Y;
+        for (int i = 0; i < 60; i++)
+        {
+            FluidForces.Apply(list, c, Simulation.FixedDt, Simulation.Gravity);
+            LaunchSystem.StepSwept(list, c, Simulation.FixedDt, Simulation.Gravity);
+        }
+        Assert.True(body.Position.Y > y0 + T, "a standard body is less buoyant than a swimmer");
+    }
+
+    [Fact]
+    public void SwimmingWaterJumpsAndDashes_ReplayBitForBit_AcrossASnapshotRestore()
+    {
+        var sim = new Simulation(Pool(14), new Vector2(20 * T + 8f, 12 * T));
+        int cdJump = Frames(MovementConfig.Current.WaterDoubleJumpCooldown);
+
+        // Swim, water-jump, dash; snapshot while both cooldowns run; then press both
+        // again before and after they expire, so a cooldown lost on restore diverges.
+        PlayerInput At(int f) => new()
+        {
+            Right  = f % 90 < 40,
+            Up     = f % 70 > 50,
+            Space  = f % 23 < 2,
+            Shift  = f % 46 < 2 && f > 15,
+            MouseWorldPosition = sim.Player.Body.Position + new Vector2(50f, 20f),
+        };
+
+        const int K = 40, N = 40 + 160;
+        for (int f = 0; f < K; f++) sim.Step(At(f));
+        Assert.True(sim.Player.Abilities.WaterDoubleJumpReadyFrame > 0, "the script must have water-jumped");
+        var snap = sim.Snapshot();
+
+        var live = new List<string>();
+        for (int f = K; f < N; f++) { sim.Step(At(f)); live.Add(Probe(sim)); }
+        sim.Restore(snap);
+        for (int f = K, i = 0; f < N; f++, i++)
+        {
+            sim.Step(At(f));
+            Assert.True(live[i] == Probe(sim), $"diverged at frame {f}: {live[i]} vs {Probe(sim)}");
+        }
+    }
+
+    private static string Probe(Simulation sim)
+    {
+        var p = sim.Player;
+        return $"{BitConverter.SingleToInt32Bits(p.Body.Position.X)},{BitConverter.SingleToInt32Bits(p.Body.Position.Y)}," +
+               $"{BitConverter.SingleToInt32Bits(p.Body.Velocity.X)},{BitConverter.SingleToInt32Bits(p.Body.Velocity.Y)}," +
+               $"{p.CurrentStateName},{p.Abilities.WaterDoubleJumpReadyFrame},{p.Abilities.WaterDashReadyFrame},{p.Abilities.HasDashed}";
+    }
+}

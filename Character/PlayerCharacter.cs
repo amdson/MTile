@@ -719,6 +719,7 @@ public class PlayerCharacter : IHittable
         _stateRegistry.Add(new StandingState());
         _stateRegistry.Add(new CrouchedState());
         _stateRegistry.Add(new SwimmingState());
+        _stateRegistry.Add(new WaterJumpState());
         _stateRegistry.Add(new TerrainCarriedState());
         _stateRegistry.Add(new JumpingState());
         _stateRegistry.Add(new RunningJumpState());
@@ -1013,7 +1014,10 @@ public class PlayerCharacter : IHittable
         // ground, water, a wall slide, a ledge hang — the same surfaces that refresh the
         // double jump (those reset it inside the movement states, which must not
         // know about actions, so the dash's refresh lives here).
-        if (IsGrounded || _currentState is WallSlidingState or LedgeGrabState or SwimmingState)
+        // In water the refresh waits out the water dash cooldown (DashState stamps it).
+        if (IsGrounded || _currentState is WallSlidingState or LedgeGrabState)
+            _abilities.HasDashed = false;
+        else if (_currentState is SwimmingState && _frame >= _abilities.WaterDashReadyFrame)
             _abilities.HasDashed = false;
 
         // The resource layer (Plans/MOVEMENT_RESOURCE_MODEL.md §3.2/§3.3): a
@@ -1194,7 +1198,13 @@ public class PlayerCharacter : IHittable
         float gravityScale = ctx.Modifiers.GravityScale;
         var fluid = ctx.Fluid;
         if (fluid.InWater)
-            gravityScale *= MathF.Max(0f, 1f - MovementConfig.Current.WaterBuoyancy * fluid.Submersion);
+        {
+            // Neutral hover from WaterNeutralSubmersion down; gravity ramps back in above
+            // it, so an idle swimmer settles head-out at the waterline.
+            var wc = MovementConfig.Current;
+            float buoyFrac = Math.Clamp(fluid.Submersion / MathF.Max(wc.WaterNeutralSubmersion, 1e-3f), 0f, 1f);
+            gravityScale *= MathF.Max(0f, 1f - wc.WaterBuoyancy * buoyFrac);
+        }
         if (Body.Velocity.Y > 0f && fluid.Submersion < 0.25f
             && !ctx.TryGetGround(out _) && !SurfaceAttached(_currentState))
             gravityScale *= MovementConfig.Current.FallGravityScale;
@@ -1306,6 +1316,7 @@ public class PlayerCharacter : IHittable
     // Per-activation action vars, exposed read-only so the renderer can pass them
     // into CurrentAction.Draw (which now reads its sim state from ActionVars).
     public ActionVars CurrentActionVars => _actionVars;
+    public MovementVars CurrentMoveVars => _moveVars;
     public string CurrentActionName => _currentAction?.GetType().Name ?? "None";
     // Read-only exposure of intent-direction for debug overlays. Movement code reads
     // from _abilities directly; this exists so Game1 can render a facing indicator.

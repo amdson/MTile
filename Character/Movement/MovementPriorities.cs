@@ -44,9 +44,10 @@ public static class MovementPriorities
     public const int CrouchedActive   = 15;
     public const int CrouchedPassive  = 15;
     // Swimming: active while meaningfully submerged in water (SwimmingState). Above the
-    // dry-land free/ground states so being submerged switches cleanly to water controls,
-    // while below WallSlide/Dropdown/TerrainCarried/Stun/Climb/Jumps/Dash so deliberate
-    // exits (surface jumps, ledge grabs, mantles, dashes) and combat reactions still win.
+    // dry-land free/ground states so being submerged switches cleanly to water controls
+    // (an underwater floor never walks). WallSlide/Dropdown and the dry jumps are kept
+    // out by SwimmingState.Suppresses; ledge grabs, mantles, dashes and combat reactions
+    // still win by priority.
     public const int SwimmingActive   = 18;
     public const int SwimmingPassive  = 18;
     public const int WallSlideActive  = 20;
@@ -148,6 +149,14 @@ public static class MovementPriorities
     // source (ground, stair tread, or gripped corner — JumpingState.HasLaunchSource).
     public const int DoubleJumpActive  = 60;
     public const int DoubleJumpPassive = 40;
+
+    // WaterJump (SwimmingState.cs): Space while swimming — floor push-off, bank hop, or
+    // the cooldown-gated water double jump. Passive 41 outbids Swimming (18) and only
+    // bids out of SwimmingState, so it never steals a dry jump; it stays below Dash's
+    // 56 so Shift+Space still dashes. Active 48 holds it through its short, time-bounded
+    // hold window.
+    public const int WaterJumpActive  = 48;
+    public const int WaterJumpPassive = 41;
 
     // Air dash (DashState): the Shift+Space chord. Passive 56 clears every launch's
     // Active (Jump 50 … RunningJump/LedgeJump 55), so the chord fires out of any jump —

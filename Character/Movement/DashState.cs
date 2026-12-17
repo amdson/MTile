@@ -9,7 +9,9 @@ namespace MTile;
 // BurstSpeed with gravity cancelled and the ambient corrector off; then it hands the
 // body ExitCarry of that speed and runs ordinary air control through the tail, without
 // braking the carry down to the air speed cap. Once per airtime: abilities.HasDashed,
-// refreshed by PlayerCharacter on ground / wall slide / ledge hang.
+// refreshed by PlayerCharacter on ground / wall slide / ledge hang, and in water once
+// WaterDashCooldown has passed (a dash started in water stamps it). In water the burst
+// aims anywhere and does not end on the lakebed; FluidForces' drag slows it.
 //
 // A MOVEMENT state, not an action, so the action FSM runs on top of it: DashSlash (a
 // click during the dash) and its end-lag never shorten the burst. Like every movement
@@ -78,7 +80,9 @@ public class DashState : MovementState
             return false;
         // Touching down after the launch ends it — a down-dash into the floor shouldn't
         // keep pressing the body into it.
-        if (vars.TimeInState > 2f * ctx.Dt && ctx.TryGetGround(out _) && ctx.Body.Velocity.Y >= 0f)
+        // Not in water: a swimmer dashing along the lakebed keeps going.
+        if (vars.TimeInState > 2f * ctx.Dt && ctx.Fluid.Submersion < SwimmingState.EntrySubmersion
+            && ctx.TryGetGround(out _) && ctx.Body.Velocity.Y >= 0f)
             return false;
         return true;
     }
@@ -93,11 +97,16 @@ public class DashState : MovementState
         // once Shift comes up.
         ctx.Intents.Consume(IntentType.Jump, ctx.CurrentFrame, ctx.JumpBufferFrames);
         abilities.HasDashed = true;
+        var cfg = MovementConfig.Current;
+        bool submerged = ctx.Fluid.Submersion >= SwimmingState.ExitSubmersion;
+        if (submerged)
+            abilities.WaterDashReadyFrame = ctx.CurrentFrame + SimFrames.FromSeconds(cfg.WaterDashCooldown, ctx.Dt);
 
         int facing = abilities.Facing == 0 ? 1 : abilities.Facing;
         Vector2 raw = ctx.Input.MouseWorldPosition - ctx.Body.Position;
         Vector2 dir = raw.LengthSquared() > 1e-6f ? Vector2.Normalize(raw) : new Vector2(facing, 0f);
-        if (ctx.TryGetGround(out _) && dir.Y > -MinTakeoffRise)
+        if (ctx.Fluid.Submersion < SwimmingState.EntrySubmersion
+            && ctx.TryGetGround(out _) && dir.Y > -MinTakeoffRise)
         {
             float x = MathF.Sqrt(1f - MinTakeoffRise * MinTakeoffRise);
             dir = new Vector2(dir.X >= 0f ? x : -x, -MinTakeoffRise);
@@ -123,7 +132,10 @@ public class DashState : MovementState
         {
             // Hold the dash velocity outright and cancel gravity: nothing else steers
             // the body during the burst, the corrector included.
-            ctx.Body.Velocity     = vars.DashDir * BurstSpeed;
+            float speed = ctx.Fluid.Submersion >= SwimmingState.ExitSubmersion
+                ? BurstSpeed * MovementConfig.Current.WaterDashSpeedScale
+                : BurstSpeed;
+            ctx.Body.Velocity     = vars.DashDir * speed;
             ctx.Body.AppliedForce = -ctx.Gravity;
             ApplyAmbient(ctx, ref vars, FoldProfile.None);
             return;

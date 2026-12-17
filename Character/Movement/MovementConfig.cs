@@ -628,20 +628,43 @@ public class MovementConfig
     public float PlayerGrabbedDriftAccel    { get; set; } = 6000f;
 
     // Water physics & swimming (Physics/FluidForces.cs, Character/Movement/SwimmingState.cs).
-    // Minecraft-analogue feel: gentle sink when idle (Buoyancy < 1), viscous + quadratic drag
-    // that cushions falls, directional flow currents, Space/Up to swim up or hop onto a 1-tile
-    // shoreline bank, Down to dive.
-    public float WaterBuoyancy              { get; set; } = 0.82f;
-    public float WaterLinearDrag            { get; set; } = 4.5f;
-    public float WaterQuadraticDrag         { get; set; } = 0.04f;
-    public float WaterCurrentAccel          { get; set; } = 180f;
-    public float WaterSwimAccel             { get; set; } = 520f;
-    public float WaterMaxSwimSpeed          { get; set; } = 48f;
-    public float WaterSwimUpAccel           { get; set; } = 540f;
-    public float WaterMaxSwimUpSpeed        { get; set; } = 85f;
-    public float WaterDiveAccel             { get; set; } = 360f;
-    public float WaterMaxDiveSpeed          { get; set; } = 80f;
+    // A character hovers at neutral buoyancy once WaterNeutralSubmersion deep (gravity
+    // ramps back in above it, so an idle swimmer floats head-out); high drag and modest
+    // thrust make swimming sluggish. Up/Down/Left/Right swim; Space is a jump only
+    // (WaterJumpState: bank hop, floor push-off, or the cooldown-gated water double jump).
+    public float WaterBuoyancy              { get; set; } = 1.0f;
+    public float WaterNeutralSubmersion     { get; set; } = 0.70f;
+    // Buoyancy of non-character dynamic bodies (< 1: they sink gently).
+    public float WaterObjectBuoyancy        { get; set; } = 0.82f;
+    public float WaterLinearDrag            { get; set; } = 6.0f;
+    public float WaterQuadraticDrag         { get; set; } = 0.06f;
+    public float WaterCurrentAccel          { get; set; } = 160f;
+    public float WaterSwimAccel             { get; set; } = 230f;
+    public float WaterMaxSwimSpeed          { get; set; } = 42f;
+    public float WaterSwimUpAccel           { get; set; } = 250f;
+    public float WaterMaxSwimUpSpeed        { get; set; } = 46f;
+    public float WaterDiveAccel             { get; set; } = 220f;
+    public float WaterMaxDiveSpeed          { get; set; } = 46f;
+    // Bank hop: one-shot launch onto a 1-tile shoreline bank, plus a hold force while
+    // Space stays held (up to the max hold time).
     public float WaterSurfaceHopSpeed       { get; set; } = 155f;
+    public float WaterSurfaceHopHoldForce   { get; set; } = -600f;
+    public float WaterSurfaceHopMaxHoldTime { get; set; } = 0.12f;
+    // Floor push-off: Space with an underwater floor underfoot. No cooldown.
+    public float WaterFloorPushSpeed        { get; set; } = 155f;
+    public float WaterFloorPushHoldForce    { get; set; } = -420f;
+    public float WaterFloorPushHorizBoost   { get; set; } = 55f;
+    public float WaterFloorPushMaxHoldTime  { get; set; } = 0.13f;
+    // Water double jump: Space mid-water, gated by its own cooldown (not HasDoubleJumped).
+    public float WaterDoubleJumpSpeed       { get; set; } = 96f;
+    public float WaterDoubleJumpHoldForce   { get; set; } = -320f;
+    public float WaterDoubleJumpHorizScale  { get; set; } = 0.50f;
+    public float WaterDoubleJumpMaxHoldTime { get; set; } = 0.11f;
+    public float WaterDoubleJumpCooldown    { get; set; } = 0.95f;
+    // DashState in water: cooldown before HasDashed refreshes, and a burst-speed scale
+    // (drag already slows the burst).
+    public float WaterDashCooldown          { get; set; } = 0.85f;
+    public float WaterDashSpeedScale        { get; set; } = 1.0f;
 
     public float PeelWeight(TileType t) => t switch
     {

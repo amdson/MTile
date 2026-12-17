@@ -9,6 +9,11 @@ public class PlayerAbilityState
     // DashState spent this airtime. Refreshed by PlayerCharacter.Update on ground /
     // wall slide / ledge hang.
     public bool HasDashed;
+    // Water cooldowns, as the frame each becomes ready again. WaterJumpState's double
+    // jump stamps the first; a dash started in water stamps the second, and
+    // PlayerCharacter.Update only refreshes HasDashed in water once it has passed.
+    public int  WaterDoubleJumpReadyFrame;
+    public int  WaterDashReadyFrame;
     public bool JumpJustPressed;
     public bool UpJustPressed;
     public bool DownJustPressed;
@@ -73,6 +78,8 @@ public class PlayerAbilityState
         TimeInState     = o.TimeInState;
         HasDoubleJumped = o.HasDoubleJumped;
         HasDashed       = o.HasDashed;
+        WaterDoubleJumpReadyFrame = o.WaterDoubleJumpReadyFrame;
+        WaterDashReadyFrame       = o.WaterDashReadyFrame;
         JumpJustPressed = o.JumpJustPressed;
         UpJustPressed   = o.UpJustPressed;
         DownJustPressed = o.DownJustPressed;
