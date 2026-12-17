@@ -15,11 +15,16 @@ namespace MTile;
 //
 // Edits go through ChunkMap.EditorSetCell: instant Solid/Empty, no support rule, no
 // sprouting, no break events. Hardened and Root are paintable here even though no
-// player verb can place them — levels use them.
+// player verb can place them — levels use them. So is natural Wood.
+//
+// Layers (Plans/TODO_GROUP_D_PLAN.md D3): a material stamps on its own layer (Wood -1,
+// Leaves +1, the rest mid), so painting dirt over a trunk stacks the two. Erasing peels
+// one layer per cell per stroke, top first (+1, mid, -1), then the water; a second
+// stroke takes the next one. Undo puts back every layer the stroke touched.
 public sealed class CreativeMode
 {
     public bool Active { get; private set; }
-    public TileType Material { get; private set; } = TileType.Stone;
+    public TileType Material { get; internal set; } = TileType.Stone;
     public bool PaintWater { get; private set; }
     public int Brush { get; private set; } = 1;     // odd square side, in cells
     public int UnsavedEdits { get; private set; }
@@ -34,10 +39,15 @@ public sealed class CreativeMode
     private const float PanSpeed = 700f;            // screen px/s; divided by zoom
     private const float MinZoom = 0.25f, MaxZoom = 6f;
 
-    private readonly record struct Edit(int Gtx, int Gty, TileState State, TileType Type, byte Fluid);
+    // A cell as it was before the stroke first touched it: every layer plus the fluid.
+    private readonly record struct Edit(int Gtx, int Gty,
+                                        TileState Mid, TileType MidType,
+                                        TileState Back, TileType BackType,
+                                        TileState Front, TileType FrontType, byte Fluid);
     private readonly List<List<Edit>> _undo = new();
     private List<Edit> _stroke;
     private readonly HashSet<(int, int)> _strokeCells = new();
+    private readonly HashSet<(int, int)> _peeledCells = new();   // erased once this stroke
     private (int x, int y)? _lastCell;
 
     private KeyboardState _prevKeys;
@@ -115,7 +125,7 @@ public sealed class CreativeMode
         bool erase = m.RightButton == ButtonState.Pressed;
         if (paint || erase)
         {
-            if (_stroke == null) { _stroke = new List<Edit>(); _strokeCells.Clear(); _lastCell = null; }
+            BeginStroke();
             // Walk from last frame's cell so a fast drag leaves a line, not dots.
             var from = _lastCell ?? _hover;
             int steps = Math.Max(Math.Abs(_hover.x - from.x), Math.Abs(_hover.y - from.y));
@@ -134,15 +144,25 @@ public sealed class CreativeMode
         _prevMouse = m;
     }
 
-    private void Stamp(ChunkMap map, int cx, int cy, bool paint)
+    internal void BeginStroke()
     {
+        if (_stroke != null) return;
+        _stroke = new List<Edit>();
+        _strokeCells.Clear();
+        _peeledCells.Clear();
+        _lastCell = null;
+    }
+
+    // One brush stamp centred on (cx, cy), inside the current stroke.
+    internal void Stamp(ChunkMap map, int cx, int cy, bool paint)
+    {
+        BeginStroke();
         int r = Brush / 2;
         for (int x = cx - r; x <= cx + r; x++)
             for (int y = cy - r; y <= cy + r; y++)
             {
-                var prevState = map.GetCellState(x, y) == TileState.Solid ? TileState.Solid : TileState.Empty;
-                var prevType  = map.GetCellType(x, y);
-                byte prevFluid = map.GetCellFluid(x, y);
+                if (!paint && _peeledCells.Contains((x, y))) continue;
+                var before = Capture(map, x, y);
                 bool changed;
                 if (paint)
                 {
@@ -152,23 +172,34 @@ public sealed class CreativeMode
                 }
                 else
                 {
-                    changed  = map.EditorSetCell(x, y, TileState.Empty, Material);
-                    changed |= map.EditorSetFluid(x, y, Fluid.None);
+                    changed = map.EditorEraseTop(x, y) || map.EditorSetFluid(x, y, Fluid.None);
+                    if (changed) _peeledCells.Add((x, y));
                 }
                 if (!changed) continue;
-                if (_strokeCells.Add((x, y))) _stroke.Add(new Edit(x, y, prevState, prevType, prevFluid));
+                if (_strokeCells.Add((x, y))) _stroke.Add(before);
                 UnsavedEdits++;
             }
     }
 
-    private void EndStroke()
+    private static Edit Capture(ChunkMap map, int x, int y)
+    {
+        // Sprouts and spikes are sim state, not level data: they record as empty.
+        static TileState Kept(TileState s) => s == TileState.Solid ? TileState.Solid : TileState.Empty;
+        return new Edit(x, y,
+            Kept(map.GetCellState(x, y)), map.GetCellType(x, y),
+            Kept(map.GetCellState(x, y, TileZLayer.Background)), map.GetCellType(x, y, TileZLayer.Background),
+            Kept(map.GetCellState(x, y, TileZLayer.Foreground)), map.GetCellType(x, y, TileZLayer.Foreground),
+            map.GetCellFluid(x, y));
+    }
+
+    internal void EndStroke()
     {
         if (_stroke is { Count: > 0 }) _undo.Add(_stroke);
         _stroke = null;
         _lastCell = null;
     }
 
-    private void Undo(ChunkMap map)
+    internal void Undo(ChunkMap map)
     {
         EndStroke();
         if (_undo.Count == 0) return;
@@ -177,7 +208,9 @@ public sealed class CreativeMode
         for (int i = stroke.Count - 1; i >= 0; i--)
         {
             var e = stroke[i];
-            bool changed  = map.EditorSetCell(e.Gtx, e.Gty, e.State, e.Type);
+            bool changed  = map.EditorSetCell(e.Gtx, e.Gty, e.Mid,   e.MidType,   TileZLayer.Mid);
+            changed |= map.EditorSetCell(e.Gtx, e.Gty, e.Back,  e.BackType,  TileZLayer.Background);
+            changed |= map.EditorSetCell(e.Gtx, e.Gty, e.Front, e.FrontType, TileZLayer.Foreground);
             changed |= map.EditorSetFluid(e.Gtx, e.Gty, e.Fluid);
             if (changed) UnsavedEdits++;
         }
@@ -230,7 +263,7 @@ public sealed class CreativeMode
         string matName = PaintWater ? "Water" : Material.ToString();
         string title = $"CREATIVE   {matName}   brush {Brush}x{Brush}   cell {_hover.x},{_hover.y}"
                      + (UnsavedEdits > 0 ? $"   {UnsavedEdits} unsaved" : "   saved");
-        const string help = "LMB paint  RMB erase  1-0 material  - water  [ ] brush  wheel zoom  WASD/MMB pan  "
+        const string help = "LMB paint  RMB peel top layer  1-0 material  - water  [ ] brush  wheel zoom  WASD/MMB pan  "
                           + "Ctrl+Z undo  T teleport  Ctrl+S save level  Tab play";
         var pos = new Vector2(MathF.Max(8f, (viewportWidth - font.MeasureString(help).X) / 2f), 8f);
         // Material swatches, the selected one outlined.

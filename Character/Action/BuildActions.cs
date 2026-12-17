@@ -612,15 +612,15 @@ public class BlockPlaceAction : ActionState
 
 internal static class BlockEruptionHelpers
 {
-    // True if the cell under the cursor is currently solid. Sprouting cells do
-    // NOT count — the move is for shoving *out of* committed terrain, not for
-    // chaining off your own growing sprouts.
+    // True if the cell under the cursor is currently solid on the layer the selected
+    // material builds on (TileTypes.DefaultZLayer). Sprouting cells do NOT count — the
+    // move is for shoving *out of* committed terrain, not for chaining off your own
+    // growing sprouts. Layered: a trunk (-1) or a leaf (+1) is not "in solid" for a mid
+    // material, so a dirt stroke over a tree paints mid blocks instead of charging.
     public static bool IsCursorInSolid(EnvironmentContext ctx)
     {
-        var p = ctx.Input.MouseWorldPosition;
-        int gtx = (int)MathF.Floor(p.X / Chunk.TileSize);
-        int gty = (int)MathF.Floor(p.Y / Chunk.TileSize);
-        return ctx.Chunks.GetCellState(gtx, gty) == TileState.Solid;
+        var (gtx, gty) = CursorCell(ctx);
+        return ctx.Chunks.GetCellState(gtx, gty, TileTypes.DefaultZLayer(ctx.ActiveBlockType)) == TileState.Solid;
     }
 
     public static (int gtx, int gty) CursorCell(EnvironmentContext ctx)

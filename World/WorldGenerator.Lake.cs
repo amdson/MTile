@@ -19,6 +19,17 @@ public sealed partial class WorldGenerator
     private const int CliffWidth    = 12;
     private const int ChannelLength = 5;    // source sits this many columns in from the cliff edge
 
+    // Does a tree trunk (roots included) anchored at column x reach into the columns the
+    // lake, cliff and steps rebuild? Forest slots there stay empty (WorldGenerator.Forest.cs):
+    // the carve would cut the tree in half, and the steps would bury its trunk.
+    private bool InLakeCarve(int x)
+    {
+        if (!_cfg.LakeFeature) return false;
+        int x0 = _cfg.LakeX;
+        int stairs1 = x0 + _cfg.LakeWidth - 1 + CliffWidth + _cfg.LakeFallHeight;
+        return x + 5 >= x0 && x - 2 <= stairs1;
+    }
+
     private void ApplyLakeFeature(Chunk chunk, int baseX, int baseY)
     {
         int x0 = _cfg.LakeX, x1 = x0 + _cfg.LakeWidth - 1;
@@ -54,6 +65,14 @@ public sealed partial class WorldGenerator
             {
                 int wy = baseY + ty;
                 ref var t = ref chunk.Tiles[tx, ty];
+                if (wx <= cliff1)
+                {
+                    // Lake and cliff columns are rebuilt from scratch: nothing a tree or
+                    // shrub put on the other layers survives here, so no trunk or leaf is
+                    // left hanging over the water or buried in the cliff.
+                    chunk.BackTiles[tx, ty]  = default;
+                    chunk.FrontTiles[tx, ty] = default;
+                }
                 if (wx <= x1)
                 {
                     // Lake column: sky, water, bed.
