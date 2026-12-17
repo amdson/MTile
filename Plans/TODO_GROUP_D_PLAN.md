@@ -552,3 +552,21 @@ Targeted edits in `Character/Movement/DashState.cs` & `Character/PlayerCharacter
   - `MTile.Probe` report (0 flags on both `biped` clips).
   - `MTile.Demo --strip` contact sheets (ask first if it opens a window) for `SwimTread` and `SwimStroke` (verifying visible forward lean, arms slightly forward, gentle cyclic arm/leg motion, smooth transition between hover and swim, and clean upper-body slash overlay).
   - `scripts/test-group.py animation movement combat terrain simcore` + DesktopGL (`MTile.sln`) + KNI/WASM (`MTile.Web.csproj -t:CoreCompile`) + `MTile.Demo` clean builds.
+
+---
+
+## Campaign status
+
+Integration branch: `todo-group-d` (worktree `.claude/worktrees/group-d`). Each parcel works on its own branch and worktree and is merged here after review.
+
+- [~] Phase 5 — swimming physics (`gd-swim`)
+- [~] Phase 6 — swim clips and `SwimDriver` (`gd-anim`)
+- [~] Phase 1 — z-layer data model, rollback, serialization (`gd-zdata`)
+- [~] Phase 3a — translucent leaf texture and atlas alpha (`gd-leaves`)
+- [ ] Phase 2 — layer combat, peeling, building, worldgen (after Phase 1)
+- [ ] Phase 3b — layer rendering and lighting (after Phase 1)
+- [ ] Phase 4 — z-friction and trunk states (after Phases 1 and 5)
+
+## Campaign log
+
+## Decisions needed
