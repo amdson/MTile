@@ -14,7 +14,7 @@
       "Image": "badger/arm_far.png",
       "OffsetX": 86,
       "OffsetY": 282,
-      "Tint": "#C8C8C8",
+      "Tint": "#B2BCC8",
       "Bones": [
         "arm_r_*"
       ]
@@ -24,7 +24,7 @@
       "Image": "badger/leg_far.png",
       "OffsetX": 161,
       "OffsetY": 384,
-      "Tint": "#C8C8C8",
+      "Tint": "#B2BCC8",
       "Bones": [
         "leg_r_*",
         "foot_r"

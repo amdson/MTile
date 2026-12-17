@@ -23,7 +23,7 @@
       "Image": "rabbit/leg_far.png",
       "OffsetX": 502,
       "OffsetY": 365,
-      "Tint": "#C8C8C8",
+      "Tint": "#B2BCC8",
       "Bones": [
         "leg_l_*",
         "foot_l"
@@ -54,7 +54,7 @@
       "Image": "rabbit/arm_far.png",
       "OffsetX": 476,
       "OffsetY": 284,
-      "Tint": "#C8C8C8",
+      "Tint": "#B2BCC8",
       "Bones": [
         "arm_l_*"
       ]

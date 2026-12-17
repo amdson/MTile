@@ -180,12 +180,66 @@ public sealed class GrassField
     // Tallest tuft, world px, at full growth and scale 1.
     private const float TuftHeight = 7f;
     // Back tufts per grassed cell.
-    private const int TuftsPerCell = 3;
+    internal const int TuftsPerCell = 3;
     // Tuft bases sit this far below the surface line, so they grow out of the turf wash.
     private const float TuftSink = 0.7f;
+    // Foreground-pass patch cadence and blade heights (Plans/GAMEPLAY_VISUAL_POLISH.md §6A.3):
+    // alternate normal and low patches every ~3 tiles so boots stay legible along the turf
+    // line while preserving the rear layer and TerrainBiome's shared biome density.
+    internal const int   FrontPatchTiles    = 3;
+    internal const float FrontNormalScale   = 0.6f;
+    internal const float FrontLowPatchScale = 0.42f;
+
+    // Deterministic patch alternation for the foreground tuft pass: pairs adjacent 3-tile
+    // patches and flips each pair's polarity with the cell hash, guaranteeing ~50% low patches
+    // without long barren runs or rigid grid alignment across elevations.
+    internal static bool IsLowFrontPatch(int gtx, int gty)
+    {
+        int patch = gtx >= 0
+            ? gtx / FrontPatchTiles
+            : (gtx - FrontPatchTiles + 1) / FrontPatchTiles;
+        int pair = patch >> 1;
+        uint pairFlip = Hash(pair, gty ^ 0x4C4F57) & 1u;
+        return ((patch ^ (int)pairFlip) & 1) != 0;
+    }
+
+    // Legacy front-pass cell test retained for comparison/testing (75% of cells).
+    internal static bool LegacyFrontCellHasTuft(int gtx, int gty) => (Hash(gtx, gty) & 3u) != 0u;
+
+    // Pure, headless-testable tuft layout for one grassed cell.
+    // Rear pass (front == false) is preserved unchanged (TuftsPerCell = 3, scale 1.0).
+    // Front pass (front == true) keeps ~67% of legacy front tufts (~60-70% target) and
+    // alternates low, shorter patches every few tiles so character boots remain clear.
+    internal static int CellTuftLayout(int gtx, int gty, bool front, out float heightScale)
+    {
+        if (!front)
+        {
+            heightScale = 1f;
+            return TuftsPerCell;
+        }
+        uint h = Hash(gtx, gty);
+        if ((h & 3u) == 0u)
+        {
+            heightScale = 0f;
+            return 0;
+        }
+        if (IsLowFrontPatch(gtx, gty))
+        {
+            if ((h & 3u) != 1u)
+            {
+                heightScale = 0f;
+                return 0;
+            }
+            heightScale = FrontLowPatchScale;
+            return 1;
+        }
+        heightScale = FrontNormalScale;
+        return 1;
+    }
 
     // Drawn tufts for the ink look. Back tufts (front: false) go down with the terrain;
-    // front tufts are a sparser, shorter set drawn after the characters.
+    // front tufts are a sparser, shorter set drawn after the characters, thinned with
+    // alternating low patches so boots stay readable.
     public void DrawTufts(SpriteBatch batch, GrassTuftSheet sheet, ChunkMap chunks, TerrainLightField light,
                           int minGtx, int minGty, int maxGtx, int maxGty, bool front,
                           Vector3? tuftTint = null, float density = 1f)
@@ -201,6 +255,9 @@ public sealed class GrassField
             if (!IsDirt(chunks, gtx, gty) || !Eligible(chunks, gtx, gty)) continue;
             if (chunks.Charge.IsCharged(gtx, gty)) continue;
 
+            int count = CellTuftLayout(gtx, gty, front, out float heightScale);
+            if (count == 0) continue;
+
             float g = kv.Value;
             // Lit like the air they stand in.
             float b = TerrainLightField.Brightness(light.LightAt(gtx, gty - 1))
@@ -208,7 +265,6 @@ public sealed class GrassField
             // Pulled toward the turf wash's green, so tufts and band read as one plant.
             var tint = new Color(baseTint.X * b, baseTint.Y * b, baseTint.Z * b, 1f);
             uint h = Hash(gtx, gty);
-            int count = front ? ((h & 3) == 0 ? 0 : 1) : TuftsPerCell;
             for (int i = 0; i < count; i++)
             {
                 uint hi = Hash((int)h + i * 7919 + (front ? 104729 : 0), i);
@@ -216,7 +272,7 @@ public sealed class GrassField
                 if (density < 1f && ((hi >> 24) & 0xFF) / 255f >= density) continue;
                 var src = sheet.Tufts[(int)(hi % (uint)sheet.Tufts.Length)];
                 float r1 = ((hi >> 8) & 0xFF) / 255f, r2 = ((hi >> 16) & 0xFF) / 255f;
-                float scale = unit * (0.75f + 0.5f * r1) * (0.35f + 0.65f * g) * (front ? 0.6f : 1f);
+                float scale = unit * (0.75f + 0.5f * r1) * (0.35f + 0.65f * g) * heightScale;
                 float cx = gtx * T + (i + 0.15f + 0.7f * r2) / count * T;
                 batch.Draw(sheet.Texture, new Vector2(cx, gty * T + TuftSink + (front ? 0.6f : 0f)), src, tint, 0f,
                     new Vector2(src.Width * 0.5f, src.Height), scale,

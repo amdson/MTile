@@ -297,7 +297,8 @@ def moss_stone():
     rgb = speckle(rgb, 208, (70, 64, 60), density=0.02, alpha=0.4)
     rgb = watercolour(rgb, 209)
     line = cracks(edge, 210, width=1.5, breaks=0.22)
-    rgb = mix(rgb, col(SEPIA), line * 0.62)
+    # Keep intact stone seams soft so fresh damage fractures and exposed silhouettes read sharply.
+    rgb = mix(rgb, col(SEPIA), line * 0.30)
     return rgb
 
 
@@ -500,7 +501,8 @@ def basalt():
     rgb = speckle(rgb, 1207, (150, 144, 150), density=0.025, size=0.7, alpha=0.4)
     rgb = watercolour(rgb, 1208)
     line = cracks(edge, 1209, width=1.4, breaks=0.12)
-    rgb = mix(rgb, col((30, 24, 28)), line * 0.7)
+    # Softened interior joints preserve columnar basalt character without mimicking active damage.
+    rgb = mix(rgb, col((30, 24, 28)), line * 0.40)
     rgb = mix(rgb, col((134, 124, 128)), (1 - smooth(1.2, 3.2, np.roll(edge, 2, 1))) * (1 - line) * 0.12)
     return rgb
 

@@ -290,11 +290,107 @@ public class BlockPaintAction : ActionState
         m.MaxAirSpeed  *= 0.85f;
     }
 
+    // §6 palette swatches for the world-space build brush (Plans/GAMEPLAY_VISUAL_POLISH.md §6C.2).
+    private static readonly Color BrushInk       = new(0x38, 0x2C, 0x24);  // Warm ink backing
+    private static readonly Color BrushLinen     = new(0xE5, 0xD6, 0xAE);  // Linen highlight
+    private static readonly Color BrushHoney     = new(0xD9, 0x9E, 0x39);  // Honey stored/paint accent
+    private static readonly Color BrushHoneyDim  = new(168, 132, 76);      // Pre-threshold charge accent
+    private static readonly Color BrushSpike     = new(186, 224, 242);     // Cool thorn/crystal-mode accent
+    private static readonly Color BrushSpikeDim  = new(134, 166, 186);     // Pre-threshold spike charge accent
+
+    private const float BrushCornerInset  = 0.5f;
+    private const float BrushCornerArm    = 2.4f;
+    private const float BrushRingRadius   = 2.4f;
+    private const float BrushChargeRadius = 2.1f;
+    private const float BrushArmedRadius  = 2.9f;
+    private const float BrushInkThickness = 1.6f;
+    private const int   BrushRingSegments = 12;
+
+    // Hold duration inside terrain at which BuildMeters.EruptMove crosses EruptMinToFire.
+    internal const float EruptThresholdSeconds =
+        ChargeDelay + BuildMeters.ChargeRampSeconds * (BuildMeters.EruptMinToFire / BuildMeters.EruptMax);
+
+    internal static (int gtx, int gty) TargetCell(Vector2 ballPos)
+        => ((int)MathF.Floor(ballPos.X / Chunk.TileSize),
+            (int)MathF.Floor(ballPos.Y / Chunk.TileSize));
+
+    internal static bool IsChargePastThreshold(in ActionVars vars)
+        => vars.ChargeGesture && vars.TimeInState >= EruptThresholdSeconds;
+
+    // Emit four short open L-brackets hugging the discrete tile cell's corners so the
+    // affected tile reads cleanly without obscuring the material inside it.
+    private static void EmitOpenCellCorners(TelegraphList t, int gtx, int gty,
+                                            Color color, float thickness)
+    {
+        float left   = gtx * Chunk.TileSize + BrushCornerInset;
+        float top    = gty * Chunk.TileSize + BrushCornerInset;
+        float right  = (gtx + 1) * Chunk.TileSize - BrushCornerInset;
+        float bottom = (gty + 1) * Chunk.TileSize - BrushCornerInset;
+        float ext    = thickness * 0.5f;   // miter corner overlap so both arms meet cleanly
+
+        // Top-left
+        t.Line(new Vector2(left - ext, top), new Vector2(left + BrushCornerArm, top), color, thickness);
+        t.Line(new Vector2(left, top - ext), new Vector2(left, top + BrushCornerArm), color, thickness);
+        // Top-right
+        t.Line(new Vector2(right + ext, top), new Vector2(right - BrushCornerArm, top), color, thickness);
+        t.Line(new Vector2(right, top - ext), new Vector2(right, top + BrushCornerArm), color, thickness);
+        // Bottom-left
+        t.Line(new Vector2(left - ext, bottom), new Vector2(left + BrushCornerArm, bottom), color, thickness);
+        t.Line(new Vector2(left, bottom + ext), new Vector2(left, bottom - BrushCornerArm), color, thickness);
+        // Bottom-right
+        t.Line(new Vector2(right + ext, bottom), new Vector2(right - BrushCornerArm, bottom), color, thickness);
+        t.Line(new Vector2(right, bottom + ext), new Vector2(right, bottom - BrushCornerArm), color, thickness);
+    }
+
+    // Four tiny outward cardinal ticks around the hollow brush ring — distinguishes spike
+    // mode and release-armed eruption holds even in grayscale without filling the center.
+    private static void EmitCardinalTicks(TelegraphList t, Vector2 center, float innerR, float outerR,
+                                          Color color, float thickness)
+    {
+        t.Line(new Vector2(center.X, center.Y - innerR), new Vector2(center.X, center.Y - outerR), color, thickness);
+        t.Line(new Vector2(center.X, center.Y + innerR), new Vector2(center.X, center.Y + outerR), color, thickness);
+        t.Line(new Vector2(center.X - innerR, center.Y), new Vector2(center.X - outerR, center.Y), color, thickness);
+        t.Line(new Vector2(center.X + innerR, center.Y), new Vector2(center.X + outerR, center.Y), color, thickness);
+    }
+
     public override void Telegraph(TelegraphList t, PhysicsBody body, in ActionVars vars)
     {
-        // The ball, plus a bright core, so the lag behind the cursor is legible.
-        t.Rect(vars.BallPos, 7f, vars.SpikeMode ? new Color(200, 235, 255) : new Color(230, 200, 140));
-        t.Rect(vars.BallPos, 3f, Color.White);
+        bool spike       = vars.SpikeMode;
+        bool charging    = vars.ChargeGesture;
+        bool armed       = IsChargePastThreshold(in vars);
+        bool fastRelease = armed && vars.BallVel.LengthSquared() >= EruptReleaseSpeed * EruptReleaseSpeed;
+
+        Color inkBack = BrushInk * 0.88f;
+        Color cornerAccent = spike
+            ? (charging && !armed ? BrushSpikeDim : BrushSpike)
+            : (armed ? BrushHoney : BrushLinen);
+        Color ringAccent = spike
+            ? (fastRelease ? Color.Lerp(BrushSpike, Color.White, 0.65f)
+               : charging && !armed ? BrushSpikeDim : BrushSpike)
+            : (fastRelease ? Color.Lerp(BrushHoney, Color.White, 0.72f)
+               : armed ? Color.Lerp(BrushHoney, BrushLinen, 0.55f)
+               : charging ? BrushHoneyDim : BrushHoney);
+
+        // 1. Open tile-aligned corner brackets around the discrete cell beneath the lagging
+        //    brush so players see which tile will change without covering its material.
+        var (gtx, gty) = TargetCell(vars.BallPos);
+        EmitOpenCellCorners(t, gtx, gty, inkBack, BrushInkThickness);
+        EmitOpenCellCorners(t, gtx, gty, cornerAccent, 1.0f);
+
+        // 2. Small hollow ring at vars.BallPos (continuously smoothed — never snapped to the
+        //    raw pointer), backed in warm ink so it reads across both dark bark and bright sky.
+        float radius = armed ? BrushArmedRadius : (charging ? BrushChargeRadius : BrushRingRadius);
+        t.Ring(vars.BallPos, radius, inkBack, BrushRingSegments, BrushInkThickness);
+        t.Ring(vars.BallPos, radius, ringAccent, BrushRingSegments, 1.0f);
+
+        // Short outward cardinal barbs mark spike/thorn mode and release-armed eruption holds.
+        if (spike || armed)
+        {
+            float tickOut = radius + (fastRelease ? 1.5f : 1.1f);
+            EmitCardinalTicks(t, vars.BallPos, radius + 0.25f, tickOut, inkBack, BrushInkThickness);
+            EmitCardinalTicks(t, vars.BallPos, radius + 0.25f, tickOut,
+                              fastRelease ? Color.White : ringAccent, 1.0f);
+        }
     }
 }
 
