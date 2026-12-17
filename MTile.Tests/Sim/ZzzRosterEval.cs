@@ -79,6 +79,18 @@ public class ZzzRosterEval(ITestOutputHelper output)
         MaterialStrengths.Load(Path.Combine(root, "configs", "material_strengths.json"));
     }
 
+    // Back to the code defaults the rest of the suite runs on. Every loader overlays its
+    // file on the defaults, so an empty object is a reset.
+    public static void RestoreDefaultConfigs()
+    {
+        string empty = Path.GetTempFileName();
+        File.WriteAllText(empty, "{}");
+        MovementConfig.Load(empty);
+        ImpactProfiles.Load(empty);
+        MaterialStrengths.Load(empty);
+        File.Delete(empty);
+    }
+
     [Fact]
     public void Run()
     {

@@ -16,8 +16,23 @@ namespace MTile.Tests.Sim;
 // every button, then replayed as plain data, so any difference is a sim or netcode bug.
 // NET_SOAK_FRAMES / NET_SOAK_SEEDS / NET_SOAK_STAGES lengthen the run (default: quick).
 [Collection("NetSoak")]
-public class NetSoakTests(ITestOutputHelper output)
+public class NetSoakTests(ITestOutputHelper output) : IDisposable
 {
+    // Fights() loads the shipped configs, which are process-wide.
+    public void Dispose() => ZzzRosterEval.RestoreDefaultConfigs();
+
+    [Fact]
+    public void ShippedConfigs_AreUndoneAfterASoak()
+    {
+        float stone = MaterialStrengths.MaxHPFor(TileType.Stone);
+        bool parkour = MovementConfig.Current.ParkourEnabled;
+        ZzzRosterEval.LoadShippedConfigs();
+        Assert.NotEqual(stone, MaterialStrengths.MaxHPFor(TileType.Stone));
+        ZzzRosterEval.RestoreDefaultConfigs();
+        Assert.Equal(stone, MaterialStrengths.MaxHPFor(TileType.Stone));
+        Assert.Equal(parkour, MovementConfig.Current.ParkourEnabled);
+    }
+
     private static readonly int Frames = int.Parse(Environment.GetEnvironmentVariable("NET_SOAK_FRAMES") ?? "900");
     private static readonly int Seeds  = int.Parse(Environment.GetEnvironmentVariable("NET_SOAK_SEEDS") ?? "1");
     private static readonly string[] StageNames =

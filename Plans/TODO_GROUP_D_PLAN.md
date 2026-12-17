@@ -582,6 +582,7 @@ Integration branch: `todo-group-d` (worktree `.claude/worktrees/group-d`). Each 
 
 ## Campaign log
 
+- `NetSoakTests` now restores the default configs after each test. Before this it left the shipped tuning loaded, which was the only cause of 4 of the 9 simcore failures (CorrectorSnapshot x2, HoldRight_VaultOneBlock x2) and of the extra failures in multi-group runs. Simcore baseline with the fix: 5 failed. Combat baseline: 25 failed.
 - Phase 1 merged (4c9e9d7). Terrain group: same 29 failures as the base, by name. Snapshot, rollback, net soak and swimming tests: 249 passed. Not covered yet: a full `Simulation` rollback and a net soak with non-mid blocks present (Phase 2a adds them).
 - Phase 1 decisions beyond the plan: `AllowedOn` limits Wood to -1, Leaves to +1 and Spike to 0; a same-cell anchor is used only when there is no same-layer face, and moves to another solid layer before the sprout is cancelled; a `DamageCellStack` hit that reaches a mid spike knocks it off and continues; `EditorSetCell(Empty)` without a layer still means mid.
 - Test class names must match a term in `scripts/test-group.py`: use `Terrain...` for layer tests and add a term for trunk movement. The `TileZLayerTests` style names in section 5 match nothing.
