@@ -201,5 +201,15 @@
   "WaterDoubleJumpMaxHoldTime": 0.11,
   "WaterDoubleJumpCooldown": 0.95,
   "WaterDashCooldown": 0.85,
-  "WaterDashSpeedScale": 1.0
+  "WaterDashSpeedScale": 1.0,
+  "ZTrunkSlideTerminalSpeed": 32,
+  "ZTrunkSlideResponse": 10,
+  "ZTrunkClingDrag": 14,
+  "ZTrunkHorizontalDrag": 8,
+  "ZTrunkCenteringStiffness": 40,
+  "ZTrunkWallJumpVelX": 145,
+  "ZTrunkWallJumpVelY": -132,
+  "ZTrunkClimbJumpVelY": -138,
+  "ZTrunkClimbFollowGain": 6,
+  "ZTrunkJumpCooldown": 0.10
 }

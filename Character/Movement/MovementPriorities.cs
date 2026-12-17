@@ -58,6 +58,12 @@ public static class MovementPriorities
     public const int DropdownActive   = 20;
     public const int DropdownPassive  = 20;
 
+    // Trunk slide (ZClimbStates.cs): cling to / slide down a z = -1 trunk. Passive 20 like
+    // WallSlide, registered after it, so a real wall wins the entry tie. Active 19, one
+    // under WallSlide's Passive, so a real wall also takes over a slide already running.
+    public const int ZTrunkSlideActive  = 19;
+    public const int ZTrunkSlidePassive = 20;
+
     // Terrain-carried: the body is being displaced by growing terrain with a real
     // horizontal component (mass sweeping the player, not just a floor rising —
     // pure vertical lift stays Standing's). Environmental like Dropdown, one notch
@@ -144,6 +150,12 @@ public static class MovementPriorities
     // while the body stands on ground or a stair tread (JumpingState.HasGroundSource).
     public const int WallJumpActive   = 50;
     public const int WallJumpPassive  = 45;
+    // Trunk jump (ZClimbStates.cs): Space off a trunk slide. Passive 44 outbids the slide
+    // and DoubleJump (40), stays under WallJump (45, a real wall wins) and Dash (56), and
+    // under every launch's Active (50+), so it never cuts into a running jump. Active 50
+    // like WallJump.
+    public const int ZTrunkJumpActive  = 50;
+    public const int ZTrunkJumpPassive = 44;
     // DoubleJump never outbids a ground jump despite 40 > 30: it is not a rival bid at
     // all, because its precondition is the exact complement of JumpingState's launch
     // source (ground, stair tread, or gripped corner — JumpingState.HasLaunchSource).

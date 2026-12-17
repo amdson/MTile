@@ -952,6 +952,33 @@ public static class Effects
               new Vector2(-wallDir * (10f + R() * 20f), -vy * 0.2f), DustColor, 4f, 0.3f);
     }
 
+    public static readonly Color BarkColor = new(140, 110, 80);
+    public static readonly Color LeafColor = new(110, 165, 80);
+
+    // Bark dust while sliding down a z = -1 trunk: the trunk is behind the body, so the
+    // puffs come off the hands/body and drift up and out to either side.
+    public static void TrunkSlideDust(ParticleSystem ps, Vector2 pos, float vy)
+    {
+        Cloud(ps, pos + new Vector2(Rs() * 4f, Rs() * 3f),
+              new Vector2(Rs() * 18f, -vy * 0.2f), BarkColor, 4f, 0.3f);
+    }
+
+    // Kick off a trunk: a few bark puffs thrown opposite the launch.
+    public static void TrunkKickPuff(ParticleSystem ps, Vector2 pos, Vector2 vel)
+    {
+        var back = vel.LengthSquared() > 1e-3f ? -Vector2.Normalize(vel) : new Vector2(0f, 1f);
+        for (int i = 0; i < 5; i++)
+            Cloud(ps, pos + new Vector2(Rs() * 4f, Rs() * 4f),
+                  back * (20f + R() * 30f) + new Vector2(Rs() * 15f, 0f), BarkColor, 5f, 0.35f);
+    }
+
+    // Leaves brushed aside when moving through +1 foliage: a small green flutter.
+    public static void LeafRustle(ParticleSystem ps, Vector2 pos, Vector2 vel)
+    {
+        Cloud(ps, pos + new Vector2(Rs() * 6f, Rs() * 8f),
+              vel * 0.15f + new Vector2(Rs() * 15f, Rs() * 10f), LeafColor, 3f, 0.4f, drag: 2f);
+    }
+
     // Speed lines: thin white streaks spawned around the body that hang nearly still
     // in world space as the body leaves them behind, so they read as wind rushing past.
     // `strength` 0..1 from how far over the threshold speed the body is.

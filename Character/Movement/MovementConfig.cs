@@ -666,6 +666,23 @@ public class MovementConfig
     public float WaterDashCooldown          { get; set; } = 0.85f;
     public float WaterDashSpeedScale        { get; set; } = 1.0f;
 
+    // Tree trunks on z = -1 (Character/Movement/ZClimbStates.cs, D5). The slide clings
+    // with Up (vy braked to 0, never climbs), slides slowly when neutral or pressing toward
+    // the trunk, fast with Down (FastSlideTerminalSpeed). Rates are 1/s.
+    public float ZTrunkSlideTerminalSpeed   { get; set; } = 32f;
+    public float ZTrunkSlideResponse        { get; set; } = 10f;
+    public float ZTrunkClingDrag            { get; set; } = 14f;
+    public float ZTrunkHorizontalDrag       { get; set; } = 8f;
+    // Pull toward the trunk's center while clinging, px/s² per px.
+    public float ZTrunkCenteringStiffness   { get; set; } = 40f;
+    // Space off a trunk: a sideways kick in the held direction, or (Up / no direction)
+    // a vertical jump-climb steered toward the trunk above. Both hold like WallJump.
+    public float ZTrunkWallJumpVelX         { get; set; } = 145f;
+    public float ZTrunkWallJumpVelY         { get; set; } = -132f;
+    public float ZTrunkClimbJumpVelY        { get; set; } = -138f;
+    public float ZTrunkClimbFollowGain      { get; set; } = 6f;
+    public float ZTrunkJumpCooldown         { get; set; } = 0.10f;
+
     public float PeelWeight(TileType t) => t switch
     {
         TileType.Stone or TileType.Cobblestone or TileType.Brick

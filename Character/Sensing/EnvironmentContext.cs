@@ -245,6 +245,26 @@ public class EnvironmentContext
         }
     }
 
+    private bool _zProbed;
+    private Vector2 _zProbePos;
+    private ZOverlapSample _zOverlap;
+
+    // What the body overlaps on the -1 / +1 layers (trunks, leaves), cached per position
+    // within the frame like Fluid. Drives the trunk slide and trunk jump.
+    public ZOverlapSample ZOverlap
+    {
+        get
+        {
+            if (!_zProbed || _zProbePos != Body.Position)
+            {
+                _zOverlap = ZLayerForces.Sample(Body, Chunks);
+                _zProbePos = Body.Position;
+                _zProbed   = true;
+            }
+            return _zOverlap;
+        }
+    }
+
     // Floor: a standable surface under the body (C-space floor envelope), from
     // 2 px above the center down to the longer of leg reach and support reach
     // (the envelope is the highest surface in band, so anything in leg reach
@@ -330,6 +350,7 @@ public class EnvironmentContext
         _corridorMinus1 = null;
         _floorProbed = false;
         _fluidProbed = false;
+        _zProbed = false;
         _handCornerProbed = false;
         _wallsProbed = false;
         Facing = 0;

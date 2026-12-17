@@ -14,6 +14,11 @@ public class PlayerAbilityState
     // PlayerCharacter.Update only refreshes HasDashed in water once it has passed.
     public int  WaterDoubleJumpReadyFrame;
     public int  WaterDashReadyFrame;
+    // Trunk jump (ZClimbStates.cs): the frame the next one may fire (anti double trigger),
+    // and the last frame spent in ZTrunkSlideState (a jump pressed just after letting go
+    // still kicks off the trunk).
+    public int  ZTrunkJumpReadyFrame;
+    public int  ZTrunkSlideFrame = int.MinValue / 2;
     public bool JumpJustPressed;
     public bool UpJustPressed;
     public bool DownJustPressed;
@@ -80,6 +85,8 @@ public class PlayerAbilityState
         HasDashed       = o.HasDashed;
         WaterDoubleJumpReadyFrame = o.WaterDoubleJumpReadyFrame;
         WaterDashReadyFrame       = o.WaterDashReadyFrame;
+        ZTrunkJumpReadyFrame      = o.ZTrunkJumpReadyFrame;
+        ZTrunkSlideFrame          = o.ZTrunkSlideFrame;
         JumpJustPressed = o.JumpJustPressed;
         UpJustPressed   = o.UpJustPressed;
         DownJustPressed = o.DownJustPressed;
