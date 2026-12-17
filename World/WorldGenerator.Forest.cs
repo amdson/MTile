@@ -8,6 +8,7 @@ namespace MTile;
 // for every chunk whose bounding box overlaps a slot's feature footprint. Because adjacent
 // chunks derive the exact same TreeSpec / Bridge / Ruin for any overlapping slot, there are
 // never chunk-boundary seams and rollback regeneration is bit-for-bit deterministic.
+// Trees live off the mid plane: leaves on +1, wood on -1 (see the stamping helpers).
 public sealed partial class WorldGenerator
 {
     private const int ForestMaxRadius = 15;   // max horizontal reach of any tree or bridge from its slot
@@ -40,11 +41,16 @@ public sealed partial class WorldGenerator
         public bool IsTallTree => Kind is ForestSlotKind.Oak or ForestSlotKind.Giant or ForestSlotKind.Pine;
     }
 
+    // Extra slots evaluated on each side of the ones ForestMaxRadius says can reach a chunk.
+    // Tests raise it to check that the window misses nothing (a feature cut at a chunk
+    // border); the game never sets it.
+    internal int ForestSlotPad { get; init; } = 1;
+
     private void ApplyForestFeatures(Chunk chunk, int baseX, int baseY)
     {
         int spacing = Math.Max(10, _cfg.TreeSpacing);
-        int sMin = FloorDiv(baseX - ForestMaxRadius, spacing) - 1;
-        int sMax = FloorDiv(baseX + Chunk.Size - 1 + ForestMaxRadius, spacing) + 1;
+        int sMin = FloorDiv(baseX - ForestMaxRadius, spacing) - ForestSlotPad;
+        int sMax = FloorDiv(baseX + Chunk.Size - 1 + ForestMaxRadius, spacing) + ForestSlotPad;
 
         // Pass 1: mossy cobblestone ruins & low hillside shrubs (under canopies).
         for (int s = sMin; s <= sMax; s++)
@@ -55,7 +61,8 @@ public sealed partial class WorldGenerator
             StampUndergrowth(chunk, baseX, baseY, s, spacing);
         }
 
-        // Pass 2: foliage canopies (only into open air, so earth and ruins stay intact).
+        // Pass 2: foliage canopies on +1 (only in front of open air, so earth and ruins stay
+        // uncovered).
         for (int s = sMin; s <= sMax; s++)
         {
             var slot = EvalSlot(s, spacing);
@@ -63,8 +70,9 @@ public sealed partial class WorldGenerator
                 StampCanopy(chunk, baseX, baseY, in slot);
         }
 
-        // Pass 3: trunks, flared roots, and climbing boughs (overwrite leaves inside the crown
-        // and embed roots 2 tiles into surface soil so sloped trees never float).
+        // Pass 3: trunks, flared roots, and climbing boughs on -1. They sit behind the canopy
+        // inside the crown, and roots run 2 tiles down behind the soil so sloped trees never
+        // float, without cutting the ground.
         for (int s = sMin; s <= sMax; s++)
         {
             var slot = EvalSlot(s, spacing);
@@ -72,7 +80,8 @@ public sealed partial class WorldGenerator
                 StampTrunk(chunk, baseX, baseY, in slot);
         }
 
-        // Pass 4: elevated wooden plank treehouse decks & canopy bridges between adjacent tall trees.
+        // Pass 4: elevated wooden plank treehouse decks & canopy bridges between adjacent tall
+        // trees, on the mid plane (walkable); a plank clears the leaf in front of it.
         for (int s = sMin; s <= sMax; s++)
         {
             var slot = EvalSlot(s, spacing);
@@ -116,6 +125,10 @@ public sealed partial class WorldGenerator
         // so both players land on open grass while lush trees frame them immediately nearby.
         if ((x >= -2 && x <= 2) || (x >= 7 && x <= 11))
             return default;
+
+        // No tree stands where the lake feature carves the ground away: it would be cut in
+        // half, leaving a canopy hanging over nothing.
+        if (InLakeCarve(x)) return default;
 
         int baseY = SurfaceY(x);
         float elev = _cfg.GroundLevel - baseY;
@@ -200,8 +213,39 @@ public sealed partial class WorldGenerator
     }
 
     // ---- stamping helpers ------------------------------------------------------------
+    //
+    // Layers (Plans/TODO_GROUP_D_PLAN.md D1): foliage goes on +1 (FrontTiles), natural wood
+    // on -1 (BackTiles), everything walkable (planks, cobblestone) on the mid plane. Wood and
+    // leaves never touch chunk.Tiles, so the ground under and around a tree is exactly the
+    // ground the heightfield made.
 
-    private static void SetIfAir(Chunk chunk, int baseX, int baseY, int wx, int wy, TileType type)
+    // Foliage on +1, only in front of open mid air (as before: canopies never cover
+    // ground, ruins or decks) and never over another leaf.
+    private static void SetLeaves(Chunk chunk, int baseX, int baseY, int wx, int wy)
+    {
+        int lx = wx - baseX, ly = wy - baseY;
+        if ((uint)lx >= Chunk.Size || (uint)ly >= Chunk.Size) return;
+        if (chunk.Tiles[lx, ly].State != TileState.Empty) return;
+        ref var f = ref chunk.FrontTiles[lx, ly];
+        if (f.State != TileState.Empty) return;
+        f.State = TileState.Solid;
+        f.Type  = TileType.Leaves;
+    }
+
+    // Natural wood on -1. Unconditional: a trunk behind ground, a ruin or another trunk
+    // is just hidden, and the mid plane is never touched.
+    private static void SetWood(Chunk chunk, int baseX, int baseY, int wx, int wy)
+    {
+        int lx = wx - baseX, ly = wy - baseY;
+        if ((uint)lx >= Chunk.Size || (uint)ly >= Chunk.Size) return;
+        ref var b = ref chunk.BackTiles[lx, ly];
+        b.State = TileState.Solid;
+        b.Type  = TileType.Wood;
+    }
+
+    // A mid block into open mid air. A leaf in front of the cell is removed so the
+    // feature reads as it did when leaves were mid blocks it replaced.
+    private static void SetMidIfAir(Chunk chunk, int baseX, int baseY, int wx, int wy, TileType type)
     {
         int lx = wx - baseX, ly = wy - baseY;
         if ((uint)lx >= Chunk.Size || (uint)ly >= Chunk.Size) return;
@@ -209,26 +253,7 @@ public sealed partial class WorldGenerator
         if (t.State != TileState.Empty) return;
         t.State = TileState.Solid;
         t.Type  = type;
-    }
-
-    private static void SetOverAirOrFoliage(Chunk chunk, int baseX, int baseY, int wx, int wy, TileType type)
-    {
-        int lx = wx - baseX, ly = wy - baseY;
-        if ((uint)lx >= Chunk.Size || (uint)ly >= Chunk.Size) return;
-        ref var t = ref chunk.Tiles[lx, ly];
-        if (t.State == TileState.Solid && t.Type != TileType.Leaves) return;
-        t.State = TileState.Solid;
-        t.Type  = type;
-    }
-
-    private static void SetRootWood(Chunk chunk, int baseX, int baseY, int wx, int wy)
-    {
-        int lx = wx - baseX, ly = wy - baseY;
-        if ((uint)lx >= Chunk.Size || (uint)ly >= Chunk.Size) return;
-        ref var t = ref chunk.Tiles[lx, ly];
-        if (t.State == TileState.Solid && t.Type == TileType.Hardened) return;
-        t.State = TileState.Solid;
-        t.Type  = TileType.Wood;
+        chunk.FrontTiles[lx, ly] = default;
     }
 
     // ---- trees: canopy ---------------------------------------------------------------
@@ -255,7 +280,7 @@ public sealed partial class WorldGenerator
                 {
                     if (Math.Abs(dx) == r && r >= 2 && (CellHash(s.X + dx, y, s.Hash) & 3) == 0)
                         continue;
-                    SetIfAir(chunk, baseX, baseY, s.X + dx, y, TileType.Leaves);
+                    SetLeaves(chunk, baseX, baseY, s.X + dx, y);
                 }
                 tier++;
             }
@@ -316,7 +341,7 @@ public sealed partial class WorldGenerator
             // Subtle organic edge ruffle so canopies read as leafy clumps, not geometric ovals.
             float jitter = (HashFloat(CellHash(wx, wy, seed)) - 0.5f) * 0.28f;
             if (d2 <= 1.0f + jitter)
-                SetIfAir(chunk, baseX, baseY, wx, wy, TileType.Leaves);
+                SetLeaves(chunk, baseX, baseY, wx, wy);
         }
     }
 
@@ -334,8 +359,7 @@ public sealed partial class WorldGenerator
             for (int w = 0; w < s.Width; w++)
             {
                 int wx = s.X + shift + w;
-                if (y >= s.BaseY) SetRootWood(chunk, baseX, baseY, wx, y);
-                else SetOverAirOrFoliage(chunk, baseX, baseY, wx, y, TileType.Wood);
+                SetWood(chunk, baseX, baseY, wx, y);
             }
         }
 
@@ -345,19 +369,19 @@ public sealed partial class WorldGenerator
             int leftSurf  = SurfaceY(s.X - 1);
             int rightSurf = SurfaceY(s.X + s.Width);
             for (int y = Math.Min(s.BaseY, leftSurf) - 1; y <= leftSurf + 1; y++)
-                if (y >= s.BaseY - 1) SetRootWood(chunk, baseX, baseY, s.X - 1, y);
+                if (y >= s.BaseY - 1) SetWood(chunk, baseX, baseY, s.X - 1, y);
             for (int y = Math.Min(s.BaseY, rightSurf) - 1; y <= rightSurf + 1; y++)
-                if (y >= s.BaseY - 1) SetRootWood(chunk, baseX, baseY, s.X + s.Width, y);
+                if (y >= s.BaseY - 1) SetWood(chunk, baseX, baseY, s.X + s.Width, y);
         }
         if (s.Kind == ForestSlotKind.Giant)
         {
             // Wide buttress root flares + climbable mid-trunk boughs.
             int l2 = SurfaceY(s.X - 2);
             int r2 = SurfaceY(s.X + s.Width + 1);
-            SetRootWood(chunk, baseX, baseY, s.X - 2, l2);
-            SetRootWood(chunk, baseX, baseY, s.X - 2, l2 + 1);
-            SetRootWood(chunk, baseX, baseY, s.X + s.Width + 1, r2);
-            SetRootWood(chunk, baseX, baseY, s.X + s.Width + 1, r2 + 1);
+            SetWood(chunk, baseX, baseY, s.X - 2, l2);
+            SetWood(chunk, baseX, baseY, s.X - 2, l2 + 1);
+            SetWood(chunk, baseX, baseY, s.X + s.Width + 1, r2);
+            SetWood(chunk, baseX, baseY, s.X + s.Width + 1, r2 + 1);
 
             // Stepped side limbs (climbable ledges up the giant trunk).
             int bough1Y = s.BaseY - 6;
@@ -385,7 +409,7 @@ public sealed partial class WorldGenerator
         {
             int wx = startX + dir * i;
             int wy = startY - (i / 2);
-            SetOverAirOrFoliage(chunk, baseX, baseY, wx, wy, TileType.Wood);
+            SetWood(chunk, baseX, baseY, wx, wy);
         }
     }
 
@@ -396,11 +420,11 @@ public sealed partial class WorldGenerator
         int deckLen = s.Kind == ForestSlotKind.Giant ? 6 : 4;
         int startX = s.DeckSide > 0 ? s.X + s.Width : s.X - deckLen;
         for (int i = 0; i < deckLen; i++)
-            SetOverAirOrFoliage(chunk, baseX, baseY, startX + i, s.DeckY, TileType.Planks);
+            SetMidIfAir(chunk, baseX, baseY, startX + i, s.DeckY, TileType.Planks);
 
         // Diagonal wooden brace beneath the deck against the trunk.
         int braceX = s.DeckSide > 0 ? s.X + s.Width : s.X - 1;
-        SetOverAirOrFoliage(chunk, baseX, baseY, braceX, s.DeckY + 1, TileType.Wood);
+        SetWood(chunk, baseX, baseY, braceX, s.DeckY + 1);
     }
 
     private void TryStampBridge(Chunk chunk, int baseX, int baseY, int slotIndex,
@@ -430,12 +454,12 @@ public sealed partial class WorldGenerator
             // Gentle 1-tile suspension sag in the middle.
             float sag = MathF.Sin(t * MathF.PI) * 1.15f;
             int wy = (int)MathF.Round(yLeft + (yRight - yLeft) * t + sag);
-            SetOverAirOrFoliage(chunk, baseX, baseY, wx, wy, TileType.Planks);
+            SetMidIfAir(chunk, baseX, baseY, wx, wy, TileType.Planks);
         }
 
         // Wood end-brackets tucked under each side of the bridge.
-        SetOverAirOrFoliage(chunk, baseX, baseY, x0, yLeft + 1, TileType.Wood);
-        SetOverAirOrFoliage(chunk, baseX, baseY, x1, yRight + 1, TileType.Wood);
+        SetWood(chunk, baseX, baseY, x0, yLeft + 1);
+        SetWood(chunk, baseX, baseY, x1, yRight + 1);
     }
 
     // ---- weathered cobblestone ruins & low hillside undergrowth ----------------------
@@ -453,22 +477,22 @@ public sealed partial class WorldGenerator
         {
             // Mossy cobblestone archway: two pillars, a partially weathered lintel, draped vines.
             for (int y = leftY + 1; y >= topY; y--)
-                SetOverAirOrFoliage(chunk, baseX, baseY, x0, y, TileType.Cobblestone);
+                SetMidIfAir(chunk, baseX, baseY, x0, y, TileType.Cobblestone);
             for (int y = rightY + 1; y >= topY; y--)
-                SetOverAirOrFoliage(chunk, baseX, baseY, x1, y, TileType.Cobblestone);
+                SetMidIfAir(chunk, baseX, baseY, x1, y, TileType.Cobblestone);
 
             for (int wx = x0; wx <= x1; wx++)
             {
                 // Leave a crumbling notch on one stone for ruined character.
                 if (wx == x0 + s.Width / 2 && (s.Hash & 2) != 0) continue;
-                SetOverAirOrFoliage(chunk, baseX, baseY, wx, topY, TileType.Cobblestone);
+                SetMidIfAir(chunk, baseX, baseY, wx, topY, TileType.Cobblestone);
             }
 
             // Leafy vines draping over one corner of the arch.
             int vineX = (s.Hash & 4) != 0 ? x0 : x1;
-            SetIfAir(chunk, baseX, baseY, vineX, topY - 1, TileType.Leaves);
-            SetIfAir(chunk, baseX, baseY, vineX + (vineX == x0 ? 1 : -1), topY - 1, TileType.Leaves);
-            SetIfAir(chunk, baseX, baseY, vineX + (vineX == x0 ? -1 : 1), topY, TileType.Leaves);
+            SetLeaves(chunk, baseX, baseY, vineX, topY - 1);
+            SetLeaves(chunk, baseX, baseY, vineX + (vineX == x0 ? 1 : -1), topY - 1);
+            SetLeaves(chunk, baseX, baseY, vineX + (vineX == x0 ? -1 : 1), topY);
         }
         else
         {
@@ -478,8 +502,8 @@ public sealed partial class WorldGenerator
             {
                 int sy = SurfaceY(wx);
                 for (int y = sy + 1; y >= terraceY + 1; y--)
-                    SetOverAirOrFoliage(chunk, baseX, baseY, wx, y, TileType.Cobblestone);
-                SetOverAirOrFoliage(chunk, baseX, baseY, wx, terraceY, TileType.Planks);
+                    SetMidIfAir(chunk, baseX, baseY, wx, y, TileType.Cobblestone);
+                SetMidIfAir(chunk, baseX, baseY, wx, terraceY, TileType.Planks);
             }
         }
     }
@@ -501,9 +525,9 @@ public sealed partial class WorldGenerator
         if (boulder)
         {
             // Mossy cobblestone outcrop peeking out of the hillside.
-            SetIfAir(chunk, baseX, baseY, bx, sy - 1, TileType.Cobblestone);
-            SetIfAir(chunk, baseX, baseY, bx + 1, SurfaceY(bx + 1) - 1, TileType.Cobblestone);
-            if ((h & 8) != 0) SetIfAir(chunk, baseX, baseY, bx, sy - 2, TileType.Cobblestone);
+            SetMidIfAir(chunk, baseX, baseY, bx, sy - 1, TileType.Cobblestone);
+            SetMidIfAir(chunk, baseX, baseY, bx + 1, SurfaceY(bx + 1) - 1, TileType.Cobblestone);
+            if ((h & 8) != 0) SetMidIfAir(chunk, baseX, baseY, bx, sy - 2, TileType.Cobblestone);
         }
         else
         {
@@ -513,9 +537,9 @@ public sealed partial class WorldGenerator
             {
                 int wx = bx + dx;
                 int y = SurfaceY(wx);
-                SetIfAir(chunk, baseX, baseY, wx, y - 1, TileType.Leaves);
+                SetLeaves(chunk, baseX, baseY, wx, y - 1);
                 if (dx > 0 && dx < w - 1)
-                    SetIfAir(chunk, baseX, baseY, wx, y - 2, TileType.Leaves);
+                    SetLeaves(chunk, baseX, baseY, wx, y - 2);
             }
         }
     }

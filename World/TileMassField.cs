@@ -88,6 +88,9 @@ public sealed class TileMassField
                           EntityId wave, byte owner, int team, int depth)
     {
         if (amount < EpsAmount || depth > MaxSpillDepth) return 0;
+        // Mass of a material no player can build with (natural Wood, the bedrock walls)
+        // places nothing, whoever deposits it: a wood clod that lands must not grow trunks.
+        if (!TileTypes.IsPlaceable(type)) return 0;
 
         var key = (gtx, gty);
         _mass.TryGetValue(key, out var bucket);
@@ -135,9 +138,13 @@ public sealed class TileMassField
             else if (type == TileType.Spike) took = chunks.TryRequestSpike(gtx, gty, team, rooting: true);
             else
             {
-                // A spike tile is open air to a block: the request replaces it.
-                var state = chunks.GetCellState(gtx, gty);
-                bool free = state.IsOpen() && !chunks.Graph.TryGet(gtx, gty, out _);
+                // The cell must be free on the layer the material goes on (leaves +1, the
+                // rest mid): dirt lands over a trunk or behind a leaf. On the mid plane a
+                // spike tile is open air to a block: the request replaces it.
+                var z = TileTypes.DefaultZLayer(type);
+                var state = chunks.GetCellState(gtx, gty, z);
+                bool free = (z == TileZLayer.Mid ? state.IsOpen() : state == TileState.Empty)
+                         && !chunks.Graph.TryGet(gtx, gty, z, out _);
                 took = free && chunks.TryRequestTile(gtx, gty, type, wave, owner) != null;
             }
             if (took)

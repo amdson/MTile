@@ -31,21 +31,29 @@ public class TerrainMenuStageTests
         int px = (int)System.MathF.Floor(sim.Player.Body.Position.X / Chunk.TileSize);
         int py = (int)System.MathF.Floor(sim.Player.Body.Position.Y / Chunk.TileSize);
         var sb = new StringBuilder();
-        int wood = 0, leaves = 0;
+        // The tree is on its own layers (D1): trunk wood on -1, leaves on +1. The dump
+        // shows the topmost one: '#' mid block, 'l' leaf, 'W' trunk.
+        int wood = 0, leaves = 0, midTree = 0;
         for (int y = py - 24; y <= py + 6; y++)
         {
             for (int x = Stages.MenuTreeX - 32; x <= Stages.MenuTreeX + 24; x++)
             {
                 bool solid = sim.Chunks.GetCellState(x, y) == TileState.Solid;
                 var t = sim.Chunks.GetCellType(x, y);
-                if (solid && t == TileType.Wood) wood++;
-                if (solid && t == TileType.Leaves) leaves++;
-                sb.Append(x == px && y == py ? 'P' : !solid ? '.' : t == TileType.Wood ? 'W' : t == TileType.Leaves ? 'l' : '#');
+                if (solid && t is TileType.Wood or TileType.Leaves) midTree++;
+                bool trunk = sim.Chunks.IsSolidCell(x, y, TileZLayer.Background)
+                          && sim.Chunks.GetCellType(x, y, TileZLayer.Background) == TileType.Wood;
+                bool leaf  = sim.Chunks.IsSolidCell(x, y, TileZLayer.Foreground)
+                          && sim.Chunks.GetCellType(x, y, TileZLayer.Foreground) == TileType.Leaves;
+                if (trunk) wood++;
+                if (leaf) leaves++;
+                sb.Append(x == px && y == py ? 'P' : leaf ? 'l' : solid ? '#' : trunk ? 'W' : '.');
             }
             sb.AppendLine();
         }
         _out.WriteLine(sb.ToString());
         Assert.True(wood > 20 && leaves > 60, $"wood {wood}, leaves {leaves}");
+        Assert.Equal(0, midTree);
         Assert.True(sim.Player.IsGrounded);
         Assert.InRange(px, Stages.MenuTreeX + 3, Stages.MenuTreeX + 9);
     }
