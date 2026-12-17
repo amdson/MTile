@@ -333,6 +333,18 @@ Register two new states in `PlayerCharacter` constructor (`Character/PlayerChara
    - For `+1` foreground tiles (`Leaves`), soften interior seam alpha (`SeamAlpha * 0.35f`) and outer pool alpha (`PoolAlpha * 0.45f`) so dark ink lines don't muddy the airy transparent canopy gaps; in flat-palette fallback mode (`Ink == null` / unpainted skin), tint `Leaves` with `0.62f` alpha so fallback rendering stays readable too.
    - Damage darkening reads `chunks.Damage.Get(gtx, gty, layer) / chunks.MaxHPFor(gtx, gty, type, layer)`.
 
+#### Phase 3b Corrections (checked against the code 2026-12-16; these override the text around them)
+- **Light field:** `FoliageDecay = 0.93` and `z = 0`-only `_kind` already exist. What is missing is per-layer attenuation read from `BackTiles`/`FrontTiles`, including in the 48-cell scan above the window. Classify the `-1`/`+1` cells into window arrays in the existing one-lookup-per-chunk pass.
+- **Canopies can still go dark enough for back wall:** `0.93^9 ≈ 0.52 < DarkStart 0.55`, so a crown 9+ cells thick could paint cave wall in open air. Floor the layer attenuation above `DarkStart` (or exclude it from the value `BackWallRenderer` reads).
+- **Layer shading needs its own function:** `ShadeAt` assumes the cell is solid on `z = 0` and would make layer tiles too bright in open air and too dark over dirt.
+- **Ink flags per layer:** count unloaded chunks as solid (`IsSolidCell` returns false there, which would outline the streaming edge). Never apply the charged look from `z = 0` to other layers. Salt the seam hash by layer.
+- **Soften contours too:** edge strokes and corner arcs at `InkLineAlpha 0.92` are the heaviest marks and would ring every canopy over the players.
+- **Damage before alpha:** `Color.Lerp(color, Color.Black, ...)` raises alpha, so apply damage first and translucency last.
+- **Sprouts and ownership marks** need a layer filter; a `+1` sprout must not draw as an opaque block over players.
+- **Flat fallback:** skip or fade the opaque underlay for `+1`, otherwise tinting the fill only shows the underlay.
+- **Call sites:** `-1` goes after `_backWall.Draw` and before the mid fills, as fills for all chunks then lines for all chunks. `DrawForeground` goes right after `DrawGrassFront`, inside the batch that is re-begun after the skins.
+- **Known weak spot:** a dark character in front of a dark trunk and behind leaves reads poorly. Check it when choosing `BgBrightness`.
+
 #### Lighting Decoupling (`Drawing/TerrainLightField.cs`)
 - Keep `_kind[i]` representing **`z = 0` only** (`Open`, `Solid`, `Unloaded`, `Foliage` for `z = 0` Planks) so `BackWallRenderer` never falsely draws cave walls in open air under trees or cuts holes in cave walls behind trunks.
 - Add canopy sky attenuation (`FoliageDecay = 0.93f` for `+1` Leaves, `0.95f` for `-1` Wood) during the light pass so canopies still cast dappled shade on forest floors without crossing `BackWallRenderer.DarkStart (0.55f)`.
@@ -562,13 +574,14 @@ Integration branch: `todo-group-d` (worktree `.claude/worktrees/group-d`). Each 
 - [~] Phase 5 — swimming physics (`gd-swim`)
 - [x] Phase 6 — biped swim clips and `SwimDriver` @47bf6e1 and the same clips on `biped_rabbit` (the live rig; user approved)
 - [~] Phase 1 — z-layer data model, rollback, serialization (`gd-zdata`)
-- [~] Phase 3a — translucent leaf texture and atlas alpha (`gd-leaves`)
+- [x] Phase 3a — translucent leaf texture and atlas alpha @e1c777c
 - [ ] Phase 2 — layer combat, peeling, building, worldgen (after Phase 1)
 - [ ] Phase 3b — layer rendering and lighting (after Phase 1)
 - [ ] Phase 4 — z-friction and trunk states (after Phases 1 and 5)
 
 ## Campaign log
 
+- Phase 3a merged (e1c777c). Terrain group: 29 failures with and without it. Preview images checked for seams and for a figure reading through the canopy.
 - Rabbit swim clips ported from the biped ones with `MTile.Probe port`; feet and strut widths blended from the old rabbit clips. Checked as stick figures only. Animation group unchanged (same 14 failures).
 - Phase 6 merged (47bf6e1). Animation group: 14 failed / 395 passed, the same 14 failures as the untouched base. Clips are blends of the two old biped swim clips.
 
