@@ -1,6 +1,6 @@
 # TODO Group D — Z-Layer Blocks & Swimming Rework Plan
 
-**Status:** Revised 2026-12-16 after a code review — ready for implementation  
+**Status:** Implemented on `todo-group-d`, 2026-12-17; awaiting playtest  
 **Source:** [todo.txt](../todo.txt) (`TODO GROUP D`, lines 10–12)  
 **Scope:**
 1. **Terraria-style Z-layers (`-1`, `0`, `+1`, Photoshop convention) for blocks** — stacked multi-layer cells, pass-through foreground/background blocks (leaves `+1`, trunks `-1`), cascading top-block-first destruction (`+1 → 0 → -1`), per-material Z-axis friction, tree-trunk wall-slide / cling / wall-jump / jump-climb movement states, and partially transparent foreground textures.
@@ -575,13 +575,14 @@ Integration branch: `todo-group-d` (worktree `.claude/worktrees/group-d`). Each 
 - [x] Phase 6 — biped swim clips and `SwimDriver` @47bf6e1 and the same clips on `biped_rabbit` (the live rig; user approved)
 - [x] Phase 1 — z-layer data model, rollback, serialization @4c9e9d7
 - [x] Phase 3a — translucent leaf texture and atlas alpha @e1c777c
-- [~] Phase 2a — layer damage, reach, peeling, clods (`gd-combat`)
+- [x] Phase 2a — layer damage, reach, peeling, clods @afeeafd
 - [x] Phase 2b — worldgen, building, CreativeMode @5df6057
 - [x] Phase 3b — layer rendering and lighting @939d746; look awaits the user
 - [x] Phase 4 — z-friction and trunk states @3d18d51; feel awaits the user
 
 ## Campaign log
 
+- Phase 2a merged (afeeafd). Adds a rollback test through hitting, peeling and throwing layer blocks, and a layered stage in the net soak. Departures: the siege lance shreds leaves but leaves trunks standing; a clod whose centre would spawn inside ground now always starts at the nearest open point; `IsStackReachable` is separate from `IsCellReachable`.
 - Phases 2b, 3b and 4 merged (5df6057, 939d746, 3d18d51). Combined branch: terrain 29, movement 48, simcore 5 failures, all in the baselines by name. Added `TerrainForestTrunkTests`: all 7 clear trunks found in the generated forest can be climbed, and walkers pass trees on level ground. `MTile.Bench`: no regression against the pre-layer branch.
 - Phase 4 departures: the trunk slide starts only with Up held while not rising; its Active is 19 so a real wall can take over; the trunk jump needs the slide, 6 frames of grace, or a fall that would cling, so a double jump in front of a tree stays a double jump.
 - Phase 3b departures: canopy shade is its own field and never reaches the back wall; painted leaves draw at 0.85 of their texture alpha. All numbers are in `Drawing/TerrainLayerLook.cs`.
@@ -598,4 +599,7 @@ Integration branch: `todo-group-d` (worktree `.claude/worktrees/group-d`). Each 
 
 ## Decisions needed
 
+- **Playtest (feel and look, nothing here has been seen in the running game):** swim speed and the water double jump's height; trunk climb speed; how well characters read behind leaves; grabs under a tree, where a near miss on an opponent now pulls leaves.
+- **Giant tree boughs** used to be ledges to stand on and are now background wood. If that route is missed, plank decks could replace some of them.
+- **Bots** look for blocks to throw on z = 0 only, so they never use leaves or trunks.
 - Optional posing in the `MTile.Demo` editor: elbow shape in the tread's sculling, straighter knees in both clips, a slight forward head tip in the stroke.
