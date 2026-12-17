@@ -576,12 +576,16 @@ Integration branch: `todo-group-d` (worktree `.claude/worktrees/group-d`). Each 
 - [x] Phase 1 — z-layer data model, rollback, serialization @4c9e9d7
 - [x] Phase 3a — translucent leaf texture and atlas alpha @e1c777c
 - [~] Phase 2a — layer damage, reach, peeling, clods (`gd-combat`)
-- [~] Phase 2b — worldgen, building, CreativeMode (`gd-trees`)
-- [~] Phase 3b — layer rendering and lighting (`gd-draw`)
-- [~] Phase 4 — z-friction and trunk states (`gd-trunks`)
+- [x] Phase 2b — worldgen, building, CreativeMode @5df6057
+- [x] Phase 3b — layer rendering and lighting @939d746; look awaits the user
+- [x] Phase 4 — z-friction and trunk states @3d18d51; feel awaits the user
 
 ## Campaign log
 
+- Phases 2b, 3b and 4 merged (5df6057, 939d746, 3d18d51). Combined branch: terrain 29, movement 48, simcore 5 failures, all in the baselines by name. Added `TerrainForestTrunkTests`: all 7 clear trunks found in the generated forest can be climbed, and walkers pass trees on level ground. `MTile.Bench`: no regression against the pre-layer branch.
+- Phase 4 departures: the trunk slide starts only with Up held while not rising; its Active is 19 so a real wall can take over; the trunk jump needs the slide, 6 frames of grace, or a fall that would cling, so a double jump in front of a tree stays a double jump.
+- Phase 3b departures: canopy shade is its own field and never reaches the back wall; painted leaves draw at 0.85 of their texture alpha. All numbers are in `Drawing/TerrainLayerLook.cs`.
+- Phase 2b departures: no trees in the lake's carved span; planks, ruins and boulders remove the leaf in front of them; creative erase peels one layer per cell per stroke.
 - `NetSoakTests` now restores the default configs after each test. Before this it left the shipped tuning loaded, which was the only cause of 4 of the 9 simcore failures (CorrectorSnapshot x2, HoldRight_VaultOneBlock x2) and of the extra failures in multi-group runs. Simcore baseline with the fix: 5 failed. Combat baseline: 25 failed.
 - Phase 1 merged (4c9e9d7). Terrain group: same 29 failures as the base, by name. Snapshot, rollback, net soak and swimming tests: 249 passed. Not covered yet: a full `Simulation` rollback and a net soak with non-mid blocks present (Phase 2a adds them).
 - Phase 1 decisions beyond the plan: `AllowedOn` limits Wood to -1, Leaves to +1 and Spike to 0; a same-cell anchor is used only when there is no same-layer face, and moves to another solid layer before the sprout is cancelled; a `DamageCellStack` hit that reaches a mid spike knocks it off and continues; `EditorSetCell(Empty)` without a layer still means mid.
