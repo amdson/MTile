@@ -582,6 +582,7 @@ Integration branch: `todo-group-d` (worktree `.claude/worktrees/group-d`). Each 
 
 ## Campaign log
 
+- Final full sweep on the finished branch: 120 failed / 2797 passed / 14 skipped. Every failing name also fails on the code before the matching work (group runs on the base branches), so no new failures. Desktop, web and demo hosts build.
 - Phase 2a merged (afeeafd). Adds a rollback test through hitting, peeling and throwing layer blocks, and a layered stage in the net soak. Departures: the siege lance shreds leaves but leaves trunks standing; a clod whose centre would spawn inside ground now always starts at the nearest open point; `IsStackReachable` is separate from `IsCellReachable`.
 - Phases 2b, 3b and 4 merged (5df6057, 939d746, 3d18d51). Combined branch: terrain 29, movement 48, simcore 5 failures, all in the baselines by name. Added `TerrainForestTrunkTests`: all 7 clear trunks found in the generated forest can be climbed, and walkers pass trees on level ground. `MTile.Bench`: no regression against the pre-layer branch.
 - Phase 4 departures: the trunk slide starts only with Up held while not rising; its Active is 19 so a real wall can take over; the trunk jump needs the slide, 6 frames of grace, or a fall that would cling, so a double jump in front of a tree stays a double jump.
