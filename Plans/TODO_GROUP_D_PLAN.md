@@ -571,7 +571,7 @@ Targeted edits in `Character/Movement/DashState.cs` & `Character/PlayerCharacter
 
 Integration branch: `todo-group-d` (worktree `.claude/worktrees/group-d`). Each parcel works on its own branch and worktree and is merged here after review.
 
-- [~] Phase 5 — swimming physics (`gd-swim`)
+- [x] Phase 5 — swimming physics @1385d1d plus the water-entry fix in `JumpStates.cs`; feel awaits the user's playtest
 - [x] Phase 6 — biped swim clips and `SwimDriver` @47bf6e1 and the same clips on `biped_rabbit` (the live rig; user approved)
 - [~] Phase 1 — z-layer data model, rollback, serialization (`gd-zdata`)
 - [x] Phase 3a — translucent leaf texture and atlas alpha @e1c777c
@@ -581,6 +581,8 @@ Integration branch: `todo-group-d` (worktree `.claude/worktrees/group-d`). Each 
 
 ## Campaign log
 
+- Phase 5 merged (1385d1d). Movement group: same 48 failures as the base. Beyond the plan: idle damping at the surface (without it the swimmer settled head-under at ~0.81 submersion), and wall jumps yield to the bank hop at a 1-tile bank. Added on review: a dry double jump can't fire on the water-entry frame, and a dry jump's coast ends when it rises into water.
+- Measured: float at 0.70 submersion (head out by ~1 px); swim 33 / up 39 / dive 32 px/s; held bank hop lands, a tap does not; water double jump 12–15 px; floor push 16–21 px; water dash ~39 px.
 - Phase 3a merged (e1c777c). Terrain group: 29 failures with and without it. Preview images checked for seams and for a figure reading through the canopy.
 - Rabbit swim clips ported from the biped ones with `MTile.Probe port`; feet and strut widths blended from the old rabbit clips. Checked as stick figures only. Animation group unchanged (same 14 failures).
 - Phase 6 merged (47bf6e1). Animation group: 14 failed / 395 passed, the same 14 failures as the untouched base. Clips are blends of the two old biped swim clips.

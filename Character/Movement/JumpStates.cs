@@ -80,7 +80,10 @@ public class JumpingState : MovementState
 
     public override bool CheckConditions(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)
         => !abilities.Combat.GuardRecoilJumpLocked
-        && (vars.JumpHoldFrames > 0 || ctx.Body.Velocity.Y < vars.JumpSourceVy);
+        && (vars.JumpHoldFrames > 0
+            // The coast ends in water: neutral buoyancy never turns the rise around.
+            || (ctx.Body.Velocity.Y < vars.JumpSourceVy
+                && ctx.Fluid.Submersion < SwimmingState.EntrySubmersion));
 
     public override void Enter(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)
     {
@@ -164,6 +167,8 @@ public class DoubleJumpingState : MovementState
         // Only with nothing to launch a ground jump from — see JumpingState.HasLaunchSource.
         // Shift+Space in the air is the dash chord (DashState), never a double jump.
         if (ctx.Input.Shift) return false;
+        // In the water the press is WaterJumpState's, even on the frame of entry.
+        if (ctx.Fluid.Submersion >= SwimmingState.EntrySubmersion) return false;
         return ctx.Intents.Peek(IntentType.Jump, ctx.CurrentFrame, out _, ctx.JumpBufferFrames)
             && !abilities.HasDoubleJumped && !JumpingState.HasLaunchSource(ctx, abilities);
     }

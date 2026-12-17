@@ -96,6 +96,46 @@ public class SwimmingFluidTests
         Assert.True(MathF.Abs(s.P.Body.Position.Y - y0) < 0.5f, "without bobbing");
     }
 
+    // Space pressed on any frame of a fall into the pool: in the air it is the dry double
+    // jump, from the frame the body counts as swimming it never is.
+    [Fact]
+    public void SpaceWhileFallingIn_NeverDryDoubleJumpsInTheWater()
+    {
+        int waterJumps = 0;
+        for (int delay = 0; delay < 40; delay++)
+        {
+            var s = new Swimmer(Pool(8), new Vector2(20 * T + 8f, 2 * T));
+            s.Step(Idle, delay);
+            bool inWater = s.Fluid.Submersion >= SwimmingState.EntrySubmersion;
+            s.Step(Space, 3);
+            if (!inWater) continue;
+            Assert.Equal(0, s.Count(nameof(DoubleJumpingState)));
+            waterJumps += s.Count(nameof(WaterJumpState));
+        }
+        Assert.True(waterJumps > 0, "the press should still give the water jump");
+    }
+
+    // A dry jump that rises into water hands over to swimming instead of coasting on with
+    // air control: under neutral buoyancy its rise would never turn around.
+    [Fact]
+    public void DryJumpRisingIntoWater_BecomesSwimming()
+    {
+        var sb = new StringBuilder();
+        for (int y = 0; y < 14; y++) sb.Append(new string('.', 40)).Append('\n');
+        sb.Append(new string('X', 40)).Append('\n');
+        var c = AsciiTerrain.FromAscii(sb.ToString());
+        var s = new Swimmer(c, new Vector2(20 * T, 12 * T));
+        s.Step(Idle, 60);
+        s.Step(Space, 1).Step(Idle, 2);
+        Assert.Equal(nameof(JumpingState), s.State);
+        // Flood the air around the rising body.
+        int gy = (int)MathF.Floor(s.P.Body.Position.Y / T);
+        for (int x = 14; x < 27; x++)
+            for (int y = gy - 5; y <= gy + 1; y++) c.SetCellFluid(x, y, Fluid.SourceCell);
+        s.Step(Idle, 3);
+        Assert.Equal(nameof(SwimmingState), s.State);
+    }
+
     [Fact]
     public void HoldingDown_Dives()
     {
