@@ -308,6 +308,9 @@ public static class MoveDrivers
             new ParkourDriver(rig, actionClips),
             new CrouchDriver(actionClips),
             new TagClipDriver(AnimTag.WallSlide,  AnimClip.WallSlide),
+            // Trunk slide (z = -1) reuses the wall-slide clip; no wall surface for the
+            // solver (CharacterAnimSample gates that on WallSlide only).
+            new TagClipDriver(AnimTag.ZTrunkSlide, AnimClip.WallSlide),
             new TagClipDriver(AnimTag.LedgePull,  AnimClip.LedgePull),
             new HangDriver(rig),
             new LaunchClipDriver(AnimTag.LedgeJump, AnimClip.LedgeJump, LaunchClipDriver.LedgeJumpWindow),

@@ -48,7 +48,8 @@ public class SwimmingState : MovementState
         // WaterJumpState owns every jump while swimming; floors don't walk, walls and
         // edges don't hijack swimming into WallSlide or Dropdown.
         if (candidate is StandingState or CrouchedState or DropdownState or WallSlidingState
-                or JumpingState or CoveredJumpState or DoubleJumpingState)
+                or JumpingState or CoveredJumpState or DoubleJumpingState
+                or ZTrunkSlideState or ZTrunkJumpState)
             return true;
 
         // Head under: no wall jumps or climbs. Head out, they stay available for

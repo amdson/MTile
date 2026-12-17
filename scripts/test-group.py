@@ -33,7 +33,7 @@ GROUPS = {
  "movement": ["Dropdown","Jump","Ledge","Mantle","ArcJump","WallJump","Tumble","StandingJitter",
               "GroundFriction","GroundChecker","MovingPlatform","StairClimb","DeliberateClimb",
               "ClimbArbitration","PreRunAirborne","CoveredJump","PhaseAccel","Bounce",
-              "LandingContinuity","HardLandingRepro","Corridor","Avalanche","Stalactite","Fluid"],
+              "LandingContinuity","HardLandingRepro","Corridor","Avalanche","Stalactite","Fluid","Trunk"],
  "corrector": ["Corrector","Fold","Lattice","Ballistic","CaveMouth","BumpyTunnel","SpeedInvariant",
                "ReferencePath","ReferenceCorrector","ClearanceConstraint","VaultJump","DiveDrill",
                "SolverRestEquilibrium","CorrectionSolver","Stalactite"],

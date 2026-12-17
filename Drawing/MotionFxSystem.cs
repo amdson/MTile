@@ -52,7 +52,7 @@ public sealed class MotionFxSystem
         public string  TipAction;
         public int     TipFacing;
         public float   TipActionTime;
-        public float   SpeedAcc, SkidAcc, BraceAcc, WallAcc, SmokeAcc, DashAcc, PulseAcc, BurstAcc;
+        public float   SpeedAcc, SkidAcc, BraceAcc, WallAcc, SmokeAcc, DashAcc, PulseAcc, BurstAcc, LeafAcc;
     }
 
     private readonly ParticleSystem          _particles;
@@ -193,6 +193,9 @@ public sealed class MotionFxSystem
                 case WallJumpingState wj:
                     Effects.WallJumpPuff(_particles, pos + new Vector2(wj.WallDir * halfW, 4f), wj.WallDir);
                     break;
+                case ZTrunkJumpState:
+                    Effects.TrunkKickPuff(_particles, pos, vel);
+                    break;
                 case WaterJumpState:
                     // Pushes kick from the feet; the water double jump from the body.
                     bool fromBody = p.CurrentMoveVars.WaterJumpKind == WaterJumpKind.DoubleJump;
@@ -212,7 +215,7 @@ public sealed class MotionFxSystem
         {
             t.AirTime += dt;
             bool launching = state is JumpingState or RunningJumpState or DoubleJumpingState
-                                   or WallJumpingState or LedgeJumpState;
+                                   or WallJumpingState or LedgeJumpState or ZTrunkJumpState;
             if (launching)
             {
                 t.PeakFallSpeed = 0f;
@@ -279,6 +282,20 @@ public sealed class MotionFxSystem
             for (int i = 0; i < n; i++)
                 Effects.WallSlideDust(_particles, contact, ws.WallDir, vel.Y);
         }
+
+        // ── Trunk slide bark dust, leaf rustle ────────────────────────────────
+        if (state is ZTrunkSlideState && vel.Y > 40f)
+        {
+            int n = Tick(ref t.WallAcc, 12f + vel.Y * 0.1f, dt);
+            for (int i = 0; i < n; i++) Effects.TrunkSlideDust(_particles, pos, vel.Y);
+        }
+        if (sim?.Chunks != null && vel.LengthSquared() > 45f * 45f
+            && ZLayerForces.Sample(p.Body, sim.Chunks).LeafOverlap > 0.1f)
+        {
+            // About one puff every 0.12 s.
+            if (Tick(ref t.LeafAcc, 8f, dt) > 0) Effects.LeafRustle(_particles, pos, vel);
+        }
+        else t.LeafAcc = 0f;
 
         // ── Speed lines ───────────────────────────────────────────────────────
         float speed = vel.Length();

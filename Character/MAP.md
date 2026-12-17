@@ -60,10 +60,13 @@ Movement states, registration order (PlayerCharacter.cs:576-612), Passive/Active
 | WallJumping L/R | 45/50 | cap Jump; no ground source |
 | CoveredJump | 48/52 | cap Jump; Space + L/R held, ground, ceiling gap <= 32, body past exit edge |
 | Dash | 56/60 | cap Jump; chord + airborne + not `HasDashed` + not tumbling |
+| ZTrunkSlide | 20/19 | cap WallCling; Up held, vy >= 0, `ZOverlap.HasClimbSurface`, airborne, dry (ZClimbStates.cs). Active 19 so a real WallSlide (Passive 20) takes over |
+| ZTrunkJump | 44/50 | cap Jump; buffered Jump off the trunk slide (or 6 frames after it, or a fall the slide would catch), no ground source, dry, past `ZTrunkJumpReadyFrame` |
 | Grabbed | 70/70 | `Combat.GrabbedActive` |
 
 "cap X" = `RequiredCapabilities`. `Combat.BlockedCapabilities` (CombatState.cs:221-226): stun or grabbed blocks Jump|WallCling|LedgeGrab; hitstun alone blocks only WallCling|LedgeGrab, so jumps and Dash may ENTER in hitstun (Dash's `CheckConditions` then ends it on the next frame, DashState.cs:72), while the climb family and StairClimb (cap LedgeGrab) may not.
-Registration order is Falling, Stunned, Tumble, Grabbed, Standing, Crouched, TerrainCarried, Jumping, RunningJump, DoubleJumping, WallSliding, WallJumping, CoveredJump, StairClimb, Parkour, ArcJump, Mantle, Dropdown, LedgeGrab, LedgePull, LedgeJump, Dash.
+Registration order is Falling, Stunned, Tumble, Grabbed, Standing, Crouched, Swimming, WaterJump, TerrainCarried, Jumping, RunningJump, DoubleJumping, WallSliding, WallJumping, CoveredJump, StairClimb, Parkour, ArcJump, Mantle, Dropdown, LedgeGrab, LedgePull, LedgeJump, Dash, ZTrunkSlide, ZTrunkJump.
+Z layers: `EnvironmentContext.ZOverlap` (cached per position like `Fluid`) is `Physics/ZLayerForces.Sample`: drag from -1/+1 blocks, leaf overlap, and the climbable -1 trunk under the body (a mid block in front hides it). `ZLayerForces.Apply` runs beside `FluidForces.Apply` in `Simulation.Step` and both `SimRunner` loops.
 
 Sensing (all cached per frame in the new `EnvironmentContext`; `TryGet*` return false when absent):
 - `TryGetGround` -> `GroundChecker.TryFind`: strip below the body bounds (2 px horizontal inset) of depth floatHeight (`Radius` 12) + `StandingProbeSlack` (9.8) = 21.8 px; best (highest dt-projected top) of tile tops, growing-sprout volumes, provider shapes; returns a `FloatingSurfaceDistance` (normal (0,-1), `SurfaceVelocity`, `Friction`); false if |relative vy| > `MaxGroundEngageVnRel`. `TryGetCrouchGround`: floatHeight 0, slack `ProbeSlack + FoldHoverOffset`.

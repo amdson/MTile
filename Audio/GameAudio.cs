@@ -495,15 +495,18 @@ public sealed class GameAudio
     private void WallScrape(PlayerCharacter p, int index)
     {
         if (p.CurrentState == null) return;
-        if (p.CurrentState.AnimationTag != AnimTag.WallSlide) return;
+        var tag = p.CurrentState.AnimationTag;
+        if (tag != AnimTag.WallSlide && tag != AnimTag.ZTrunkSlide) return;
 
         float speed = MathF.Abs(p.Body.Velocity.Y);
         if (speed < 30f) return;                       // resting against a wall is silent
 
         float t = MathF.Min(speed / 420f, 1f);
+        // Bark (a trunk slide) reads warmer and lower than a stone wall.
+        float bark = tag == AnimTag.ZTrunkSlide ? -0.12f : 0f;
         _mixer.Sustain(SoundId.ForPlayer(SoundKind.WallScrape, index),
                        gain:  0.25f + 0.55f * t,
-                       pitch: -0.15f + 0.35f * t,
+                       pitch: -0.15f + 0.35f * t + bark,
                        pos:   p.Body.Position);
     }
 
@@ -947,6 +950,7 @@ public sealed class GameAudio
     private static bool IsAirborneForLand(MovementState s) => s is
         FallingState or JumpingState or DoubleJumpingState or CoveredJumpState
         or WallJumpingState or LedgeJumpState or WallSlidingState
+        or ZTrunkSlideState or ZTrunkJumpState
         or DashState or TumbleState or StunnedState or DropdownState;
 
     // Entering a double jump is its own sound — airier than the ground push-off, and the
@@ -963,8 +967,8 @@ public sealed class GameAudio
     // Wall kick push-off (falls back to Jump until dedicated wall_jump_* clips land).
     private void WallJump(PlayerCharacter p, int index)
     {
-        if (p.CurrentState is not WallJumpingState) return;
-        if (p.GetPreviousState(1) is WallJumpingState) return;
+        if (p.CurrentState is not (WallJumpingState or ZTrunkJumpState)) return;
+        if (p.GetPreviousState(1) is WallJumpingState or ZTrunkJumpState) return;
 
         _mixer.Fire(new SoundId(SoundKind.WallJump, index, p.Frame),
                     simFrame: p.Frame, gain: 0.7f, pitch: 0.08f + Jitter(p.Frame * 5), pos: p.Body.Position);

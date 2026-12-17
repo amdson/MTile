@@ -752,6 +752,8 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         _spikes.CapturePreStep(_bodyScratch);
         // Water: buoyancy + drag on submerged bodies, before gravity integrates.
         FluidForces.Apply(_bodyScratch, _chunks, dt, Gravity);
+        // Trunks and leaves: gentle drag on bodies overlapping the -1 / +1 layers.
+        ZLayerForces.Apply(_bodyScratch, _chunks, dt);
         LaunchSystem.StepSwept(_bodyScratch, _chunks, dt, Gravity);
 
         // Spike contact damage: after the sweep, so contacts are where bodies came to
