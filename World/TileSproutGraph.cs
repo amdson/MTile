@@ -17,30 +17,38 @@ namespace MTile;
 // 4-neighbour check per completed sprout rather than a scan of every ghost.
 public sealed class TileSproutGraph
 {
-    private readonly Dictionary<(int, int), TileSproutNode> _nodes = new();
+    // Keyed per layer: a cell can hold one sprout on each of -1, 0 and +1.
+    private readonly Dictionary<(int, int, TileZLayer), TileSproutNode> _nodes = new();
     private readonly List<TileSproutNode> _growing = new();
     private readonly List<TileSproutNode> _pending = new();
 
+    // The mid-plane sprout at (gtx, gty), as before layers existed.
     public bool TryGet(int gtx, int gty, out TileSproutNode node)
-        => _nodes.TryGetValue((gtx, gty), out node);
+        => _nodes.TryGetValue((gtx, gty, TileZLayer.Mid), out node);
 
+    public bool TryGet(int gtx, int gty, TileZLayer z, out TileSproutNode node)
+        => _nodes.TryGetValue((gtx, gty, z), out node);
+
+    // Every layer's nodes, in one deterministic order. Physical consumers must skip
+    // nodes whose Layer is not Mid.
     public IReadOnlyList<TileSproutNode> Growing => _growing;
     public IReadOnlyList<TileSproutNode> Pending => _pending;
 
     public TileSproutNode AddGrowing(Point chunkPos, int tx, int ty, int gtx, int gty,
-                                     SproutFaces faces, float lifetime)
+                                     SproutFaces faces, float lifetime, TileZLayer layer = TileZLayer.Mid)
     {
-        var node = new TileSproutNode(chunkPos, tx, ty, gtx, gty);
+        var node = new TileSproutNode(chunkPos, tx, ty, gtx, gty, layer);
         node.PromoteToGrowing(faces, lifetime);
-        _nodes[(gtx, gty)] = node;
+        _nodes[(gtx, gty, layer)] = node;
         _growing.Add(node);
         return node;
     }
 
-    public TileSproutNode AddPending(Point chunkPos, int tx, int ty, int gtx, int gty)
+    public TileSproutNode AddPending(Point chunkPos, int tx, int ty, int gtx, int gty,
+                                     TileZLayer layer = TileZLayer.Mid)
     {
-        var node = new TileSproutNode(chunkPos, tx, ty, gtx, gty);
-        _nodes[(gtx, gty)] = node;
+        var node = new TileSproutNode(chunkPos, tx, ty, gtx, gty, layer);
+        _nodes[(gtx, gty, layer)] = node;
         _pending.Add(node);
         return node;
     }
@@ -59,7 +67,7 @@ public sealed class TileSproutGraph
 
     public void Remove(TileSproutNode node)
     {
-        _nodes.Remove((node.Gtx, node.Gty));
+        _nodes.Remove((node.Gtx, node.Gty, node.Layer));
         if (node.Status == TileSproutStatus.Growing) _growing.Remove(node);
         else                                         _pending.Remove(node);
     }
@@ -86,6 +94,8 @@ public sealed class TileSproutGraph
     {
         ChunkPos    = n.ChunkPos,
         Tx = n.Tx, Ty = n.Ty, Gtx = n.Gtx, Gty = n.Gty,
+        Layer       = n.Layer,
+        AnchorLayer = n.AnchorLayer,
         Type        = n.Type,
         Status      = n.Status,
         Faces       = n.Faces,
@@ -108,8 +118,9 @@ public sealed class TileSproutGraph
 
         foreach (var d in data.Nodes)
         {
-            var n = new TileSproutNode(d.ChunkPos, d.Tx, d.Ty, d.Gtx, d.Gty)
+            var n = new TileSproutNode(d.ChunkPos, d.Tx, d.Ty, d.Gtx, d.Gty, d.Layer)
             {
+                AnchorLayer = d.AnchorLayer,
                 Type     = d.Type,
                 Status   = d.Status,
                 Faces    = d.Faces,
@@ -122,7 +133,7 @@ public sealed class TileSproutGraph
                 PlaceOrder         = d.PlaceOrder,
                 DeferredSolidFaces = d.DeferredSolidFaces,
             };
-            _nodes[(d.Gtx, d.Gty)] = n;
+            _nodes[(d.Gtx, d.Gty, d.Layer)] = n;
             if (d.Status == TileSproutStatus.Growing) _growing.Add(n); else _pending.Add(n);
         }
     }
@@ -130,13 +141,13 @@ public sealed class TileSproutGraph
     // Drop every Pending node whose cell isn't in `keep`. Order-preserving, so the
     // surviving ghosts keep their insertion sequence. Used by ChunkMap's orphan
     // prune (ghosts no longer connected to anything that can support them).
-    internal void PrunePending(HashSet<(int, int)> keep)
+    internal void PrunePending(HashSet<(int, int, TileZLayer)> keep)
     {
         for (int i = _pending.Count - 1; i >= 0; i--)
         {
             var n = _pending[i];
-            if (keep.Contains((n.Gtx, n.Gty))) continue;
-            _nodes.Remove((n.Gtx, n.Gty));
+            if (keep.Contains((n.Gtx, n.Gty, n.Layer))) continue;
+            _nodes.Remove((n.Gtx, n.Gty, n.Layer));
             _pending.RemoveAt(i);
         }
     }

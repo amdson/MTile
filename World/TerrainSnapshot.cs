@@ -18,16 +18,16 @@ public sealed class TerrainSnapshot
 {
     public int JournalMark;
     public SproutGraphData Graph;
-    public Dictionary<(int gtx, int gty), float> Damage;
+    public Dictionary<(int gtx, int gty, TileZLayer z), float> Damage;
     public HashSet<(int gtx, int gty)>           Charge;
     public Dictionary<(int gtx, int gty), int>   SpikeSeeds;   // cell → seeded TerrainFrame
     public Dictionary<(int gtx, int gty), TileSpikeWear.Entry> SpikeWear;   // cell → attack wear
     public CrystalWaveField.Data Crystals;
-    public Dictionary<(int gtx, int gty), float> Foam;
+    public Dictionary<(int gtx, int gty, TileZLayer z), float> Foam;
     public Dictionary<(int gtx, int gty), TileMassField.MassBucket> Mass;
     public Dictionary<EntityId, AvalancheWaves.WaveInfo>            Waves;
     public Dictionary<(int gtx, int gty), EntityId>                 WaveCells;
-    public Dictionary<(int gtx, int gty), BlockOwnership.Claim>     Ownership;
+    public Dictionary<(int gtx, int gty, TileZLayer z), BlockOwnership.Claim> Ownership;
     // ── Thorns ──
     public ThornPatches.Data Thorns;
     // ── Block-eater ──
@@ -55,6 +55,8 @@ public struct SproutNodeData
 {
     public Point            ChunkPos;
     public int              Tx, Ty, Gtx, Gty;
+    public TileZLayer       Layer;
+    public TileZLayer?      AnchorLayer;
     public TileType         Type;
     public TileSproutStatus Status;
     public SproutFaces      Faces;

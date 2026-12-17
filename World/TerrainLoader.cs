@@ -103,6 +103,11 @@ public static class TerrainLoader
         }
     }
 
+    // A chunk file: 16 rows of 16 chars for the mid plane, where 'W' (Wood) and 'L'
+    // (Leaves) land on their own layers (TileTypes.DefaultZLayer), then optionally a
+    // "#BG" and/or "#FG" line, each followed by 16 rows for the -1 / +1 layer (any
+    // material char; '.' is empty). StageSaver writes those sections only for stacked
+    // cells or a material off its default layer, so plain files are unchanged.
     private static void LoadChunkFromFile(Chunk chunk, string path)
     {
         using var stream = TitleContent.TryOpenRead(path);
@@ -111,39 +116,73 @@ public static class TerrainLoader
         for (int ty = 0; ty < Chunk.Size; ty++)
         {
             string line = reader.ReadLine();
-            if (line == null) break;
+            if (line == null) return;
             for (int tx = 0; tx < Chunk.Size; tx++)
             {
                 if (tx >= line.Length) break;
                 // Material chars (StageSaver.TileChar writes the same map). 'X' is the
                 // legacy solid char — Stone, matching the old default-type behavior.
                 ref var t = ref chunk.Tiles[tx, ty];
-                switch (line[tx])
+                char c = line[tx];
+                if (c == '~') { t.IsSolid = false; t.Fluid = Fluid.SourceCell; continue; }   // water source (World/Fluids.cs)
+                if (!TryParseMaterial(c, out var type)) { t.IsSolid = false; continue; }
+                var z = TileTypes.DefaultZLayer(type);
+                if (z == TileZLayer.Mid) { t.IsSolid = true; t.Type = type; continue; }
+                t.IsSolid = false;
+                ref var zt = ref (z == TileZLayer.Background ? chunk.BackTiles : chunk.FrontTiles)[tx, ty];
+                zt.State = TileState.Solid;
+                zt.Type  = type;
+            }
+        }
+
+        string header;
+        while ((header = reader.ReadLine()) != null)
+        {
+            header = header.Trim();
+            ZTile[,] cells;
+            TileZLayer layer;
+            if (header == "#BG")      { cells = chunk.BackTiles;  layer = TileZLayer.Background; }
+            else if (header == "#FG") { cells = chunk.FrontTiles; layer = TileZLayer.Foreground; }
+            else continue;
+            for (int ty = 0; ty < Chunk.Size; ty++)
+            {
+                string line = reader.ReadLine();
+                if (line == null) return;
+                for (int tx = 0; tx < Chunk.Size && tx < line.Length; tx++)
                 {
-                    case 'X': case 'x': t.IsSolid = true; t.Type = TileType.Stone; break;
-                    case 'D': case 'd': t.IsSolid = true; t.Type = TileType.Dirt;  break;
-                    case 'S': case 's': t.IsSolid = true; t.Type = TileType.Sand;  break;
-                    case 'F': case 'f': t.IsSolid = true; t.Type = TileType.Foam;  break;
-                    // Hardened rock has no in-game source — authoring it here is the
-                    // only way it enters the world.
-                    case 'H': case 'h': t.IsSolid = true; t.Type = TileType.Hardened; break;
-                    case '~': t.Fluid = Fluid.SourceCell; break;   // water source (World/Fluids.cs)
-                    // Root wood (tutorial walls): Hardened's rules, wood's colour.
-                    case 'R': case 'r': t.IsSolid = true; t.Type = TileType.Root; break;
-                    // Painted natural & built materials.
-                    case 'W': case 'w': t.IsSolid = true; t.Type = TileType.Wood;        break;
-                    case 'L': case 'l': t.IsSolid = true; t.Type = TileType.Leaves;      break;
-                    case 'P': case 'p': t.IsSolid = true; t.Type = TileType.Planks;      break;
-                    case 'C': case 'c': t.IsSolid = true; t.Type = TileType.Cobblestone; break;
-                    case 'M': case 'm': t.IsSolid = true; t.Type = TileType.Mud;         break;
-                    case 'G': case 'g': t.IsSolid = true; t.Type = TileType.Gravel;      break;
-                    case 'B': case 'b': t.IsSolid = true; t.Type = TileType.Brick;       break;
-                    case 'O': case 'o': t.IsSolid = true; t.Type = TileType.Ore;         break;
-                    case 'K': case 'k': t.IsSolid = true; t.Type = TileType.Obsidian;    break;
-                    case 'A': case 'a': t.IsSolid = true; t.Type = TileType.Magma;       break;
-                    default:            t.IsSolid = false; break;
+                    bool solid = TryParseMaterial(line[tx], out var type) && TileTypes.AllowedOn(type, layer);
+                    cells[tx, ty] = solid ? new ZTile { State = TileState.Solid, Type = type } : default;
                 }
             }
+        }
+    }
+
+    // Material for a chunk-file char (case-insensitive); false for air and anything unknown.
+    private static bool TryParseMaterial(char c, out TileType type)
+    {
+        switch (char.ToUpperInvariant(c))
+        {
+            case 'X': type = TileType.Stone;       return true;
+            case 'D': type = TileType.Dirt;        return true;
+            case 'S': type = TileType.Sand;        return true;
+            case 'F': type = TileType.Foam;        return true;
+            // Hardened rock has no in-game source — authoring it here is the
+            // only way it enters the world.
+            case 'H': type = TileType.Hardened;    return true;
+            // Root wood (tutorial walls): Hardened's rules, wood's colour.
+            case 'R': type = TileType.Root;        return true;
+            // Painted natural & built materials.
+            case 'W': type = TileType.Wood;        return true;
+            case 'L': type = TileType.Leaves;      return true;
+            case 'P': type = TileType.Planks;      return true;
+            case 'C': type = TileType.Cobblestone; return true;
+            case 'M': type = TileType.Mud;         return true;
+            case 'G': type = TileType.Gravel;      return true;
+            case 'B': type = TileType.Brick;       return true;
+            case 'O': type = TileType.Ore;         return true;
+            case 'K': type = TileType.Obsidian;    return true;
+            case 'A': type = TileType.Magma;       return true;
+            default:  type = default;              return false;
         }
     }
     

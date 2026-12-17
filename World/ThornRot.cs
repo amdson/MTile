@@ -97,7 +97,7 @@ public sealed class ThornRot
 
     // A player-placed block that has not solidified yet.
     public static bool IsLoose(ChunkMap map, int gtx, int gty, int now)
-        => map.Ownership.Entries.TryGetValue((gtx, gty), out var claim)
+        => map.Ownership.Entries.TryGetValue((gtx, gty, TileZLayer.Mid), out var claim)
         && now - claim.PlacedFrame < SolidifyFrames;
 
     public static float EatSeconds(TileType type, bool loose)

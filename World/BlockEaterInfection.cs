@@ -96,7 +96,7 @@ public sealed class BlockEaterInfection
     {
         if (team == BlockOwnership.None) return false;
         if (map.GetCellState(gtx, gty) != TileState.Solid) return false;
-        if (!TileTypes.IsPlaceable(map.GetCellType(gtx, gty))) return false;   // Hardened
+        if (TileTypes.IsUnbreakableWall(map.GetCellType(gtx, gty))) return false;   // Hardened, Root
         if (_cells.ContainsKey((gtx, gty))) return false;
         return map.Ownership.TryGet(gtx, gty, map.TerrainFrame, out byte owner, out _)
             && owner != team;

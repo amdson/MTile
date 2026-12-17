@@ -102,7 +102,8 @@ public sealed class RootBlight
         //    leave a snatch entry for the renderer.
         _sproutScratch.Clear();
         foreach (var n in map.Graph.Growing)
-            if (IsPlayerOwner(n.Owner) && InZone(n.Gtx, n.Gty)) _sproutScratch.Add((n.Gtx, n.Gty));
+            if (n.Layer == TileZLayer.Mid && IsPlayerOwner(n.Owner) && InZone(n.Gtx, n.Gty))
+                _sproutScratch.Add((n.Gtx, n.Gty));
         foreach (var (x, y) in _sproutScratch)
         {
             if (!map.CancelSproutQuiet(x, y, out var type)) continue;
@@ -124,7 +125,8 @@ public sealed class RootBlight
         _order.Clear();
         foreach (var kv in map.Ownership.Entries)
         {
-            var (x, y) = kv.Key;
+            var (x, y, z) = kv.Key;
+            if (z != TileZLayer.Mid) continue;   // the blight eats mid-plane builds
             if (_doomed.ContainsKey((x, y)) || !InZone(x, y)) continue;
             if (map.GetCellState(x, y) != TileState.Solid) continue;
             if (!map.Ownership.TryGet(x, y, now, out byte owner, out _) || !IsPlayerOwner(owner)) continue;

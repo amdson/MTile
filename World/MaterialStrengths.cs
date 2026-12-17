@@ -5,9 +5,9 @@ using System.Text.Json;
 
 namespace MTile;
 
-// Per-tile-type tunables loaded from material_strengths.json. Today this is
-// just MaxHP, but the class is set up to grow (bounce factors, friction
-// multipliers, etc.) without churning callers. Lives alongside TileDamage so
+// Per-tile-type tunables loaded from material_strengths.json: durability, recoil
+// bounce, build cost, and how the material behaves off the mid plane (ZFriction,
+// ZClimbable). Lives alongside TileDamage so
 // per-material data has one home.
 public sealed class MaterialStrength
 {
@@ -27,6 +27,12 @@ public sealed class MaterialStrength
     // to Empty after a few seconds, so temporary scaffolding should be the cheapest
     // thing in the game precisely BECAUSE it's temporary.
     public float BuildCost { get; set; } = 1f;
+    // Linear damping (1/s) on a body overlapping this material on a non-mid layer
+    // (-1 or +1). 0 = frictionless pass-through.
+    public float ZFriction { get; set; } = 0f;
+    // On z = -1, does this material act as a climbable / slideable / wall-jumpable
+    // surface (tree trunks, masonry)?
+    public bool  ZClimbable { get; set; } = false;
 }
 
 public static class MaterialStrengths
@@ -45,12 +51,16 @@ public static class MaterialStrengths
         public float? InfestedMaxHP { get; set; }
         public float? Restitution   { get; set; }
         public float? BuildCost     { get; set; }
+        public float? ZFriction     { get; set; }
+        public bool?  ZClimbable    { get; set; }
     }
 
     private static float[] _maxHp;
     private static float[] _infestedMaxHp;
     private static float[] _restitution;
     private static float[] _buildCost;
+    private static float[] _zFriction;
+    private static bool[]  _zClimbable;
 
     static MaterialStrengths() => ApplyTable(Defaults());
 
@@ -60,6 +70,8 @@ public static class MaterialStrengths
         var infested = new float[TileTypes.Count];
         var rest     = new float[TileTypes.Count];
         var cost     = new float[TileTypes.Count];
+        var zFric    = new float[TileTypes.Count];
+        var zClimb   = new bool[TileTypes.Count];
         for (int i = 0; i < TileTypes.Count; i++)
         {
             if (map.TryGetValue((TileType)i, out var m))
@@ -68,6 +80,8 @@ public static class MaterialStrengths
                 infested[i] = m.InfestedMaxHP ?? (m.MaxHP * ThornInfestedDurabilityScale);
                 rest[i]     = m.Restitution;
                 cost[i]     = m.BuildCost;
+                zFric[i]    = m.ZFriction;
+                zClimb[i]   = m.ZClimbable;
             }
             else
             {
@@ -81,6 +95,8 @@ public static class MaterialStrengths
         _infestedMaxHp = infested;
         _restitution   = rest;
         _buildCost     = cost;
+        _zFriction     = zFric;
+        _zClimbable    = zClimb;
     }
 
     // Defaults match the legacy MaxHPFor switch in TileDamage. Behavior on
@@ -93,29 +109,30 @@ public static class MaterialStrengths
         // BuildCost spread is 16× end to end, much wider than the 4× MaxHP spread, so
         // material choice reads as a real speed-vs-durability decision: at BuildMeters'
         // refill rate stone lands ~4/sec while foam sprays as fast as the painter asks.
-        [TileType.Stone] = new() { MaxHP = 2.0f, Restitution = 0.70f, BuildCost = 4.0f  },
-        [TileType.Dirt]  = new() { MaxHP = 1.0f, Restitution = 0.35f, BuildCost = 1.0f  },
-        [TileType.Sand]  = new() { MaxHP = 0.5f, Restitution = 0.05f, BuildCost = 0.5f  },
-        [TileType.Foam]  = new() { MaxHP = 0.5f, Restitution = 0.15f, BuildCost = 0.25f },
+        // ZFriction / ZClimbable only matter off the mid plane (Plans/TODO_GROUP_D_PLAN.md §2.3).
+        [TileType.Stone] = new() { MaxHP = 2.0f, Restitution = 0.70f, BuildCost = 4.0f,  ZFriction = 0.50f, ZClimbable = true  },
+        [TileType.Dirt]  = new() { MaxHP = 1.0f, Restitution = 0.35f, BuildCost = 1.0f,  ZFriction = 1.40f },
+        [TileType.Sand]  = new() { MaxHP = 0.5f, Restitution = 0.05f, BuildCost = 0.5f,  ZFriction = 1.10f },
+        [TileType.Foam]  = new() { MaxHP = 0.5f, Restitution = 0.15f, BuildCost = 0.25f, ZFriction = 1.80f },
         // Hardened rock is 10x stone, deliberately off the end of the scale the other
         // four share: at SlashDamagePerFrame it is seconds of unbroken contact, not the
         // fraction of a second stone costs. BuildCost is unreachable (TileTypes
         // .IsPlaceable refuses the material at the picker) and set absurd so any future
         // path that does get here prices it out rather than silently placing bedrock.
-        [TileType.Hardened] = new() { MaxHP = 20.0f, Restitution = 0.90f, BuildCost = 1e6f },
+        [TileType.Hardened] = new() { MaxHP = 20.0f, Restitution = 0.90f, BuildCost = 1e6f, ZFriction = 0.50f, ZClimbable = true },
         // Root wood (tutorial walls): Hardened's numbers exactly — same rules, other look.
-        [TileType.Root]     = new() { MaxHP = 20.0f, Restitution = 0.90f, BuildCost = 1e6f },
+        [TileType.Root]     = new() { MaxHP = 20.0f, Restitution = 0.90f, BuildCost = 1e6f, ZFriction = 0.50f, ZClimbable = true },
         // Natural & built painted materials (Assets/Tiles/*.png).
-        [TileType.Wood]        = new() { MaxHP = 1.5f,  Restitution = 0.55f, BuildCost = 3.0f  },
-        [TileType.Leaves]      = new() { MaxHP = 0.35f, Restitution = 0.10f, BuildCost = 0.8f  },
-        [TileType.Planks]      = new() { MaxHP = 1.3f,  Restitution = 0.50f, BuildCost = 2.5f  },
-        [TileType.Cobblestone] = new() { MaxHP = 2.3f,  Restitution = 0.75f, BuildCost = 4.5f  },
-        [TileType.Mud]         = new() { MaxHP = 0.75f, Restitution = 0.15f, BuildCost = 1.5f  },
-        [TileType.Gravel]      = new() { MaxHP = 0.6f,  Restitution = 0.15f, BuildCost = 1.5f  },
-        [TileType.Brick]       = new() { MaxHP = 2.3f,  Restitution = 0.75f, BuildCost = 4.5f  },
-        [TileType.Ore]         = new() { MaxHP = 2.6f,  Restitution = 0.80f, BuildCost = 5.0f  },
-        [TileType.Obsidian]    = new() { MaxHP = 6.0f,  Restitution = 0.85f, BuildCost = 10.0f },
-        [TileType.Magma]       = new() { MaxHP = 2.0f,  Restitution = 0.65f, BuildCost = 4.0f  },
+        [TileType.Wood]        = new() { MaxHP = 1.5f,  Restitution = 0.55f, BuildCost = 3.0f,  ZFriction = 0.35f, ZClimbable = true },
+        [TileType.Leaves]      = new() { MaxHP = 0.35f, Restitution = 0.10f, BuildCost = 0.8f,  ZFriction = 3.20f },
+        [TileType.Planks]      = new() { MaxHP = 1.3f,  Restitution = 0.50f, BuildCost = 2.5f,  ZFriction = 0.40f, ZClimbable = true },
+        [TileType.Cobblestone] = new() { MaxHP = 2.3f,  Restitution = 0.75f, BuildCost = 4.5f,  ZFriction = 0.50f, ZClimbable = true },
+        [TileType.Mud]         = new() { MaxHP = 0.75f, Restitution = 0.15f, BuildCost = 1.5f,  ZFriction = 1.40f },
+        [TileType.Gravel]      = new() { MaxHP = 0.6f,  Restitution = 0.15f, BuildCost = 1.5f,  ZFriction = 1.10f },
+        [TileType.Brick]       = new() { MaxHP = 2.3f,  Restitution = 0.75f, BuildCost = 4.5f,  ZFriction = 0.50f, ZClimbable = true },
+        [TileType.Ore]         = new() { MaxHP = 2.6f,  Restitution = 0.80f, BuildCost = 5.0f,  ZFriction = 0.50f, ZClimbable = true },
+        [TileType.Obsidian]    = new() { MaxHP = 6.0f,  Restitution = 0.85f, BuildCost = 10.0f, ZFriction = 0.50f, ZClimbable = true },
+        [TileType.Magma]       = new() { MaxHP = 2.0f,  Restitution = 0.65f, BuildCost = 4.0f,  ZFriction = 0.50f, ZClimbable = true },
     };
 
     public static float MaxHPFor(TileType type)
@@ -152,6 +169,20 @@ public static class MaterialStrengths
     {
         uint i = (uint)type;
         return i < (uint)_restitution.Length ? _restitution[i] : 0.5f;
+    }
+
+    // Damping (1/s) for a body overlapping this material on z = -1 or +1.
+    public static float ZFrictionFor(TileType type)
+    {
+        uint i = (uint)type;
+        return i < (uint)_zFriction.Length ? _zFriction[i] : 0f;
+    }
+
+    // Is this material, on z = -1, a surface a character can cling to and jump off?
+    public static bool IsZClimbable(TileType type)
+    {
+        uint i = (uint)type;
+        return i < (uint)_zClimbable.Length && _zClimbable[i];
     }
 
     public static void Load(string path)
@@ -198,6 +229,8 @@ public static class MaterialStrengths
                     InfestedMaxHP = patch.InfestedMaxHP ?? b.InfestedMaxHP,
                     Restitution   = patch.Restitution   ?? b.Restitution,
                     BuildCost     = patch.BuildCost     ?? b.BuildCost,
+                    ZFriction     = patch.ZFriction     ?? b.ZFriction,
+                    ZClimbable    = patch.ZClimbable    ?? b.ZClimbable,
                 };
             }
             ApplyTable(merged);

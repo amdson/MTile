@@ -153,7 +153,7 @@ public class SpikeOverlayRotTests(ITestOutputHelper output)
     [Theory]
     [InlineData(TileType.Dirt)]
     [InlineData(TileType.Stone)]
-    [InlineData(TileType.Wood)]
+    [InlineData(TileType.Planks)]   // Wood lives on z = -1 now; Planks is the mid wooden block
     public void InfestedBlock_BreaksAt20PercentNormalDamage_WhileUninfestedRequires100Percent(TileType type)
     {
         var m = Ground();

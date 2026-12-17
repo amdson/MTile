@@ -86,7 +86,7 @@ public class FallingImpactDamageTests
         }
 
         var residual = new Dictionary<(int gtx, int gty), float>();
-        foreach (var kv in terrain.Damage.Damaged) residual[kv.Key] = kv.Value;
+        foreach (var kv in terrain.Damage.Damaged) residual[(kv.Key.gtx, kv.Key.gty)] = kv.Value;
         return (broke, residual);
     }
 

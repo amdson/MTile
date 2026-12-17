@@ -49,6 +49,25 @@ public enum TileState : byte
     Spike,
 }
 
+// Photoshop layer convention: higher Z is closer to the viewer, and the first layer
+// destroyed when several occupy the same cell (Plans/TODO_GROUP_D_PLAN.md D1).
+public enum TileZLayer : sbyte
+{
+    Background = -1,   // behind the player (tree trunks)
+    Mid        =  0,   // the collision plane: the ONLY layer that blocks anything
+    Foreground =  1,   // in front of the player (leaves)
+}
+
+// A cell on a non-mid layer (Chunk.BackTiles / FrontTiles). No fluid, team or sprout
+// ref: State is Empty, Sprouting or Solid (never Spike), and an Empty cell always has
+// Type == default, so an empty layer is all-default.
+public struct ZTile
+{
+    public TileState State;
+    public TileType  Type;
+    public bool IsSolid => State == TileState.Solid;
+}
+
 public static class TileStates
 {
     // Air for every "is there room here" question: building, mass, line scans. A spike
@@ -112,13 +131,33 @@ public static class TileTypes
     // Can the player select this material in the block picker and build with it? The
     // gate lives on PlayerCharacter.ActiveBlockType, which every placement verb
     // (build, paint, mass deposit, eruption ball) reads, so one guard covers them all.
-    public static bool IsPlaceable(TileType t) => !IsUnbreakableWall(t);
+    // Natural Wood is trunk wood and lives only on z = -1 (D9); built wood will be its own
+    // type, so the picker can't select it.
+    public static bool IsPlaceable(TileType t) => !IsUnbreakableWall(t) && t != TileType.Wood;
 
     // Can a block grab take this material? Non-grabbable cells are never admitted to a
     // peel group and are skipped by the legacy drag-rip, so they neither come loose nor
     // anchor a group they aren't part of — a hardened cell embedded in dirt still reads
     // as an outward edge to its neighbors, which is what makes it feel set in place.
     public static bool IsGrabbable(TileType t) => !IsUnbreakableWall(t);
+
+    // The layer a material goes on when nothing says otherwise (D3).
+    public static TileZLayer DefaultZLayer(TileType t) => t switch
+    {
+        TileType.Wood   => TileZLayer.Background,
+        TileType.Leaves => TileZLayer.Foreground,
+        _               => TileZLayer.Mid,
+    };
+
+    // May a block of this material sit on layer z? Wood only on -1, Leaves only on +1,
+    // spikes only on the mid plane; everything else anywhere.
+    public static bool AllowedOn(TileType t, TileZLayer z) => t switch
+    {
+        TileType.Wood   => z == TileZLayer.Background,
+        TileType.Leaves => z == TileZLayer.Foreground,
+        TileType.Spike  => z == TileZLayer.Mid,
+        _               => true,
+    };
 
     // The bedrock-grade wall materials (Hardened, Root): one rule set, two looks.
     public static bool IsUnbreakableWall(TileType t) => t is TileType.Hardened or TileType.Root;

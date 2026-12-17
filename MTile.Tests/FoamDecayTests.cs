@@ -17,12 +17,12 @@ public class FoamDecayTests
 
         int? expiredX = null, expiredY = null;
         // Two ticks of 0.4s = 0.8s; still alive.
-        foam.Tick(0.4f, (x, y) => { expiredX = x; expiredY = y; });
-        foam.Tick(0.4f, (x, y) => { expiredX = x; expiredY = y; });
+        foam.Tick(0.4f, (x, y, _) => { expiredX = x; expiredY = y; });
+        foam.Tick(0.4f, (x, y, _) => { expiredX = x; expiredY = y; });
         Assert.Null(expiredX);
 
         // 0.4 + 0.4 + 0.4 = 1.2s, crosses 1.0s → expires.
-        foam.Tick(0.4f, (x, y) => { expiredX = x; expiredY = y; });
+        foam.Tick(0.4f, (x, y, _) => { expiredX = x; expiredY = y; });
         Assert.Equal(5, expiredX);
         Assert.Equal(7, expiredY);
     }

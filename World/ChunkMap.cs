@@ -111,7 +111,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // early (by damage / overwrite) doesn't fire a second BreakCell later.
     public readonly FoamDecay Foam = new();
     // Cached delegate for Foam.Tick so we don't allocate a fresh closure per call.
-    private readonly Action<int, int> _breakCellAction;
+    private readonly Action<int, int, TileZLayer> _breakCellAction;
 
     // Reversible delta log for the dense tile grid (roadmap goal 6). Every tile write
     // + lazy chunk creation funnels through WriteTile/GetOrCreateChunk, which append
@@ -130,7 +130,14 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // identically.
     public IChunkGenerator Generator;
 
-    public ChunkMap() => _breakCellAction = (gx, gy) => BreakCell(gx, gy);
+    public ChunkMap() => _breakCellAction = (gx, gy, z) => BreakCellAtLayer(gx, gy, z);
+
+    // Destruction order of a stacked cell, top first (D1/D2): +1, then 0, then -1.
+    private static readonly TileZLayer[] StackOrder =
+        { TileZLayer.Foreground, TileZLayer.Mid, TileZLayer.Background };
+
+    private static ZTile[,] ZCells(Chunk c, TileZLayer z)
+        => z == TileZLayer.Background ? c.BackTiles : c.FrontTiles;
 
     // Lazily materialize a chunk, journaling the creation so a restore can drop it.
     private Chunk GetOrCreateChunk(Point pos)
@@ -177,6 +184,20 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         TerrainHash ^= CellHash(chunk.ChunkPos, tx, ty, state, type, t.Team, fluid);         // in with the new
         // Any terrain change can alter nearby slope-seeking water paths as well as direct neighbours.
         Fluids.WakeSlope(chunk.ChunkPos.X * Chunk.Size + tx, chunk.ChunkPos.Y * Chunk.Size + ty);
+    }
+
+    // WriteTile for a non-mid layer: journals the prior state/type and XOR-updates
+    // TerrainHash. Touches nothing on the mid plane (no crystal, spike or fluid eviction,
+    // no fluid wake: water only sees z = 0). An Empty cell always stores Type = default.
+    private void WriteZTile(Chunk chunk, int tx, int ty, TileZLayer z, TileState state, TileType type)
+    {
+        ref var t = ref ZCells(chunk, z)[tx, ty];
+        if (state == TileState.Empty) type = default;
+        _journal.RecordTileWrite(chunk.ChunkPos, tx, ty, t.State, t.Type, 0, 0, z);
+        TerrainHash ^= ZCellHash(chunk.ChunkPos, tx, ty, z, t.State, t.Type);
+        t.State = state;
+        t.Type  = type;
+        TerrainHash ^= ZCellHash(chunk.ChunkPos, tx, ty, z, state, type);
     }
 
     // ── Fluids (World/Fluids.cs) ────────────────────────────────────────────────
@@ -253,7 +274,8 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // dropping one on rewind needs no special handling.
     public ulong TerrainHash { get; private set; }
 
-    private static ulong CellHash(Point cp, int tx, int ty, TileState state, TileType type, byte team, byte fluid)
+    private static ulong CellHash(Point cp, int tx, int ty, TileState state, TileType type, byte team, byte fluid,
+                                  ulong layerSalt = 0UL)
     {
         if (state == TileState.Empty && type == default && fluid == 0) return 0UL;
         ulong k = (ulong)(uint)cp.X * 0x9E3779B97F4A7C15UL
@@ -262,11 +284,21 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
                 ^ ((ulong)(byte)state << 56)
                 ^ ((ulong)(byte)type  << 48)
                 ^ ((ulong)team        << 40)
-                ^ ((ulong)fluid       << 32);
+                ^ ((ulong)fluid       << 32)
+                ^ layerSalt;
         k ^= k >> 33; k *= 0xFF51AFD7ED558CCDUL;
         k ^= k >> 33; k *= 0xC4CEB9FE1A85EC53UL;
         return k ^ (k >> 33);
     }
+
+    // Layer salt for hashes and checksums. Mid is 0, so z = 0 values are what they were
+    // before layers existed.
+    private static ulong ZSalt(TileZLayer z)
+        => z == TileZLayer.Mid ? 0UL : (z == TileZLayer.Background ? 0xB5UL : 0xF3UL) << 20;
+
+    // A non-mid cell's hash contribution. Empty contributes nothing, whatever its type.
+    private static ulong ZCellHash(Point cp, int tx, int ty, TileZLayer z, TileState state, TileType type)
+        => state == TileState.Empty ? 0UL : CellHash(cp, tx, ty, state, type, 0, 0, ZSalt(z));
 
     // Seed the fingerprint from the current grid. Terrain arrives via TerrainLoader
     // writing cells directly (not through WriteTile), so without this the hash would
@@ -276,13 +308,13 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     {
         ulong h = 0;
         foreach (var (pos, chunk) in _dict)
+        {
+            // Same per-cell terms as WriteTile/WriteZTile maintain (keyed by ChunkPos).
+            h ^= ChunkHash(chunk);
             for (int tx = 0; tx < Chunk.Size; tx++)
                 for (int ty = 0; ty < Chunk.Size; ty++)
-                {
-                    ref var t = ref chunk.Tiles[tx, ty];
-                    h ^= CellHash(pos, tx, ty, t.State, t.Type, t.Team, t.Fluid);
-                    if (t.Fluid != 0) Fluids.Wake(pos.X * Chunk.Size + tx, pos.Y * Chunk.Size + ty);
-                }
+                    if (chunk.Tiles[tx, ty].Fluid != 0) Fluids.Wake(pos.X * Chunk.Size + tx, pos.Y * Chunk.Size + ty);
+        }
         TerrainHash = h;
     }
 
@@ -423,6 +455,10 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             {
                 ref var t = ref chunk.Tiles[tx, ty];
                 h ^= CellHash(chunk.ChunkPos, tx, ty, t.State, t.Type, t.Team, t.Fluid);
+                ref var b = ref chunk.BackTiles[tx, ty];
+                h ^= ZCellHash(chunk.ChunkPos, tx, ty, TileZLayer.Background, b.State, b.Type);
+                ref var f = ref chunk.FrontTiles[tx, ty];
+                h ^= ZCellHash(chunk.ChunkPos, tx, ty, TileZLayer.Foreground, f.State, f.Type);
             }
         return h;
     }
@@ -462,6 +498,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         foreach (var s in Graph.Growing)
         foreach (var face in TileSproutNode.FaceOrder)
         {
+            if (s.Layer != TileZLayer.Mid) break;   // only the mid plane blocks
             if ((s.Faces & face) == 0) continue;
             var c = s.VolumeCenter(face);
             if (c.X + half <= region.Left || c.X - half >= region.Right) continue;
@@ -494,6 +531,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         foreach (var s in Graph.Growing)
         foreach (var face in TileSproutNode.FaceOrder)
         {
+            if (s.Layer != TileZLayer.Mid) break;   // only the mid plane blocks
             if ((s.Faces & face) == 0) continue;
             var c = s.VolumeCenter(face);
             if (c.X + half <= region.Left || c.X - half >= region.Right) continue;
@@ -514,6 +552,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         foreach (var s in Graph.Growing)
         foreach (var face in TileSproutNode.FaceOrder)
         {
+            if (s.Layer != TileZLayer.Mid) break;   // only the mid plane blocks
             if ((s.Faces & face) == 0) continue;
             var c = s.VolumeCenter(face);
             if (worldX < c.X - half || worldX > c.X + half) continue;
@@ -567,6 +606,71 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     public float MaxHPFor(int gtx, int gty, TileType type)
         => TileDamage.MaxHPFor(type, Rot.Has(gtx, gty));
 
+    // ── Z layers (Plans/TODO_GROUP_D_PLAN.md §2) ────────────────────────────────
+    // The (gtx, gty) queries above mean the mid plane, z = 0, and always will. These
+    // take the layer. Unloaded chunks read as Empty / Stone, like the mid forms.
+
+    public TileState GetCellState(int gtx, int gty, TileZLayer z)
+    {
+        if (z == TileZLayer.Mid) return GetCellState(gtx, gty);
+        return TryGet(new Point(gtx >> 4, gty >> 4), out var chunk)
+            ? ZCells(chunk, z)[gtx & 15, gty & 15].State : TileState.Empty;
+    }
+
+    public TileType GetCellType(int gtx, int gty, TileZLayer z)
+    {
+        if (z == TileZLayer.Mid) return GetCellType(gtx, gty);
+        return TryGet(new Point(gtx >> 4, gty >> 4), out var chunk)
+            ? ZCells(chunk, z)[gtx & 15, gty & 15].Type : TileType.Stone;
+    }
+
+    public bool IsSolidCell(int gtx, int gty, TileZLayer z) => GetCellState(gtx, gty, z) == TileState.Solid;
+
+    // Effective MaxHP of a block on layer z. Thorn rot only ever infests the mid plane.
+    public float MaxHPFor(int gtx, int gty, TileType type, TileZLayer z)
+        => z == TileZLayer.Mid ? MaxHPFor(gtx, gty, type) : TileDamage.MaxHPFor(type);
+
+    // Is a Solid block on any layer of this cell?
+    public bool HasAnySolid(int gtx, int gty)
+    {
+        if (!TryGet(new Point(gtx >> 4, gty >> 4), out var chunk)) return false;
+        int tx = gtx & 15, ty = gty & 15;
+        return chunk.Tiles[tx, ty].IsSolid || chunk.FrontTiles[tx, ty].IsSolid || chunk.BackTiles[tx, ty].IsSolid;
+    }
+
+    // The topmost Solid block of the cell, checking +1, then 0, then -1.
+    public bool TryGetTopSolid(int gtx, int gty, out TileZLayer layer, out TileType type)
+    {
+        foreach (var z in StackOrder)
+            if (GetCellState(gtx, gty, z) == TileState.Solid)
+            {
+                layer = z;
+                type  = GetCellType(gtx, gty, z);
+                return true;
+            }
+        layer = TileZLayer.Mid;
+        type  = default;
+        return false;
+    }
+
+    // The block a grab would take: the topmost Solid block, if its material is grabbable.
+    // False when the cell has no Solid block or its top one is not grabbable (the grab
+    // never reaches past it to a block behind).
+    public bool TryGetTopGrabbable(int gtx, int gty, out TileZLayer layer, out TileType type)
+        => TryGetTopSolid(gtx, gty, out layer, out type) && TileTypes.IsGrabbable(type);
+
+    // The other layer whose Solid block can hold a sprout on layer z in place (same-cell
+    // support), preferring Mid, then Background, then Foreground. Null when none.
+    private TileZLayer? AnchorFor(int gtx, int gty, TileZLayer z)
+    {
+        if (z != TileZLayer.Mid        && GetCellState(gtx, gty) == TileState.Solid) return TileZLayer.Mid;
+        if (z != TileZLayer.Background && GetCellState(gtx, gty, TileZLayer.Background) == TileState.Solid) return TileZLayer.Background;
+        if (z != TileZLayer.Foreground && GetCellState(gtx, gty, TileZLayer.Foreground) == TileState.Solid) return TileZLayer.Foreground;
+        return null;
+    }
+
+    private const SproutFaces AllFaces = SproutFaces.Below | SproutFaces.Left | SproutFaces.Right | SproutFaces.Above;
+
     // World-coord shim — kept for HandleBuildInput / tests / existing call sites.
     public bool TrySpawnSprout(float worldX, float worldY)
     {
@@ -576,21 +680,22 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
 
     // Every Solid 4-neighbour of (gtx, gty), as a face mask. This is the whole
     // support query — a sprout has no recorded parent, it just asks the grid.
-    private SproutFaces SolidFaces(int gtx, int gty)
+    // Support counts same-layer neighbours only: a leaf holds to leaves, not to dirt.
+    private SproutFaces SolidFaces(int gtx, int gty, TileZLayer z = TileZLayer.Mid)
     {
         var f = SproutFaces.None;
-        if (GetCellState(gtx,     gty + 1) == TileState.Solid) f |= SproutFaces.Below;
-        if (GetCellState(gtx - 1, gty    ) == TileState.Solid) f |= SproutFaces.Left;
-        if (GetCellState(gtx + 1, gty    ) == TileState.Solid) f |= SproutFaces.Right;
-        if (GetCellState(gtx,     gty - 1) == TileState.Solid) f |= SproutFaces.Above;
+        if (GetCellState(gtx,     gty + 1, z) == TileState.Solid) f |= SproutFaces.Below;
+        if (GetCellState(gtx - 1, gty,     z) == TileState.Solid) f |= SproutFaces.Left;
+        if (GetCellState(gtx + 1, gty,     z) == TileState.Solid) f |= SproutFaces.Right;
+        if (GetCellState(gtx,     gty - 1, z) == TileState.Solid) f |= SproutFaces.Above;
         return f;
     }
 
-    private bool HasSproutNeighbour(int gtx, int gty)
-        => Graph.TryGet(gtx,     gty + 1, out _)
-        || Graph.TryGet(gtx - 1, gty,     out _)
-        || Graph.TryGet(gtx + 1, gty,     out _)
-        || Graph.TryGet(gtx,     gty - 1, out _);
+    private bool HasSproutNeighbour(int gtx, int gty, TileZLayer z = TileZLayer.Mid)
+        => Graph.TryGet(gtx,     gty + 1, z, out _)
+        || Graph.TryGet(gtx - 1, gty,     z, out _)
+        || Graph.TryGet(gtx + 1, gty,     z, out _)
+        || Graph.TryGet(gtx,     gty - 1, z, out _);
 
     // True when a newly-requested manual cell touching Solid terrain should still park
     // as a Pending outline behind an earlier same-owner sprout rather than igniting off
@@ -600,19 +705,19 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     //   • Adjacent same-owner Growing sprout(s) that do NOT share any real solid face
     //     with `solidFaces` (e.g. a 2-cell bridge contacting a far wall). Continuing
     //     along the same floor/wall shares that solid face and starts Growing right away.
-    private bool ShouldDeferToEarlierSprout(int gtx, int gty, byte owner, SproutFaces solidFaces)
+    private bool ShouldDeferToEarlierSprout(int gtx, int gty, TileZLayer z, byte owner, SproutFaces solidFaces)
     {
         bool hasSameOwnerGrowing = false;
         bool sharesSolidSurface = false;
         foreach (var face in TileSproutNode.FaceOrder)
         {
             var o = TileSproutNode.FaceOffset(face);
-            if (!Graph.TryGet(gtx + o.X, gty + o.Y, out var nb)) continue;
+            if (!Graph.TryGet(gtx + o.X, gty + o.Y, z, out var nb)) continue;
             if (nb.Owner != owner) continue;
             if (nb.Status == TileSproutStatus.Pending) return true;
             hasSameOwnerGrowing = true;
             var shared = nb.Faces & solidFaces;
-            if (shared != SproutFaces.None && (SolidFaces(nb.Gtx, nb.Gty) & shared) != SproutFaces.None)
+            if (shared != SproutFaces.None && (SolidFaces(nb.Gtx, nb.Gty, z) & shared) != SproutFaces.None)
                 sharesSolidSurface = true;
         }
         return hasSameOwnerGrowing && !sharesSolidSurface;
@@ -626,7 +731,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         foreach (var face in TileSproutNode.FaceOrder)
         {
             var o = TileSproutNode.FaceOffset(face);
-            if (!Graph.TryGet(ghost.Gtx + o.X, ghost.Gty + o.Y, out var nb)) continue;
+            if (!Graph.TryGet(ghost.Gtx + o.X, ghost.Gty + o.Y, ghost.Layer, out var nb)) continue;
             if (nb.Owner == ghost.Owner && nb.PlaceOrder < ghost.PlaceOrder)
                 return true;
         }
@@ -634,7 +739,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     }
 
     private SproutFaces AllowedSolidFaces(TileSproutNode ghost)
-        => SolidFaces(ghost.Gtx, ghost.Gty) & ~ghost.DeferredSolidFaces;
+        => SolidFaces(ghost.Gtx, ghost.Gty, ghost.Layer) & ~ghost.DeferredSolidFaces;
 
     // Request a tile at (gtx, gty). Returns the created node (Pending or Growing)
     // or null if the cell is already occupied / has nothing to grow from.
@@ -653,44 +758,56 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // their moment in the wave's recorded sweep has arrived (TickSprouts'
     // due-scan). The accept/reject decision is IDENTICAL to the untagged path —
     // that is what keeps the final avalanche shape invariant under the gate.
+    //
+    // Layers: the block goes on `layer`, or by default on its material's layer
+    // (TileTypes.DefaultZLayer: Wood -1, Leaves +1, the rest 0). A material not allowed
+    // on that layer is refused (Wood/Leaves never on 0). Support is same-layer faces, or,
+    // failing those, a Solid block on another layer of the SAME cell (the anchor: dirt
+    // placed over a trunk). An anchored sprout grows from the centre on all four faces;
+    // those faces are visual, not support. Non-mid requests never touch mid-only tables
+    // (crystals, avalanche cells).
     public TileSproutNode TryRequestTile(int gtx, int gty, TileType type = TileType.Stone,
                                          EntityId wave = default, byte owner = BlockOwnership.None,
-                                         SproutSource source = SproutSource.Paint)
+                                         SproutSource source = SproutSource.Paint, TileZLayer? layer = null)
     {
         // Spike tiles are open: a block requested onto one replaces it (WriteTile).
         // Spikes themselves never sprout — they go through TryRequestSpike.
         if (type == TileType.Spike) return null;
-        if (!GetCellState(gtx, gty).IsOpen()) return null;
-        if (Graph.TryGet(gtx, gty, out _)) return null;   // already requested
+        var z = layer ?? TileTypes.DefaultZLayer(type);
+        if (!TileTypes.AllowedOn(type, z)) return null;
+        bool mid = z == TileZLayer.Mid;
+        if (mid ? !GetCellState(gtx, gty).IsOpen() : GetCellState(gtx, gty, z) != TileState.Empty) return null;
+        if (Graph.TryGet(gtx, gty, z, out _)) return null;   // already requested
 
-        var faces = SolidFaces(gtx, gty);
+        var faces = SolidFaces(gtx, gty, z);
+        TileZLayer? anchor = faces == SproutFaces.None ? AnchorFor(gtx, gty, z) : null;
         var (chunkPos, tx, ty) = GlobalCellToChunkLocal(gtx, gty);
 
-        if (faces != SproutFaces.None)
+        if (faces != SproutFaces.None || anchor != null)
         {
             if (!wave.IsNone && MovementConfig.Current.AvalancheSurfaceLag > 0f)
             {
                 // Supported but not due: park stamped. The due-scan re-derives
                 // SolidFaces at promotion time, so support changes in the gap
                 // are honoured.
-                Crystals.Remove(gtx, gty);
-                var parked = Graph.AddPending(chunkPos, tx, ty, gtx, gty);
+                if (mid) Crystals.Remove(gtx, gty);
+                var parked = Graph.AddPending(chunkPos, tx, ty, gtx, gty, z);
                 parked.Type        = type;
                 parked.WaveId      = wave;
                 parked.RequestTime = SproutClock;
                 parked.Owner       = owner;
                 parked.Source      = source;
                 parked.PlaceOrder  = ++_nextSproutOrder;
-                Waves.MarkCell(wave, gtx, gty);
+                if (mid) Waves.MarkCell(wave, gtx, gty);
                 return parked;
             }
-            if (wave.IsNone && ShouldDeferToEarlierSprout(gtx, gty, owner, faces))
+            if (wave.IsNone && faces != SproutFaces.None && ShouldDeferToEarlierSprout(gtx, gty, z, owner, faces))
             {
                 // Outline path made contact with a surface: park Pending and defer the
                 // pre-existing solid faces so blocks grow strictly in placement order
                 // instead of back-igniting from the contacted surface.
-                Crystals.Remove(gtx, gty);
-                var deferred = Graph.AddPending(chunkPos, tx, ty, gtx, gty);
+                if (mid) Crystals.Remove(gtx, gty);
+                var deferred = Graph.AddPending(chunkPos, tx, ty, gtx, gty, z);
                 deferred.Type               = type;
                 deferred.WaveId             = wave;
                 deferred.RequestTime        = SproutClock;
@@ -702,35 +819,62 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             }
             var chunk = GetOrCreateChunk(chunkPos);
             var node = Graph.AddGrowing(chunkPos, tx, ty, gtx, gty,
-                faces, LifetimeFor(wave, source));
+                anchor != null ? AllFaces : faces, LifetimeFor(wave, source), z);
+            node.AnchorLayer = anchor;
             node.Type   = type;
             node.Source = source;
             node.WaveId = wave;
             node.RequestTime = SproutClock;
             node.Owner  = owner;
             node.PlaceOrder = ++_nextSproutOrder;
-            WriteTile(chunk, tx, ty, TileState.Sprouting, type, node);
+            WriteSproutCell(chunk, node);
             StampPlaced(node);
-            Waves.MarkCell(wave, gtx, gty);
+            if (mid) Waves.MarkCell(wave, gtx, gty);
             OnTilePlaced?.Invoke(CellCenter(gtx, gty), type);
             return node;
         }
 
-        if (!HasSproutNeighbour(gtx, gty)) return null;
+        if (!HasSproutNeighbour(gtx, gty, z)) return null;
 
         // Pending nodes don't touch tile state — they're invisible to the world.
         // Chunk auto-creation deferred to promotion. Type is stamped on the node
         // so it survives the Pending→Growing handoff.
-        Crystals.Remove(gtx, gty);   // a requested tile owns the cell (see WriteTile)
-        var pending = Graph.AddPending(chunkPos, tx, ty, gtx, gty);
+        if (mid) Crystals.Remove(gtx, gty);   // a requested tile owns the cell (see WriteTile)
+        var pending = Graph.AddPending(chunkPos, tx, ty, gtx, gty, z);
         pending.Type        = type;
         pending.WaveId      = wave;
         pending.RequestTime = SproutClock;
         pending.Owner       = owner;
         pending.Source      = source;
         pending.PlaceOrder  = ++_nextSproutOrder;
-        Waves.MarkCell(wave, gtx, gty);
+        if (mid) Waves.MarkCell(wave, gtx, gty);
         return pending;
+    }
+
+    // A node just became Growing: mark its cell Sprouting on the node's layer. Only the
+    // mid plane carries the Tile.Sprout back-reference.
+    private void WriteSproutCell(Chunk chunk, TileSproutNode n)
+    {
+        if (n.Layer == TileZLayer.Mid) WriteTile(chunk, n.Tx, n.Ty, TileState.Sprouting, n.Type, n);
+        else                           WriteZTile(chunk, n.Tx, n.Ty, n.Layer, TileState.Sprouting, n.Type);
+    }
+
+    // Promote a Pending ghost on `faces`; with no face, on a same-cell anchor (all four
+    // faces, visual). Materializes its cell. False when neither supports it.
+    private bool PromoteGhost(TileSproutNode ghost, SproutFaces faces, float initialAge)
+    {
+        TileZLayer? anchor = null;
+        if (faces == SproutFaces.None)
+        {
+            anchor = AnchorFor(ghost.Gtx, ghost.Gty, ghost.Layer);
+            if (anchor == null) return false;
+            faces = AllFaces;
+        }
+        if (!Graph.TryPromote(ghost, faces, LifetimeFor(ghost), initialAge)) return false;
+        ghost.AnchorLayer = anchor;
+        WriteSproutCell(GetOrCreateChunk(ghost.ChunkPos), ghost);
+        StampPlaced(ghost);
+        return true;
     }
 
     // Walls block avalanches (todo #4): is (gtx, gty) occupied — Solid, or a visible
@@ -820,11 +964,11 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     public TileSproutNode ForceSprout(int gtx, int gty, TileType type, byte owner = BlockOwnership.None)
     {
         if (type == TileType.Spike || !GetCellState(gtx, gty).IsOpen()) return null;
+        if (!TileTypes.AllowedOn(type, TileZLayer.Mid)) return null;   // mid plane only
         if (Graph.TryGet(gtx, gty, out _)) return null;
 
         var faces = SolidFaces(gtx, gty);
-        if (faces == SproutFaces.None)
-            faces = SproutFaces.Below | SproutFaces.Left | SproutFaces.Right | SproutFaces.Above;
+        if (faces == SproutFaces.None) faces = AllFaces;
 
         var (chunkPos, tx, ty) = GlobalCellToChunkLocal(gtx, gty);
         var chunk = GetOrCreateChunk(chunkPos);
@@ -856,7 +1000,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // frame. An unowned node clears any claim, so "re-placing re-stamps" holds for
     // every placer, not just players.
     private void StampPlaced(TileSproutNode n)
-        => Ownership.Stamp(n.Gtx, n.Gty, n.Owner, TerrainFrame);
+        => Ownership.Stamp(n.Gtx, n.Gty, n.Layer, n.Owner, TerrainFrame);
 
     // Advance every Growing sprout, finalize the complete ones (cell flips to
     // Solid, sprout dropped from the graph), then promote any Pending ghost that
@@ -918,11 +1062,16 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             foreach (var n in finalize)
             {
                 if (_dict.TryGetValue(n.ChunkPos, out var chunk))
-                    WriteTile(chunk, n.Tx, n.Ty, TileState.Solid, chunk.Tiles[n.Tx, n.Ty].Type, null);
+                {
+                    if (n.Layer == TileZLayer.Mid)
+                        WriteTile(chunk, n.Tx, n.Ty, TileState.Solid, chunk.Tiles[n.Tx, n.Ty].Type, null);
+                    else
+                        WriteZTile(chunk, n.Tx, n.Ty, n.Layer, TileState.Solid, ZCells(chunk, n.Layer)[n.Tx, n.Ty].Type);
+                }
                 // Foam tiles get a decay timer registered the moment they finalize;
                 // see FoamDecay. Other types never enter the decay map.
                 if (n.Type == TileType.Foam)
-                    Foam.Register(n.Gtx, n.Gty);
+                    Foam.Register(n.Gtx, n.Gty, n.Layer);
                 // Age crossed Lifetime this tick; pass 2 carries the overshoot
                 // (Age − Lifetime ∈ [0, dt)) into each child's starting Age so growth
                 // is continuous across the handoff instead of resuming from t=0 (which
@@ -941,7 +1090,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             {
                 var o = TileSproutNode.FaceOffset(face);
                 int cgtx = n.Gtx + o.X, cgty = n.Gty + o.Y;
-                if (!Graph.TryGet(cgtx, cgty, out var ghost)) continue;
+                if (!Graph.TryGet(cgtx, cgty, n.Layer, out var ghost)) continue;
                 if (ghost.Status != TileSproutStatus.Pending || !ghost.WaveId.IsNone) continue;
                 if (n.PlaceOrder > ghost.PlaceOrder
                     || (n.Owner != ghost.Owner && HasEarlierLiveNeighbour(ghost)))
@@ -960,7 +1109,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             {
                 var o = TileSproutNode.FaceOffset(face);
                 int cgtx = n.Gtx + o.X, cgty = n.Gty + o.Y;
-                if (!Graph.TryGet(cgtx, cgty, out var ghost)) continue;
+                if (!Graph.TryGet(cgtx, cgty, n.Layer, out var ghost)) continue;
                 if (ghost.Status != TileSproutStatus.Pending) continue;
                 if (!WaveDue(ghost)) continue;
 
@@ -973,20 +1122,13 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
                 }
                 else
                 {
-                    promoteFaces = SolidFaces(cgtx, cgty);
+                    promoteFaces = SolidFaces(cgtx, cgty, ghost.Layer);
                 }
 
                 // Carry THIS parent's leftover: with per-source speeds a ring no longer
                 // shares one clock, so the ring-wide max would over-advance a slow
-                // neighbour's children.
-                if (!Graph.TryPromote(ghost, promoteFaces,
-                                      LifetimeFor(ghost), MathF.Max(0f, n.Age - n.Lifetime)))
-                    continue;
-
-                // Materialize the chunk + tile state now that the ghost is physical.
-                var ghostChunk = GetOrCreateChunk(ghost.ChunkPos);
-                WriteTile(ghostChunk, ghost.Tx, ghost.Ty, TileState.Sprouting, ghost.Type, ghost);
-                StampPlaced(ghost);
+                // neighbour's children. Materializes the chunk + tile state.
+                PromoteGhost(ghost, promoteFaces, MathF.Max(0f, n.Age - n.Lifetime));
             }
         }
 
@@ -1005,7 +1147,8 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
                 {
                     if (WaveDue(g)) _dueScratch.Add(g);
                 }
-                else if (!HasEarlierLiveNeighbour(g) && AllowedSolidFaces(g) != SproutFaces.None)
+                else if (!HasEarlierLiveNeighbour(g)
+                         && (AllowedSolidFaces(g) != SproutFaces.None || AnchorFor(g.Gtx, g.Gty, g.Layer) != null))
                 {
                     _dueScratch.Add(g);
                 }
@@ -1019,20 +1162,14 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
                     // pass 2's overshoot carry: growth is continuous against the schedule.
                     float late = MathF.Min(
                         SproutClock - (ghost.RequestTime + MovementConfig.Current.AvalancheSurfaceLag), dt);
-                    if (!Graph.TryPromote(ghost, SolidFaces(ghost.Gtx, ghost.Gty),
-                                          LifetimeFor(ghost), MathF.Max(0f, late)))
-                        continue;   // no solid support yet — stays pending for pass 2 / a later scan
+                    // No support yet: stays pending for pass 2 / a later scan.
+                    PromoteGhost(ghost, SolidFaces(ghost.Gtx, ghost.Gty, ghost.Layer), MathF.Max(0f, late));
                 }
                 else
                 {
                     if (HasEarlierLiveNeighbour(ghost)) continue;
-                    if (!Graph.TryPromote(ghost, AllowedSolidFaces(ghost), LifetimeFor(ghost), 0f))
-                        continue;
+                    PromoteGhost(ghost, AllowedSolidFaces(ghost), 0f);
                 }
-
-                var ghostChunk = GetOrCreateChunk(ghost.ChunkPos);
-                WriteTile(ghostChunk, ghost.Tx, ghost.Ty, TileState.Sprouting, ghost.Type, ghost);
-                StampPlaced(ghost);
             }
         }
     }
@@ -1053,7 +1190,11 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // cancelled outright (its cell reverts to Empty). Called from BreakCell, so
     // it's O(4) per break rather than a sweep — and it has to be immediate,
     // because physics reads the face volumes every step.
-    private void DropSupportFor(int gtx, int gty)
+    //
+    // Layers: faces are same-layer, so only layer z's neighbours lose one. A same-cell
+    // sprout on another layer anchored on z moves to another Solid layer of the cell or
+    // is cancelled; an anchored sprout's (visual) faces are never support.
+    private void DropSupportFor(int gtx, int gty, TileZLayer z = TileZLayer.Mid)
     {
         _ghostsDirty = true;   // a break can orphan ghosts; swept next TickSprouts
 
@@ -1061,19 +1202,40 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         {
             var o = TileSproutNode.FaceOffset(face);
             int ngtx = gtx + o.X, ngty = gty + o.Y;
-            if (!Graph.TryGet(ngtx, ngty, out var n)) continue;
+            if (!Graph.TryGet(ngtx, ngty, z, out var n)) continue;
             if (n.Status != TileSproutStatus.Growing) continue;
+            if (n.AnchorLayer != null) continue;
 
             // The face of the neighbour that points back at the broken cell.
             n.Faces &= ~TileSproutNode.FaceTowards(ngtx, ngty, gtx, gty);
             if (n.Faces != SproutFaces.None) continue;
-
-            if (_dict.TryGetValue(n.ChunkPos, out var chunk))
-                WriteTile(chunk, n.Tx, n.Ty, TileState.Empty, chunk.Tiles[n.Tx, n.Ty].Type, null);
-            Ownership.Clear(n.Gtx, n.Gty);
-            Waves.ForgetCell(n.Gtx, n.Gty);
-            Graph.Remove(n);
+            CancelUnsupportedSprout(n);
         }
+
+        foreach (var other in StackOrder)
+        {
+            if (other == z) continue;
+            if (!Graph.TryGet(gtx, gty, other, out var a)) continue;
+            if (a.Status != TileSproutStatus.Growing || a.AnchorLayer != z) continue;
+            a.AnchorLayer = AnchorFor(gtx, gty, other);
+            if (a.AnchorLayer == null) CancelUnsupportedSprout(a);
+        }
+    }
+
+    // Cancel a Growing sprout that lost all support: empty its cell on its layer, drop
+    // its claim and (mid only) its avalanche cell. No break event.
+    private void CancelUnsupportedSprout(TileSproutNode n)
+    {
+        if (_dict.TryGetValue(n.ChunkPos, out var chunk))
+        {
+            if (n.Layer == TileZLayer.Mid)
+                WriteTile(chunk, n.Tx, n.Ty, TileState.Empty, chunk.Tiles[n.Tx, n.Ty].Type, null);
+            else
+                WriteZTile(chunk, n.Tx, n.Ty, n.Layer, TileState.Empty, default);
+        }
+        Ownership.Clear(n.Gtx, n.Gty, n.Layer);
+        if (n.Layer == TileZLayer.Mid) Waves.ForgetCell(n.Gtx, n.Gty);
+        Graph.Remove(n);
     }
 
     // A ghost is only ever going to grow if it can reach something that can
@@ -1089,14 +1251,15 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         _ghostsDirty = false;
         if (Graph.Pending.Count == 0) return;
 
-        var reachable = new HashSet<(int, int)>();
+        var reachable = new HashSet<(int, int, TileZLayer)>();
         var queue = new Queue<TileSproutNode>();
 
-        // Seeds: ghosts directly touching a Solid cell or a Growing sprout.
+        // Seeds: ghosts directly touching a Solid cell or a Growing sprout on their own
+        // layer, or sitting on a Solid same-cell anchor.
         foreach (var g in Graph.Pending)
         {
             if (!TouchesSupport(g)) continue;
-            if (reachable.Add((g.Gtx, g.Gty))) queue.Enqueue(g);
+            if (reachable.Add((g.Gtx, g.Gty, g.Layer))) queue.Enqueue(g);
         }
 
         while (queue.Count > 0)
@@ -1105,7 +1268,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             foreach (var face in TileSproutNode.FaceOrder)
             {
                 var o = TileSproutNode.FaceOffset(face);
-                if (!Graph.TryGet(g.Gtx + o.X, g.Gty + o.Y, out var nb)) continue;
+                if (!Graph.TryGet(g.Gtx + o.X, g.Gty + o.Y, g.Layer, out var nb)) continue;
                 if (nb.Status != TileSproutStatus.Pending) continue;
                 // Manual outlines only inherit support forward in placement order, never
                 // backwards from a later-placed ghost or across a foreign owner while
@@ -1114,7 +1277,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
                     && (g.PlaceOrder > nb.PlaceOrder
                         || (g.Owner != nb.Owner && HasEarlierLiveNeighbour(nb))))
                     continue;
-                if (reachable.Add((nb.Gtx, nb.Gty))) queue.Enqueue(nb);
+                if (reachable.Add((nb.Gtx, nb.Gty, nb.Layer))) queue.Enqueue(nb);
             }
         }
 
@@ -1122,13 +1285,14 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
 
         bool TouchesSupport(TileSproutNode g)
         {
+            if (AnchorFor(g.Gtx, g.Gty, g.Layer) != null) return true;
             if (g.WaveId.IsNone)
             {
                 if (AllowedSolidFaces(g) != SproutFaces.None) return true;
                 foreach (var face in TileSproutNode.FaceOrder)
                 {
                     var o = TileSproutNode.FaceOffset(face);
-                    if (Graph.TryGet(g.Gtx + o.X, g.Gty + o.Y, out var nb)
+                    if (Graph.TryGet(g.Gtx + o.X, g.Gty + o.Y, g.Layer, out var nb)
                         && nb.Status == TileSproutStatus.Growing
                         && nb.PlaceOrder < g.PlaceOrder
                         && (nb.Owner == g.Owner || !HasEarlierLiveNeighbour(g)))
@@ -1140,8 +1304,8 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             {
                 var o = TileSproutNode.FaceOffset(face);
                 int ngtx = g.Gtx + o.X, ngty = g.Gty + o.Y;
-                if (GetCellState(ngtx, ngty) == TileState.Solid) return true;
-                if (Graph.TryGet(ngtx, ngty, out var nb) && nb.Status == TileSproutStatus.Growing)
+                if (GetCellState(ngtx, ngty, g.Layer) == TileState.Solid) return true;
+                if (Graph.TryGet(ngtx, ngty, g.Layer, out var nb) && nb.Status == TileSproutStatus.Growing)
                     return true;
             }
             return false;
@@ -1190,6 +1354,121 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         if (Thorns.Reinforces(gtx, gty)) amount *= ThornPatches.ReinforceDamageScale;
         if (!Damage.ApplyDamage(gtx, gty, amount, type, Rot.Has(gtx, gty))) return false;
         return BreakCell(gtx, gty, impactDir, impactIntensity);
+    }
+
+    // DamageCell on one layer. Mid is exactly DamageCell. On -1/+1: no-op unless the
+    // cell is Solid there; crossing the block's MaxHP breaks it (BreakCellAtLayer). No
+    // thorn reinforcement or rot off the mid plane.
+    public bool DamageCellAtLayer(int gtx, int gty, TileZLayer z, float amount,
+                                  Vector2 impactDir = default, float impactIntensity = 0f)
+    {
+        if (z == TileZLayer.Mid) return DamageCell(gtx, gty, amount, impactDir, impactIntensity);
+        if (GetCellState(gtx, gty, z) != TileState.Solid) return false;
+        var type = GetCellType(gtx, gty, z);
+        if (!Damage.ApplyDamage(gtx, gty, z, amount, TileDamage.MaxHPFor(type))) return false;
+        return BreakCellAtLayer(gtx, gty, z, impactDir, impactIntensity);
+    }
+
+    // Top-block-first damage for a stacked cell (D2): +1, then 0, then -1. The topmost
+    // Solid block takes the hit; if that breaks it, what was left after paying its
+    // remaining HP carries on to the next Solid block down, so a leaf never armours the
+    // dirt behind it, while a weak hit stops at the leaf. Thorn reinforcement and rot
+    // apply on the mid plane only. Non-Solid layers (empty, sprouting) pass the hit on;
+    // a mid spike the hit reaches is knocked off, as DamageCell does.
+    //   maxMaterialHp > 0 (Hitbox.TileMaxMaterialHP): a block above the cap stops the
+    //     hit undamaged (so a capped hit that clears a leaf stops at the stone).
+    //   midReachable false: the caller's reach test (TileReach) says z = 0 can't be hit
+    //     here. A Solid mid block then stops the hit undamaged and unreported, and with
+    //     an empty mid the hit goes on to -1.
+    // Returns true when any layer broke; `hit` says which and where the hit ended.
+    public bool DamageCellStack(int gtx, int gty, float amount, out TileDamageHitSummary hit,
+                                Vector2 impactDir = default, float impactIntensity = 0f,
+                                float maxMaterialHp = 0f, bool midReachable = true)
+    {
+        hit = default;
+        float remaining = amount;
+        foreach (var z in StackOrder)
+        {
+            var state = GetCellState(gtx, gty, z);
+            if (z == TileZLayer.Mid)
+            {
+                if (!midReachable)
+                {
+                    if (state == TileState.Solid) break;
+                    continue;
+                }
+                if (state == TileState.Spike)
+                {
+                    if (remaining > 0f) ClearSpike(gtx, gty);
+                    continue;
+                }
+            }
+            if (state != TileState.Solid) continue;
+
+            var type    = GetCellType(gtx, gty, z);
+            float maxHp = MaxHPFor(gtx, gty, type, z);
+            hit.Struck = true;
+            hit.Layer  = z;
+            hit.Type   = type;
+            hit.MaxHp  = maxHp;
+            if (maxMaterialHp > 0f && maxHp > maxMaterialHp)
+            {
+                hit.Stopped = true;
+                hit.Capped  = true;
+                break;
+            }
+            float scale = z == TileZLayer.Mid && Thorns.Reinforces(gtx, gty) ? ThornPatches.ReinforceDamageScale : 1f;
+            float toBreak = MathF.Max(0f, maxHp - Damage.Get(gtx, gty, z)) / scale;
+            if (!Damage.ApplyDamage(gtx, gty, z, remaining * scale, maxHp))
+            {
+                hit.Stopped = true;
+                break;
+            }
+            BreakCellAtLayer(gtx, gty, z, impactDir, impactIntensity);
+            hit.BrokenMask |= TileDamageHitSummary.Bit(z);
+            remaining = MathF.Max(0f, remaining - toBreak);
+            if (remaining <= 0f) break;
+        }
+        return hit.BrokenMask != 0;
+    }
+
+    public bool DamageCellStack(int gtx, int gty, float amount,
+                                Vector2 impactDir = default, float impactIntensity = 0f,
+                                float maxMaterialHp = 0f, bool midReachable = true)
+        => DamageCellStack(gtx, gty, amount, out _, impactDir, impactIntensity, maxMaterialHp, midReachable);
+
+    // BreakCell on one layer. Mid is exactly BreakCell. On -1/+1 it clears a Solid or
+    // Sprouting cell and only that layer's damage, ownership, foam and sprout entries;
+    // the mid-plane tables (charge, avalanche cells, eater, blight, rot, spikes) are not
+    // touched. Fires OnTileBroken like BreakCell.
+    public bool BreakCellAtLayer(int gtx, int gty, TileZLayer z,
+                                 Vector2 impactDir = default, float impactIntensity = 0f)
+    {
+        if (z == TileZLayer.Mid) return BreakCell(gtx, gty, impactDir, impactIntensity);
+        var (chunkPos, tx, ty) = GlobalCellToChunkLocal(gtx, gty);
+        if (!_dict.TryGetValue(chunkPos, out var chunk)) return false;
+        var cell = ZCells(chunk, z)[tx, ty];
+        if (cell.State == TileState.Sprouting)
+        {
+            if (Graph.TryGet(gtx, gty, z, out var node)) Graph.Remove(node);
+        }
+        else if (cell.State != TileState.Solid) return false;
+        WriteZTile(chunk, tx, ty, z, TileState.Empty, default);
+        Damage.Clear(gtx, gty, z);
+        Ownership.Clear(gtx, gty, z);
+        Foam.Clear(gtx, gty, z);
+        DropSupportFor(gtx, gty, z);
+        NotifyTileBroken(CellCenter(gtx, gty), cell.Type, impactDir, impactIntensity);
+        return true;
+    }
+
+    // HarvestCell on one layer (a grab peeling the block into a clod). Only the mid plane
+    // carries charge, so off it this is BreakCellAtLayer with wasCharged false.
+    public bool HarvestCellAtLayer(int gtx, int gty, TileZLayer z, out bool wasCharged)
+    {
+        if (z == TileZLayer.Mid) return HarvestCell(gtx, gty, out wasCharged);
+        wasCharged = false;
+        return BreakCellAtLayer(gtx, gty, z);
     }
 
     // Clear a Solid cell to Empty and drop any residual damage entry. Returns true
@@ -1291,10 +1570,19 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // debris, no sound). Journaled through WriteTile like every other mutation, and it
     // clears the cell's side tables (damage / charge / foam timer / a live sprout) so the
     // result is exactly what a level file would load. Returns true if the cell changed.
-    public bool EditorSetCell(int gtx, int gty, TileState state, TileType type)
+    //
+    // Layers: a Solid write goes on `layer`, or on the material's default layer
+    // (TileTypes.DefaultZLayer); a material not allowed there is refused (false). An
+    // Empty write with no layer means the mid plane, as it always has (EditorEraseTop
+    // peels a stack top-first). Off the mid plane only that layer's damage, foam,
+    // ownership and sprout entries are cleared.
+    public bool EditorSetCell(int gtx, int gty, TileState state, TileType type, TileZLayer? layer = null)
     {
         var (chunkPos, tx, ty) = GlobalCellToChunkLocal(gtx, gty);
         if (state is TileState.Sprouting or TileState.Spike) throw new ArgumentException("editor writes Solid or Empty", nameof(state));
+        var z = layer ?? (state == TileState.Empty ? TileZLayer.Mid : TileTypes.DefaultZLayer(type));
+        if (state == TileState.Solid && !TileTypes.AllowedOn(type, z)) return false;
+        if (z != TileZLayer.Mid) return EditorSetZCell(gtx, gty, z, state, type);
         Chunk chunk;
         if (state == TileState.Empty)
         {
@@ -1316,6 +1604,37 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         Rot.Clear(gtx, gty);          // ── Thorn rot ──
         if (state == TileState.Empty) { DropSupportFor(gtx, gty); ClearOrphanedSpikesAround(gtx, gty); }
         return true;
+    }
+
+    private bool EditorSetZCell(int gtx, int gty, TileZLayer z, TileState state, TileType type)
+    {
+        var (chunkPos, tx, ty) = GlobalCellToChunkLocal(gtx, gty);
+        Chunk chunk;
+        if (state == TileState.Empty)
+        {
+            if (!_dict.TryGetValue(chunkPos, out chunk)) return false;
+        }
+        else chunk = GetOrCreateChunk(chunkPos);
+
+        var t = ZCells(chunk, z)[tx, ty];
+        if (t.State == state && (state == TileState.Empty || t.Type == type)) return false;
+        if (t.State == TileState.Sprouting && Graph.TryGet(gtx, gty, z, out var node)) Graph.Remove(node);
+        WriteZTile(chunk, tx, ty, z, state, type);
+        Damage.Clear(gtx, gty, z);
+        Foam.Clear(gtx, gty, z);
+        Ownership.Clear(gtx, gty, z);   // an edit is level data: nobody owns it
+        if (state == TileState.Empty) DropSupportFor(gtx, gty, z);
+        return true;
+    }
+
+    // Editor erase of the topmost occupied layer of a cell (+1, then 0, then -1), the
+    // same order combat destroys a stack in. False when every layer is empty.
+    public bool EditorEraseTop(int gtx, int gty)
+    {
+        foreach (var z in StackOrder)
+            if (GetCellState(gtx, gty, z) != TileState.Empty)
+                return EditorSetCell(gtx, gty, TileState.Empty, GetCellType(gtx, gty, z), z);
+        return false;
     }
 
     // Editor write for fluid cells (CreativeMode): placing fluid clears any solid block in
@@ -1385,9 +1704,9 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         t ^= CellF(TerrainFrame, _nextSproutOrder, SproutClock, 0x7F);
 
         if (Damage.Damaged.Count > 0)
-            foreach (var d in Damage.Damaged) t ^= CellF(d.Key.gtx, d.Key.gty, d.Value, 0x01);
+            foreach (var d in Damage.Damaged) t ^= CellF(d.Key.gtx, d.Key.gty, d.Value, 0x01 ^ ZSalt(d.Key.z));
         if (Foam.Entries.Count > 0)
-            foreach (var d in Foam.Entries) t ^= CellF(d.Key.gtx, d.Key.gty, d.Value, 0x02);
+            foreach (var d in Foam.Entries) t ^= CellF(d.Key.gtx, d.Key.gty, d.Value, 0x02 ^ ZSalt(d.Key.z));
         if (Charge.Cells.Count > 0)
             foreach (var c in Charge.Cells) t ^= CellF(c.gtx, c.gty, 0f, 0x03);
         if (SpikeSeeds.Entries.Count > 0)
@@ -1423,7 +1742,8 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             var s = growing[i];
             t ^= CellF(s.Gtx, s.Gty, s.Age,
                        0x05 ^ ((ulong)(byte)s.Type << 8) ^ ((ulong)(uint)s.WaveId.Index << 16)
-                            ^ ((ulong)(byte)s.Source << 48) ^ ((ulong)(uint)s.PlaceOrder * 0x9E3779B1UL));
+                            ^ ((ulong)(byte)s.Source << 48) ^ ((ulong)(uint)s.PlaceOrder * 0x9E3779B1UL)
+                            ^ ZSalt(s.Layer) ^ AnchorSalt(s.AnchorLayer) ^ ((ulong)(byte)s.Faces << 40));
         }
         var pending = Graph.Pending;
         for (int i = 0; i < pending.Count; i++)
@@ -1432,7 +1752,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             t ^= CellF(s.Gtx, s.Gty, s.RequestTime,
                        0x06 ^ ((ulong)(byte)s.Type << 8) ^ ((ulong)(uint)s.WaveId.Index << 16)
                             ^ ((ulong)(byte)s.Source << 48) ^ ((ulong)(byte)s.DeferredSolidFaces << 56)
-                            ^ ((ulong)(uint)s.PlaceOrder * 0x9E3779B1UL));
+                            ^ ((ulong)(uint)s.PlaceOrder * 0x9E3779B1UL) ^ ZSalt(s.Layer));
         }
         if (Waves.CellEntries.Count > 0)
             foreach (var d in Waves.CellEntries)
@@ -1446,7 +1766,8 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         if (Ownership.Entries.Count > 0)
             foreach (var d in Ownership.Entries)
                 t ^= CellF(d.Key.gtx, d.Key.gty, 0f,
-                           0x08 ^ ((ulong)d.Value.Owner << 8) ^ ((ulong)(uint)d.Value.PlacedFrame << 16));
+                           0x08 ^ ((ulong)d.Value.Owner << 8) ^ ((ulong)(uint)d.Value.PlacedFrame << 16)
+                                ^ ZSalt(d.Key.z));
         if (Thorns.CellEntries.Count > 0)
             foreach (var d in Thorns.CellEntries)
                 t ^= CellF(d.Key.gtx, d.Key.gty, 0f, 0x31 ^ ((ulong)(uint)d.Value << 16));
@@ -1495,6 +1816,9 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         }
         return t;
     }
+
+    private static ulong AnchorSalt(TileZLayer? a)
+        => a is { } z ? 0x4000000000000000UL ^ (ZSalt(z) << 8) ^ (z == TileZLayer.Mid ? 0x1000UL : 0UL) : 0UL;
 
     // ── Snapshot / restore (roadmap goal 6) ─────────────────────────────────────
     // Dense tile grid: a journal mark (rewound on restore). Sparse side-structures:
@@ -1553,7 +1877,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         //    restored frame (grid and graph were captured together), so this rebuilds
         //    the Tile.Sprout pointers the journal deliberately didn't carry.
         foreach (var n in Graph.Growing)
-            if (_dict.TryGetValue(n.ChunkPos, out var chunk))
+            if (n.Layer == TileZLayer.Mid && _dict.TryGetValue(n.ChunkPos, out var chunk))
                 chunk.Tiles[n.Tx, n.Ty].Sprout = n;
 
         // Support is derived from the grid, so a restored graph is self-consistent
@@ -1562,10 +1886,19 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         _ghostsDirty = true;
     }
 
-    private void RevertTile(Point chunkPos, int tx, int ty, TileState prevState, TileType prevType, byte prevTeam,
-                            byte prevFluid)
+    private void RevertTile(Point chunkPos, int tx, int ty, TileZLayer layer, TileState prevState, TileType prevType,
+                            byte prevTeam, byte prevFluid)
     {
         if (!_dict.TryGetValue(chunkPos, out var chunk)) return;
+        if (layer != TileZLayer.Mid)
+        {
+            ref var z = ref ZCells(chunk, layer)[tx, ty];
+            TerrainHash ^= ZCellHash(chunkPos, tx, ty, layer, z.State, z.Type);
+            z.State = prevState;
+            z.Type  = prevType;
+            TerrainHash ^= ZCellHash(chunkPos, tx, ty, layer, prevState, prevType);
+            return;
+        }
         ref var t = ref chunk.Tiles[tx, ty];
         TerrainHash ^= CellHash(chunkPos, tx, ty, t.State, t.Type, t.Team, t.Fluid);
         t.State  = prevState;
@@ -1602,9 +1935,40 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
                     if (tiles[tx, ty].Fluid != 0)
                         (fluid ??= new byte[Chunk.Size * Chunk.Size])[i] = tiles[tx, ty].Fluid;
                 }
-            chunks[idx++] = new DenseTerrainCapture.ChunkCells { Pos = kv.Key, State = state, Type = type, Team = team, Fluid = fluid };
+            var cc = new DenseTerrainCapture.ChunkCells { Pos = kv.Key, State = state, Type = type, Team = team, Fluid = fluid };
+            CaptureZLayer(kv.Value.BackTiles,  out cc.BackState,  out cc.BackType);
+            CaptureZLayer(kv.Value.FrontTiles, out cc.FrontState, out cc.FrontType);
+            chunks[idx++] = cc;
         }
         return new DenseTerrainCapture { Chunks = chunks };
+    }
+
+    // Both arrays stay null when the layer is empty (an Empty cell is all-default).
+    private static void CaptureZLayer(ZTile[,] cells, out TileState[] state, out TileType[] type)
+    {
+        state = null; type = null;
+        for (int tx = 0; tx < Chunk.Size; tx++)
+            for (int ty = 0; ty < Chunk.Size; ty++)
+            {
+                if (cells[tx, ty].State == TileState.Empty) continue;
+                int i = tx * Chunk.Size + ty;
+                state ??= new TileState[Chunk.Size * Chunk.Size];
+                type  ??= new TileType[Chunk.Size * Chunk.Size];
+                state[i] = cells[tx, ty].State;
+                type[i]  = cells[tx, ty].Type;
+            }
+    }
+
+    // Null clears the live layer.
+    private static void RestoreZLayer(ZTile[,] cells, TileState[] state, TileType[] type)
+    {
+        for (int tx = 0; tx < Chunk.Size; tx++)
+            for (int ty = 0; ty < Chunk.Size; ty++)
+            {
+                int i = tx * Chunk.Size + ty;
+                cells[tx, ty].State = state?[i] ?? TileState.Empty;
+                cells[tx, ty].Type  = type?[i]  ?? default;
+            }
     }
 
     // Overwrite the dense grid to exactly match a captured frame, in any order. Direct
@@ -1640,11 +2004,13 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
                     t.Fluid  = cc.Fluid?[i] ?? 0;
                     t.Sprout = null;
                 }
+            RestoreZLayer(chunk.BackTiles,  cc.BackState,  cc.BackType);
+            RestoreZLayer(chunk.FrontTiles, cc.FrontState, cc.FrontType);
         }
 
         // Re-link tile→sprout refs from the restored graph (same as RestoreTerrain step 3).
         foreach (var n in Graph.Growing)
-            if (_dict.TryGetValue(n.ChunkPos, out var chunk))
+            if (n.Layer == TileZLayer.Mid && _dict.TryGetValue(n.ChunkPos, out var chunk))
                 chunk.Tiles[n.Tx, n.Ty].Sprout = n;
     }
 }
