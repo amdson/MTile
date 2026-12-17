@@ -38,7 +38,7 @@ public sealed class BackWallRenderer
     private const int GrainBlockCells = TileTextureAtlas.PatchSize / Chunk.TileSize;
 
     // Above the ground line, wall starts to show once the light drops below this...
-    private const float DarkStart = 0.55f;
+    internal const float DarkStart = 0.55f;
     // ...and is fully opaque at or below this.
     private const float DarkFull = 0.25f;
     // The material whose palette colour the wall is derived from.

@@ -56,6 +56,9 @@ public sealed partial class ChunkRenderer
         _backWall.Atlas = Atlas;
         _backWall.FillNotches = Ink != null;
         _backWall.Draw(chunks, _light, _visMinX, _visMinY, _visMaxX, _visMaxY);
+        // -1 blocks (trunks): in front of the back wall, behind the z = 0 tiles
+        // (ChunkRenderer.Layers.cs). No-op when the window holds none.
+        DrawBackground(chunks, time);
 
         // Grass is render-only growth (see GrassField); the ink fills read it.
         _grass.Update(chunks, time);
@@ -75,7 +78,7 @@ public sealed partial class ChunkRenderer
             _grass.Draw(_spriteBatch, _pixel, chunks, _visMinX, _visMinY, _visMaxX, _visMaxY);
         }
 
-        DrawOwnership(chunks);
+        DrawOwnership(chunks, TileZLayer.Mid);
         // Block-eater and thorn-rot interior vine-cracks (Drawing/BlockEaterRenderer.cs).
         _blockEater ??= new BlockEaterRenderer(_spriteBatch, _pixel);
         _blockEater.Art = ThornArt;
@@ -95,7 +98,7 @@ public sealed partial class ChunkRenderer
                 color);
 
         DrawForecast(chunks);
-        DrawSprouts(chunks, time);
+        DrawSprouts(chunks, time, TileZLayer.Mid);
     }
 
     // Water (World/Fluids.cs), drawn translucent so it can go over the characters. Call
@@ -324,18 +327,19 @@ public sealed partial class ChunkRenderer
         _                      => SproutAccentNone,
     };
 
-    private void DrawSprouts(ChunkMap chunks, float time)
+    // Sprouts on layer z only; off the mid plane their colours take the layer's look
+    // (TerrainLayerLook.Mark), so a +1 sprout never draws as an opaque block over players.
+    private void DrawSprouts(ChunkMap chunks, float time, TileZLayer z)
     {
         const float half = Chunk.TileSize * 0.5f;
         int bracket = Math.Max(2, Chunk.TileSize / 3);
 
         // Pending ghosts first, so a growing volume sliding over a neighbour's slot sits
         // on top of it.
-        // Mid-plane sprouts only; the -1/+1 layers are not drawn yet (group D phase 3).
         foreach (var s in chunks.PendingSprouts)
         {
-            if (s.Layer != TileZLayer.Mid) continue;
-            var accent = SproutAccent(s.Owner);
+            if (s.Layer != z) continue;
+            var accent = TerrainLayerLook.Mark(SproutAccent(s.Owner), z);
             float wave = 0.5f + 0.5f * MathF.Sin(
                 time * GhostPulseHz * MathHelper.TwoPi + (s.Gtx + s.Gty) * GhostPhasePerCell);
             float a = MathHelper.Lerp(GhostAlphaLo, GhostAlphaHi, wave);
@@ -347,14 +351,14 @@ public sealed partial class ChunkRenderer
 
         foreach (var s in chunks.ActiveSprouts)
         {
-            if (s.Layer != TileZLayer.Mid) continue;
+            if (s.Layer != z) continue;
             var accent = SproutAccent(s.Owner);
             Brackets(s.Gtx * Chunk.TileSize, s.Gty * Chunk.TileSize, TileDrawSize, bracket,
-                accent * SlotGrowingAlpha);
+                TerrainLayerLook.Mark(accent, z) * SlotGrowingAlpha);
 
-            var fill  = Color.Lerp(TilePalette.BaseColor(s.Type), Color.White, SproutFillWhite);
-            var rim   = Color.Lerp(accent, Color.White, SproutRimWhite);
-            var front = Color.Lerp(accent, Color.White, SproutFrontWhite);
+            var fill  = TerrainLayerLook.Mark(Color.Lerp(TilePalette.BaseColor(s.Type), Color.White, SproutFillWhite), z);
+            var rim   = TerrainLayerLook.Mark(Color.Lerp(accent, Color.White, SproutRimWhite), z);
+            var front = TerrainLayerLook.Mark(Color.Lerp(accent, Color.White, SproutFrontWhite), z);
 
             // One quad per supporting face, matching the physics volumes exactly: a sprout
             // with two opposed parents visibly pushes out of both and the quads meet in the
@@ -412,8 +416,8 @@ public sealed partial class ChunkRenderer
     // Block ownership overlay (Plans/BLOCK_OWNERSHIP_SPIKES.md §1): a hollow ring in the
     // owner's colour inset inside each owned solid cell, alpha = the claim's strength, so
     // a wall visibly cools from "yours" to plain terrain over a few minutes. Pure render:
-    // reads the sim's table, writes nothing.
-    private void DrawOwnership(ChunkMap chunks)
+    // reads the sim's table, writes nothing. Layer z only, in that layer's look.
+    private void DrawOwnership(ChunkMap chunks, TileZLayer layer)
     {
         if (chunks.Ownership.Count == 0) return;
         var viewport = _graphicsDevice.Viewport;
@@ -429,13 +433,13 @@ public sealed partial class ChunkRenderer
         foreach (var kv in chunks.Ownership.Entries)
         {
             var (gtx, gty, z) = kv.Key;
-            if (z != TileZLayer.Mid) continue;   // mid-plane overlay only
+            if (z != layer) continue;
             float x = gtx * Chunk.TileSize, y = gty * Chunk.TileSize;
             if (x < minX || x > maxX || y < minY || y > maxY) continue;
             // Solid only: a Sprouting cell already wears its owner's colour via the sprout look.
-            if (chunks.GetCellState(gtx, gty) != TileState.Solid) continue;
-            if (!chunks.Ownership.TryGet(gtx, gty, now, out byte owner, out float s)) continue;
-            var c = (owner == BlockOwnership.Player2 ? OwnerP2 : OwnerP1) * s;
+            if (chunks.GetCellState(gtx, gty, z) != TileState.Solid) continue;
+            if (!chunks.Ownership.TryGet(gtx, gty, z, now, out byte owner, out float s)) continue;
+            var c = TerrainLayerLook.Mark(owner == BlockOwnership.Player2 ? OwnerP2 : OwnerP1, z) * s;
             int left = (int)x + inset, top = (int)y + inset;
             _spriteBatch.Draw(_pixel, new Rectangle(left,            top,            size, 1),    c);
             _spriteBatch.Draw(_pixel, new Rectangle(left,            top + size - 1, size, 1),    c);
@@ -596,7 +600,7 @@ public sealed partial class ChunkRenderer
     // falling on the material and not as the charged-tile white.
     private static readonly Color CapLight = new(255, 242, 214);
 
-    private const int EdgeLeft = 1, EdgeTop = 2, EdgeRight = 4, EdgeBottom = 8, TileCharged = 16;
+    internal const int EdgeLeft = 1, EdgeTop = 2, EdgeRight = 4, EdgeBottom = 8, TileCharged = 16;
 
     private readonly TerrainLightField _light = new();
     // This frame's light field (valid after Draw) — for lighting things that stand in the

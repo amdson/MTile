@@ -2096,6 +2096,8 @@ public class Game1 : Game
         }
         // Short grass over the characters' feet (ink terrain only; no-op otherwise).
         _chunkRenderer.DrawGrassFront(_sim.Chunks);
+        // +1 blocks (leaves) over the characters, see-through; under fluids and telegraphs.
+        _chunkRenderer.DrawForeground(_sim, (float)gameTime.TotalGameTime.TotalSeconds);
         _prof.End(_sSkins, tSkins);
 
         long tSkel = _prof.Begin();
