@@ -175,9 +175,17 @@ public sealed class HudHealthBarTracker
     }
 }
 
-// Screen-space HUD: the always-on player panel (health / blocks) bottom-left,
-// plus the cursor marker, state/action/anim debug text, the block-picker swatches and
-// the build-meter bars. Draws into the caller's open screen-space SpriteBatch.
+// What the duel strip shows, gathered by Game1 when exactly two players share a versus
+// stage. Names are null on a host that has none (desktop). Mark = the colour of the
+// character each player is wearing, not of their seat.
+public readonly record struct DuelHudInfo(PlayerCharacter P1, PlayerCharacter P2, string Name1, string Name2,
+                                          bool LocalIsP2, MatchView Match, Color Mark1, Color Mark2);
+
+// Screen-space HUD. Bottom-left: blocks and build meters (plus health outside a duel).
+// Top: the duel strip (P1 left, P2 right, KOs and clock) or, in other modes, the other
+// players' health rows. Also the cursor, its charge rings and the debug text. The
+// bottom-right corner is left free for the web page's buttons. Draws into the caller's
+// open screen-space SpriteBatch, in logical points.
 public sealed class HudRenderer
 {
     private static readonly TileType[] PickableTypes = { TileType.Stone, TileType.Dirt, TileType.Sand, TileType.Foam };
@@ -216,17 +224,14 @@ public sealed class HudRenderer
 
     public void Draw(Viewport vp, PlayerCharacter player, CharacterAnimator animator, Point mouseScreen,
                      IReadOnlyList<(string Label, PlayerCharacter Player)> others = null,
-                     bool debugText = true, float dt = 0f)
+                     bool debugText = true, float dt = 0f, DuelHudInfo? duel = null, bool drawCursor = true)
     {
         float stepDt = dt > 0f ? MathF.Min(dt, 0.1f) : _pendingDt;
         _pendingDt = 0f;
 
         _healthBars.BeginFrame();
-        _spriteBatch.Draw(_pixel, new Rectangle(mouseScreen.X - 2, mouseScreen.Y - 2, 5, 5), Color.Red);
-        DrawAvalancheCharge(player, mouseScreen);
-        DrawCrystalCooldown(player, mouseScreen);
-        DrawPlayerHud(vp, player, stepDt);
-        int top = DrawOtherPlayers(others, stepDt);
+        DrawPlayerPanel(vp, player, stepDt, withHealth: duel == null);
+        int top = duel is { } d ? DrawDuelStrip(vp, d, stepDt) : DrawOtherPlayers(others, stepDt);
         _healthBars.EndFrame();
 
         if (debugText)
@@ -235,110 +240,254 @@ public sealed class HudRenderer
             _spriteBatch.DrawString(_debugFont, player.CurrentActionName, new Vector2(8, top + 24), Color.White);
             _spriteBatch.DrawString(_debugFont, $"Anim: {animator.State.Clip}", new Vector2(8, top + 40), Color.Aqua);
         }
-        DrawBlockPickerHud(vp, player);
-        DrawBuildMetersHud(vp, player);
+        DrawAvalancheCharge(player, mouseScreen);
+        DrawCrystalCooldown(player, mouseScreen);
+        if (drawCursor) DrawCursor(mouseScreen);
     }
 
-    private void DrawBuildMetersHud(Viewport vp, PlayerCharacter player)
+    // A hollow diamond: the centre stays clear, so it never hides the tile it points at.
+    private void DrawCursor(Point mouse)
     {
-        var m = player.Abilities.Meters;
-
-        const int BarW = 126, BarH = 7, Gap = 4;
-        const int RightPadding = 12;
-        int x = vp.Width - RightPadding - BarW;
-        // Below the picker swatches (8 + 24), their key digits (+4) and the bar's name line
-        // (+16, ~16 tall): at 8 + 24 + 18 the bars sat ON the name line ("Dirt" / "Seed:
-        // Spitter (19)"), and the "res"/"mov" tags over its first letters.
-        int y = 8 + 24 + 4 + 16 + 22;
-
-        void Bar(int yy, float frac, Color fill, string label)
+        const float R = 5f;
+        var c = new Vector2(mouse.X, mouse.Y);
+        void Diamond(Color color, float thickness)
         {
-            _spriteBatch.Draw(_pixel, new Rectangle(x, yy, BarW, BarH), new Color(24, 24, 28));
-            int w = (int)(BarW * MathHelper.Clamp(frac, 0f, 1f));
-            if (w > 0) _spriteBatch.Draw(_pixel, new Rectangle(x, yy, w, BarH), fill);
-            _spriteBatch.Draw(_pixel, new Rectangle(x, yy, BarW, 1), new Color(70, 70, 78));
-            _spriteBatch.Draw(_pixel, new Rectangle(x, yy + BarH - 1, BarW, 1), new Color(70, 70, 78));
-            _spriteBatch.DrawString(_debugFont, label, new Vector2(x - 34, yy - 3), new Color(150, 150, 160));
+            Vector2 n = c - new Vector2(0f, R), e = c + new Vector2(R, 0f), so = c + new Vector2(0f, R), w = c - new Vector2(R, 0f);
+            _draw.Line(n, e, color, thickness); _draw.Line(e, so, color, thickness);
+            _draw.Line(so, w, color, thickness); _draw.Line(w, n, color, thickness);
         }
-
-        Bar(y,                     m.Build     / BuildMeters.BuildMax, new Color(90, 130, 200),  "res");
-        Bar(y + BarH + Gap,        m.BuildMove / BuildMeters.MoveMax,  new Color(120, 200, 235), "mov");
+        Diamond(UiPalette.Ink900, 3.5f);
+        Diamond(UiPalette.Linen, 1.25f);
     }
 
-    // Top-right block-picker indicator: 24x24 swatches in a row, one per pickable
-    // TileType plus a fifth for the spike overlay, the selected one brightened and
-    // outlined, with 1-5 labels.
-    private void DrawBlockPickerHud(Viewport vp, PlayerCharacter player)
+    // ── The local player's panel, bottom-left ────────────────────────────────────
+    //
+    // Top to bottom: health (outside a duel, where the strip has it), the block or seed
+    // slots, the selected material with how many of it are in hand, and the two build
+    // meters. Reserve is the slow reservoir that caps a long build; Ready is the working
+    // pool that pays for the next placement.
+    private const int PanelX = 12, PanelBottom = 12, Pad = 8, RowGap = 6;
+    private const int SlotSize = 24, SlotGap = 6, Slots = 5;   // four materials + spikes; five seeds
+    private const int HealthBarH = 12, HealthBarW = 132;
+    private const int SlotsW = Slots * SlotSize + (Slots - 1) * SlotGap;
+
+    private int Text => _debugFont.LineSpacing;
+
+    private void DrawPlayerPanel(Viewport vp, PlayerCharacter player, float dt, bool withHealth)
+    {
+        int healthH = withHealth ? Math.Max(HealthBarH, Text) + RowGap : 0;
+        int innerH  = healthH + SlotSize + 2 + Text + 2 + Text + Text;
+        int hpW     = withHealth ? HealthBarW + 8 + HpTextW : 0;
+        int innerW  = Math.Max(SlotsW, hpW);
+        int x = PanelX + Pad;
+        int y = vp.Height - PanelBottom - Pad - innerH;
+        _spriteBatch.Draw(_pixel, new Rectangle(PanelX, y - Pad, innerW + 2 * Pad, innerH + 2 * Pad), UiPalette.Panel);
+
+        if (withHealth)
+        {
+            DrawHealthRow(player, x, y + (healthH - RowGap - HealthBarH) / 2, HealthBarW, dt, rightAligned: false);
+            y += healthH;
+        }
+        if (player.SeedBarActive) DrawSeedSlots(player, x, y); else DrawBlockSlots(player, x, y);
+        y += SlotSize + 2;
+        DrawSelection(player, x, y);
+        y += Text + 2;
+
+        var m = player.Abilities.Meters;
+        Meter(x, y,        m.Build     / BuildMeters.BuildMax, UiPalette.Slate,   "Reserve");
+        Meter(x, y + Text, m.BuildMove / BuildMeters.MoveMax,  UiPalette.SlateHi, "Ready");
+    }
+
+    private void Meter(int x, int y, float frac, Color fill, string label)
+    {
+        const int BarH = 7;
+        int labelW = (int)_debugFont.MeasureString("Reserve").X + 8, barW = SlotsW - labelW;
+        _spriteBatch.DrawString(_debugFont, label, new Vector2(x, y), UiPalette.LinenDim);
+        int bx = x + labelW, by = y + (Text - BarH) / 2;
+        _spriteBatch.Draw(_pixel, new Rectangle(bx, by, barW, BarH), UiPalette.Ink900);
+        int w = (int)(barW * MathHelper.Clamp(frac, 0f, 1f));
+        if (w > 0) _spriteBatch.Draw(_pixel, new Rectangle(bx, by, w, BarH), fill);
+        Frame(bx, by, barW, BarH, UiPalette.Line);
+    }
+
+    private static Color Dimmed(Color c) => Color.Lerp(UiPalette.Ink900, c, 0.45f);
+
+    // Selected = an ink edge with a honey outline inside it; the rest keep a quiet border.
+    private void SlotFrame(int x, int y, bool selected)
+    {
+        Frame(x, y, SlotSize, SlotSize, selected ? UiPalette.Ink900 : UiPalette.Line);
+        if (!selected) return;
+        Frame(x - 1, y - 1, SlotSize + 2, SlotSize + 2, UiPalette.Honey);
+        Frame(x - 2, y - 2, SlotSize + 4, SlotSize + 4, UiPalette.Honey);
+    }
+
+    private void SlotDigit(int i, int x, int y, bool selected)
+    {
+        const float Scale = 0.72f;
+        var pos = new Vector2(x + 3, y + 1);
+        _spriteBatch.DrawString(_debugFont, SlotDigits[i], pos + Vector2.One, UiPalette.Ink900, 0f, Vector2.Zero, Scale, SpriteEffects.None, 0f);
+        _spriteBatch.DrawString(_debugFont, SlotDigits[i], pos, selected ? Color.White : UiPalette.LinenDim, 0f, Vector2.Zero, Scale, SpriteEffects.None, 0f);
+    }
+
+    private void DrawBlockSlots(PlayerCharacter player, int x0, int y0)
     {
         var types = PickableTypes;
-        const int Slots = 5;   // the four materials + spikes
-
-        const int SwatchSize    = 24;
-        const int SwatchGap     = 6;
-        const int RightPadding  = 12;
-        const int TopPadding    = 8;
-        const int LabelOffset   = SwatchSize + 4;
-
-        int viewportW = vp.Width;
-        int totalW    = Slots * SwatchSize + (Slots - 1) * SwatchGap;
-        int x0        = viewportW - RightPadding - totalW;
-        int y0        = TopPadding;
-
-        if (player.SeedBarActive) { DrawSeedPickerHud(player, x0, y0, SwatchSize, SwatchGap, LabelOffset); return; }
-
-        var activeBlockType = player.ActiveBlockType;
         bool spikes = player.SpikesSelected;
         for (int i = 0; i < Slots; i++)
         {
-            int x = x0 + i * (SwatchSize + SwatchGap);
+            int x = x0 + i * (SlotSize + SlotGap);
             bool isSpikeSlot = i == types.Length;
-            bool selected = isSpikeSlot ? spikes : !spikes && types[i] == activeBlockType;
-
-            var col = isSpikeSlot ? TilePalette.SpikeColor(player.Team)
-                                  : TilePalette.BaseColor(types[i]);
-            var fill = selected ? col : new Color((int)(col.R * 0.4f), (int)(col.G * 0.4f), (int)(col.B * 0.4f));
-            _spriteBatch.Draw(_pixel, new Rectangle(x, y0, SwatchSize, SwatchSize), fill);
-
-            Frame(x, y0, SwatchSize, SwatchSize, selected ? Color.White : new Color(80, 80, 80));
-            if (isSpikeSlot) SpikeGlyph(x, y0, SwatchSize, selected ? Color.White : new Color(150, 150, 150));
-
-            _spriteBatch.DrawString(_debugFont, SlotDigits[i],
-                new Vector2(x + SwatchSize / 2f - 4, y0 + LabelOffset),
-                selected ? Color.White : new Color(160, 160, 160));
+            bool selected = isSpikeSlot ? spikes : !spikes && types[i] == player.ActiveBlockType;
+            var col = isSpikeSlot ? TilePalette.SpikeColor(player.Team) : TilePalette.BaseColor(types[i]);
+            _spriteBatch.Draw(_pixel, new Rectangle(x, y0, SlotSize, SlotSize), selected ? col : Dimmed(col));
+            SlotFrame(x, y0, selected);
+            if (isSpikeSlot) SpikeGlyph(x, y0, SlotSize, selected ? Color.White : UiPalette.LinenDim);
+            SlotDigit(i, x, y0, selected);
         }
-
-        _spriteBatch.DrawString(_debugFont, spikes ? "Thorns" : activeBlockType.ToString(),
-            new Vector2(x0, y0 + LabelOffset + 16), Color.White);
     }
 
-    private void DrawSeedPickerHud(PlayerCharacter player, int x0, int y0, int size, int gap, int labelOffset)
+    private void DrawSeedSlots(PlayerCharacter player, int x0, int y0)
     {
-        var seeds = AllSeeds;
-        var team = PlantPalette.Team(player.Team);
-        for (int i = 0; i < seeds.Length; i++)
+        for (int i = 0; i < AllSeeds.Length; i++)
         {
-            var k = seeds[i];
-            int x = x0 + i * (size + gap);
+            var k = AllSeeds[i];
+            int x = x0 + i * (SlotSize + SlotGap);
             bool selected = k == player.SelectedSeed;
             var col = PlantPalette.SeedSwatch(k);
-            var fill = selected ? col : new Color((int)(col.R * 0.4f), (int)(col.G * 0.4f), (int)(col.B * 0.4f));
-            _spriteBatch.Draw(_pixel, new Rectangle(x, y0, size, size), fill);
-            Frame(x, y0, size, size, selected ? team : new Color(80, 80, 80));
-            SeedGlyph(k, x, y0, size, selected ? Color.White : new Color(150, 150, 150));
+            _spriteBatch.Draw(_pixel, new Rectangle(x, y0, SlotSize, SlotSize), selected ? col : Dimmed(col));
+            SlotFrame(x, y0, selected);
+            SeedGlyph(k, x, y0, SlotSize, selected ? Color.White : UiPalette.LinenDim);
             if (!SeedPlanting.IsImplemented(k))
-                for (int d = 2; d < size - 2; d++)
-                    _spriteBatch.Draw(_pixel, new Rectangle(x + d, y0 + d, 1, 1), new Color(40, 40, 40));
-            _spriteBatch.DrawString(_debugFont, SlotDigits[i],
-                new Vector2(x + size / 2f - 4, y0 + labelOffset),
-                selected ? Color.White : new Color(160, 160, 160));
+                for (int d = 2; d < SlotSize - 2; d++)
+                    _spriteBatch.Draw(_pixel, new Rectangle(x + d, y0 + d, 1, 1), UiPalette.Ink900);
+            SlotDigit(i, x, y0, selected);
         }
-        var sel = player.SelectedSeed;
-        // Right-aligned to the swatch row: left-aligned at x0, "Seed: BlockEater  (23)" ran
-        // off the right edge of the screen.
-        string label = $"Seed: {sel}  ({PlantTuning.CostFor(sel):0})";
-        int right = x0 + seeds.Length * (size + gap) - gap;
-        float lx = MathF.Min(x0, right - _debugFont.MeasureString(label).X);
-        _spriteBatch.DrawString(_debugFont, label, new Vector2(lx, y0 + labelOffset + 16), Color.White);
+    }
+
+    // The selected material and how many of it the reservoir would buy, so the number
+    // answers "how many of these can I put down" rather than reporting a meter unit. It
+    // jumps when you switch material (foam is 16x cheaper than stone), which is the thing
+    // worth seeing. For a seed: its name and cost.
+    private void DrawSelection(PlayerCharacter player, int x, int y)
+    {
+        var meters = player.Abilities.Meters;
+        string name; int number; bool affordable;
+        if (player.SeedBarActive)
+        {
+            name = player.SelectedSeed.ToString();
+            float cost = PlantTuning.CostFor(player.SelectedSeed);
+            number = (int)MathF.Round(cost);
+            affordable = true;
+        }
+        else
+        {
+            var type    = player.ActiveBlockType;
+            bool spikes = player.SpikesSelected;
+            float cost  = spikes ? MaterialStrengths.SpikeBuildCost : MaterialStrengths.BuildCostFor(type);
+            name   = spikes ? "Thorns" : type.ToString();
+            number = cost > 0f ? (int)(meters.Build / cost) : 0;
+            // The warning tint asks the pool that actually pays for a placement, not the
+            // reservoir, which would flash while there was still a full working pool.
+            affordable = spikes ? meters.BuildMove + meters.EruptMove >= cost : meters.CanAfford(type);
+        }
+        _spriteBatch.DrawString(_debugFont, name, new Vector2(x, y), UiPalette.Linen);
+        string n = player.SeedBarActive ? $"cost {number}" : $"x{number}";
+        _spriteBatch.DrawString(_debugFont, n, new Vector2(x + SlotsW - _debugFont.MeasureString(n).X, y),
+                                affordable ? UiPalette.Linen : UiPalette.MadderHi);
+    }
+
+    // ── The duel strip ───────────────────────────────────────────────────────────
+    //
+    //   [| name  You    o o . ]   [ 4:42 ]   [ . . o    name |]
+    //   [| =====health===== 4.5]             [4.5 ====health===|]
+    //
+    // P1 is always on the left, matching the spawn sides. The local side carries a honey
+    // edge and "You". Returns the y below the strip.
+    private const int StripTop = 12, SideMaxW = 250, CenterW = 76, StripGap = 8, MarkW = 4, HpTextW = 28;
+
+    private int DrawDuelStrip(Viewport vp, in DuelHudInfo d, float dt)
+    {
+        int sideW = Math.Min(SideMaxW, (vp.Width - 2 * PanelX - CenterW - 2 * StripGap) / 2);
+        int h = Pad + Text + 4 + HealthBarH + Pad;
+        DrawDuelSide(new Rectangle(PanelX, StripTop, sideW, h), d.P1, d.Name1, "P1", !d.LocalIsP2, d.Match, d.Match.KosP1, d.Mark1, false, dt);
+        DrawDuelSide(new Rectangle(vp.Width - PanelX - sideW, StripTop, sideW, h), d.P2, d.Name2, "P2", d.LocalIsP2, d.Match, d.Match.KosP2, d.Mark2, true, dt);
+
+        if (d.Match.Active && d.Match.SecondsLeft >= 0)
+        {
+            string clock = $"{d.Match.SecondsLeft / 60}:{d.Match.SecondsLeft % 60:00}";
+            var size = _debugFont.MeasureString(clock);
+            var box = new Rectangle((vp.Width - CenterW) / 2, StripTop, CenterW, Text + Pad);
+            _spriteBatch.Draw(_pixel, box, UiPalette.Panel);
+            _spriteBatch.DrawString(_debugFont, clock,
+                new Vector2(MathF.Round(box.X + (box.Width - size.X) / 2f), box.Y + Pad / 2),
+                d.Match.SecondsLeft <= 30 ? UiPalette.Honey : UiPalette.Linen);
+        }
+        return StripTop + h;
+    }
+
+    private void DrawDuelSide(Rectangle r, PlayerCharacter p, string name, string seat, bool local,
+                              in MatchView match, int kos, Color mark, bool mirrored, float dt)
+    {
+        _spriteBatch.Draw(_pixel, r, UiPalette.Panel);
+        _spriteBatch.Draw(_pixel, new Rectangle(mirrored ? r.Right - MarkW : r.X, r.Y, MarkW, r.Height), mark);
+        if (local) _spriteBatch.Draw(_pixel, new Rectangle(r.X, r.Bottom - 2, r.Width, 2), UiPalette.Honey);
+
+        int left = r.X + Pad + (mirrored ? 0 : MarkW), right = r.Right - Pad - (mirrored ? MarkW : 0);
+        int textY = r.Y + Pad - 2;
+
+        // KOs, nearest the clock. Past the winning score (both fell at 2-2) pips run out.
+        int koW = 0;
+        if (match.Active)
+        {
+            int need = MatchRules.Duel.KosToWin;
+            if (Math.Max(match.KosP1, match.KosP2) > need)
+            {
+                string n = kos.ToString();
+                koW = (int)_debugFont.MeasureString(n).X;
+                _spriteBatch.DrawString(_debugFont, n, new Vector2(mirrored ? left : right - koW, textY), UiPalette.Honey);
+            }
+            else
+            {
+                const int Pip = 8, PipGap = 5;
+                koW = need * Pip + (need - 1) * PipGap;
+                int py = textY + (Text - Pip) / 2;
+                for (int i = 0; i < need; i++)
+                {
+                    int px = mirrored ? left + i * (Pip + PipGap) : right - Pip - i * (Pip + PipGap);
+                    if (i < kos) _spriteBatch.Draw(_pixel, new Rectangle(px, py, Pip, Pip), UiPalette.Honey);
+                    Frame(px, py, Pip, Pip, i < kos ? UiPalette.Honey : UiPalette.LineStrong);
+                }
+            }
+            koW += 10;
+        }
+
+        // Name, then "You" for the local side. With no name the local side is just "You".
+        bool named = !string.IsNullOrEmpty(name);
+        string you = local ? "You" : "";
+        float youW = you.Length > 0 ? _debugFont.MeasureString(you).X : 0f;
+        float room = right - left - koW - (named && local ? youW + 8 : 0);
+        string shown = named ? Fit(name, room) : local ? "" : seat;
+        float shownW = shown.Length > 0 ? _debugFont.MeasureString(shown).X : 0f;
+        float gap = shown.Length > 0 && local ? 8f : 0f;
+        float nx = mirrored ? right - shownW : left;
+        if (shown.Length > 0) _spriteBatch.DrawString(_debugFont, shown, new Vector2(MathF.Round(nx), textY), UiPalette.Linen);
+        if (local)
+            _spriteBatch.DrawString(_debugFont, you,
+                new Vector2(MathF.Round(mirrored ? nx - gap - youW : nx + shownW + gap), textY), UiPalette.Honey);
+
+        int barW = right - left - HpTextW - 6;
+        int barY = r.Y + Pad + Text + 2;
+        DrawHealthRow(p, mirrored ? right - barW : left, barY, barW, dt, rightAligned: mirrored);
+    }
+
+    // Full name if it fits, else without its #TAG, else cut short.
+    private string Fit(string name, float room)
+    {
+        if (_debugFont.MeasureString(name).X <= room) return name;
+        int hash = name.IndexOf('#');
+        if (hash > 0) name = name.Substring(0, hash);
+        while (name.Length > 1 && _debugFont.MeasureString(name).X > room) name = name.Substring(0, name.Length - 1);
+        return name;
     }
 
     // One pictogram per seed, so the five swatches differ by SHAPE and not only by tint
@@ -440,15 +589,15 @@ public sealed class HudRenderer
         // corner bar marked with a tick, in the same units, just bent into a circle.
         float gate = MathHelper.Lerp(RingMinRadius, RingMaxRadius,
                                      BuildMeters.EruptMinToFire / BuildMeters.EruptMax);
-        _draw.Ring(center, gate, new Color(120, 120, 130) * 0.45f, RingSegments);
+        _draw.Ring(center, gate, UiPalette.LinenDim * 0.45f, RingSegments);
 
         // Colour-coded by phase, because the timing window is the mechanic: below the gate
         // is dim (a release does nothing yet), armed is amber, Peak is the sweet spot, and
         // Overheld is money burning.
         var (color, thickness) = m.Phase switch
         {
-            ChargePhase.Peak     => (Color.Lerp(Color.Gold, Color.White, PeakFlash(m)), 3f),
-            ChargePhase.Overheld => (new Color(215, 85, 45), 2f),
+            ChargePhase.Peak     => (Color.Lerp(UiPalette.Honey, Color.White, PeakFlash(m)), 3f),
+            ChargePhase.Overheld => (UiPalette.MadderHi, 2f),
             _ => m.CanFireEruption ? (new Color(235, 175, 80), 2f)
                                    : (new Color(150, 120, 80), 1f),
         };
@@ -503,74 +652,49 @@ public sealed class HudRenderer
         return MathHelper.Clamp(1f - t, 0f, 1f);
     }
 
-    // ── The player panel ─────────────────────────────────────────────────────────
-    //
-    // Health and blocks-in-hand, stacked bottom-left. Laid out bottom-up from a single
-    // cursor so a row can change height (the blocks row with the swatch) without any
-    // row below it moving.
-    //
-    // There used to be a third row here, a big escalation-percent readout above the
-    // health bar. It went with the percent model itself: hits chip HP directly now, so
-    // the health bar IS the damage meter and a second number would just be the same
-    // information with the wrong units.
-    private const int   PanelX       = 12;
-    private const int   PanelBottom  = 12;
-    private const int   PanelW       = 132;
-    private const int   RowGap       = 6;
-    private const int   HealthBarH   = 12;
-    private const int   SwatchS      = 14;
-
-    private void DrawPlayerHud(Viewport vp, PlayerCharacter player, float dt)
-    {
-        int blocksH  = Math.Max(SwatchS, _debugFont.LineSpacing);
-
-        int y = vp.Height - PanelBottom - blocksH;
-        DrawBlocksRow(player, PanelX, y, blocksH);
-
-        y -= RowGap + HealthBarH;
-        DrawHealthRow(player, PanelX, y, dt);
-    }
-
-    // The other players' health, one labelled row each, stacked down from the top-left
-    // corner — the opponent's bar in a duel, every other player in a bigger match.
+    // Outside a duel: the other players' health, one labelled row each, stacked down from the top-left
+    // corner.
     // Returns the height used, so the debug readouts below it start underneath.
     private const int OthersTop = 12, LabelW = 28;
     private int DrawOtherPlayers(IReadOnlyList<(string Label, PlayerCharacter Player)> others, float dt)
     {
         if (others == null || others.Count == 0) return 0;
         int rowH = Math.Max(HealthBarH, _debugFont.LineSpacing) + RowGap;
-        int y = OthersTop;
+        int y = OthersTop + Pad;
+        _spriteBatch.Draw(_pixel, new Rectangle(PanelX, OthersTop,
+            LabelW + HealthBarW + 8 + HpTextW + 2 * Pad, others.Count * rowH - RowGap + 2 * Pad), UiPalette.Panel);
         foreach (var (label, p) in others)
         {
             int barY = y + (rowH - RowGap - HealthBarH) / 2;
-            _spriteBatch.DrawString(_debugFont, label, new Vector2(PanelX, barY - 2), new Color(200, 200, 210));
-            DrawHealthRow(p, PanelX + LabelW, barY, dt);
+            _spriteBatch.DrawString(_debugFont, label, new Vector2(PanelX + Pad, y), UiPalette.Linen);
+            DrawHealthRow(p, PanelX + Pad + LabelW, barY, HealthBarW, dt, rightAligned: false);
             y += rowH;
         }
-        return y;
+        return y + Pad;
     }
 
     // Health is the whole damage model now: every landed hit comes off it (a stock
     // slash is 0.5 of MaxHealth 5), plus crush impact into terrain. There is little
     // enough of it that a smooth bar reads as noise, so it is segmented at 1 HP — a
     // lost point is a visibly lost chunk — and the slow out-of-combat regen is what
-    // makes the leading segment partial.
-    private void DrawHealthRow(PlayerCharacter p, int x, int y, float dt)
+    // makes the leading segment partial. rightAligned mirrors the row for the right side of
+    // the duel strip: the bar drains toward the screen edge and the number sits on its left.
+    private void DrawHealthRow(PlayerCharacter p, int x, int y, int width, float dt, bool rightAligned)
     {
         var vis = _healthBars.Sample(p.Id, p.Health, p.MaxHealth, dt);
 
         int bx = x + (int)MathF.Round(vis.ShakeOffset.X);
         int by = y + (int)MathF.Round(vis.ShakeOffset.Y);
 
-        _spriteBatch.Draw(_pixel, new Rectangle(bx, by, PanelW, HealthBarH), new Color(24, 24, 28));
+        _spriteBatch.Draw(_pixel, new Rectangle(bx, by, width, HealthBarH), UiPalette.Ink900);
 
-        int ghostW = (int)MathF.Round(PanelW * vis.GhostFrac);
-        int liveW  = (int)(PanelW * vis.LiveFrac);
+        int ghostW = (int)MathF.Round(width * vis.GhostFrac);
+        int liveW  = (int)(width * vis.LiveFrac);
         if (ghostW > liveW)
         {
             // Delayed ghost damage chunk: bright warm-white on impact, settling to warm crimson as it drains.
             var ghostColor = Color.Lerp(new Color(235, 78, 68), new Color(255, 244, 224), vis.FlashAlpha);
-            _spriteBatch.Draw(_pixel, new Rectangle(bx + liveW, by, ghostW - liveW, HealthBarH), ghostColor);
+            _spriteBatch.Draw(_pixel, new Rectangle(rightAligned ? bx + width - ghostW : bx + liveW, by, ghostW - liveW, HealthBarH), ghostColor);
         }
 
         if (liveW > 0)
@@ -578,7 +702,7 @@ public sealed class HudRenderer
             var liveColor = Color.Lerp(new Color(200, 60, 55), new Color(95, 205, 110), vis.LiveFrac);
             if (vis.FlashAlpha > 0f)
                 liveColor = Color.Lerp(liveColor, new Color(255, 240, 235), vis.FlashAlpha * 0.45f);
-            _spriteBatch.Draw(_pixel, new Rectangle(bx, by, liveW, HealthBarH), liveColor);
+            _spriteBatch.Draw(_pixel, new Rectangle(rightAligned ? bx + width - liveW : bx, by, liveW, HealthBarH), liveColor);
         }
 
         // Separators at each whole HP. Guarded on segment count so a future MaxHealth of
@@ -587,59 +711,28 @@ public sealed class HudRenderer
         if (segments > 1 && segments <= 12)
             for (int i = 1; i < segments; i++)
             {
-                int sx = bx + (int)(PanelW * (i / (float)segments));
-                _spriteBatch.Draw(_pixel, new Rectangle(sx, by, 1, HealthBarH), new Color(24, 24, 28));
+                int sx = bx + (int)(width * (i / (float)segments));
+                _spriteBatch.Draw(_pixel, new Rectangle(sx, by, 1, HealthBarH), UiPalette.Ink900);
             }
 
         var frameColor = vis.FlashAlpha > 0f
             ? Color.Lerp(new Color(245, 85, 75), Color.White, vis.FlashAlpha)
-            : new Color(70, 70, 78);
-        Frame(bx, by, PanelW, HealthBarH, frameColor);
+            : UiPalette.Line;
+        Frame(bx, by, width, HealthBarH, frameColor);
         if (vis.FlashAlpha > 0.35f)
-            Frame(bx - 1, by - 1, PanelW + 2, HealthBarH + 2, Color.White * ((vis.FlashAlpha - 0.35f) * 0.85f));
+            Frame(bx - 1, by - 1, width + 2, HealthBarH + 2, Color.White * ((vis.FlashAlpha - 0.35f) * 0.85f));
 
         var textColor = vis.FlashAlpha > 0f
-            ? Color.Lerp(new Color(200, 200, 210), new Color(255, 190, 175), vis.FlashAlpha)
-            : new Color(200, 200, 210);
-        _spriteBatch.DrawString(_debugFont, $"HP {p.Health:0.#}/{p.MaxHealth:0.#}",
-            new Vector2(x + PanelW + 8, y - 2), textColor);
-    }
-
-    // Blocks in hand: the reservoir converted into placeable tiles of the CURRENTLY
-    // selected material, so the number answers "how many of these can I put down"
-    // instead of reporting an abstract meter unit. It jumps when you switch material —
-    // foam is 16x cheaper than stone — which is exactly the thing worth seeing.
-    //
-    // Only the reservoir (BuildMeters.Build) is counted, not the working pool or the
-    // banked eruption charge. Those two are the fast tiers and both refill out of this
-    // one, so the reservoir is what actually caps a long build; the three-bar breakdown
-    // top-right stays for the moment-to-moment detail.
-    private void DrawBlocksRow(PlayerCharacter player, int x, int y, int rowH)
-    {
-        var type   = player.ActiveBlockType;
-        bool spikes = player.SpikesSelected;
-        var meters = player.Abilities.Meters;
-        float cost = spikes ? MaterialStrengths.SpikeBuildCost : MaterialStrengths.BuildCostFor(type);
-        int blocks = cost > 0f ? (int)(meters.Build / cost) : 0;
-
-        int sy = y + (rowH - SwatchS) / 2;
-        _spriteBatch.Draw(_pixel, new Rectangle(x, sy, SwatchS, SwatchS),
-            spikes ? TilePalette.SpikeColor(player.Team) : TilePalette.BaseColor(type));
-        Frame(x, sy, SwatchS, SwatchS, new Color(30, 30, 34));
-
-        // The count comes from the reservoir, but the warning tint asks the pool that
-        // actually pays for a placement (CanAfford spends working + charge). Colouring
-        // off the reservoir instead would flash red while you still had a full working
-        // pool to place from.
-        bool affordable = spikes ? meters.BuildMove + meters.EruptMove >= cost : meters.CanAfford(type);
-        var textColor = affordable ? new Color(225, 225, 235) : new Color(205, 90, 70);
-        _spriteBatch.DrawString(_debugFont, $"x {blocks}",
-            new Vector2(x + SwatchS + 8, y + (rowH - _debugFont.LineSpacing) / 2f), textColor);
+            ? Color.Lerp(UiPalette.Linen, new Color(255, 190, 175), vis.FlashAlpha)
+            : UiPalette.Linen;
+        string hp = p.Health.ToString("0.0");
+        float hpX = rightAligned ? x - 6 - _debugFont.MeasureString(hp).X : x + width + 6;
+        _spriteBatch.DrawString(_debugFont, hp, new Vector2(MathF.Round(hpX), y + (HealthBarH - Text) / 2), textColor);
     }
 
     private void Frame(int x, int y, int w, int h, Color? color = null)
     {
-        var c = color ?? new Color(70, 70, 78);
+        var c = color ?? UiPalette.Line;
         _spriteBatch.Draw(_pixel, new Rectangle(x,         y,         w, 1), c);
         _spriteBatch.Draw(_pixel, new Rectangle(x,         y + h - 1, w, 1), c);
         _spriteBatch.Draw(_pixel, new Rectangle(x,         y,         1, h), c);

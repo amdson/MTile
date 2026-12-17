@@ -27,6 +27,15 @@ def _tamper_build(offer):
     return base64.b64encode(json.dumps(d).encode()).decode()
 
 
+async def open_manual(page):
+    """Open Play a Friend and make the copy-and-paste buttons visible."""
+    await page.locator("#menu-friend, #menu-back").first.wait_for(timeout=90000)
+    if await page.locator("#menu-friend").count():
+        await page.locator("#menu-friend").click()
+    if not await page.get_by_role("button", name="Host (manual)").is_visible():
+        await page.get_by_text("Connect by copy and paste").click()
+
+
 async def main():
     logs, errors, http_errors = [], [], []
     async with async_playwright() as p:
@@ -44,17 +53,16 @@ async def main():
         await a.goto(URL, wait_until="load"); await b.goto(URL, wait_until="load")
         # Drive the serverless manual blob exchange — "Host"/"Join" without the "(manual)"
         # suffix are the Firestore room-code path, which needs network + config.
-        await a.get_by_role("button", name="Host (manual)").wait_for(timeout=90000)
-        await b.get_by_role("button", name="Join (manual)").wait_for(timeout=90000)
+        await open_manual(a); await open_manual(b)
 
         # Cancel flow: cancelling mid-host must return cleanly to Menu (never Failed).
         await a.get_by_role("button", name="Host (manual)").click()
         await a.get_by_role("button", name="Cancel").click(timeout=15000)
-        await a.get_by_role("button", name="Host (manual)").wait_for(timeout=10000)
+        await open_manual(a)
         print("cancel returned cleanly to menu")
 
         # Host picks the target stage; the joiner must see it before playing.
-        await a.get_by_role("button", name=re.compile(rf"^{re.escape(STAGE)}\b")).click()
+        await a.locator("#room-stage").select_option(label=STAGE)
         await a.get_by_role("button", name="Host (manual)").click()
         offer_el = a.locator("textarea[readonly]"); await offer_el.wait_for(timeout=20000)
         offer = (await offer_el.input_value()).strip()
@@ -63,10 +71,10 @@ async def main():
         await b.get_by_role("button", name="Join (manual)").click()
         await b.locator("textarea:not([readonly])").fill(_tamper_build(offer))
         await b.get_by_role("button", name="Create answer").click()
-        await b.get_by_text("Different versions").wait_for(timeout=10000)
+        await b.get_by_role("heading", name="Different versions").wait_for(timeout=10000)
         print("version mismatch refused")
         await b.goto(URL, wait_until="load")
-        await b.get_by_role("button", name="Join (manual)").wait_for(timeout=90000)
+        await open_manual(b)
 
         await b.get_by_role("button", name="Join (manual)").click()
         await b.locator("textarea:not([readonly])").fill(offer)
@@ -84,8 +92,8 @@ async def main():
         await asyncio.sleep(4)
 
         # Verify in-game PvP connection HUD pill is visible on both peers.
-        hud_a = await a.locator(".mtile-hud-pill").inner_text(timeout=5000)
-        hud_b = await b.locator(".mtile-hud-pill").inner_text(timeout=5000)
+        hud_a = await a.locator(".mtile-hud-pill").first.inner_text(timeout=5000)
+        hud_b = await b.locator(".mtile-hud-pill").first.inner_text(timeout=5000)
         print(f"hud pills: host={hud_a!r} joiner={hud_b!r}")
 
         await b.screenshot(path=PRE + "_join_t0.png")
@@ -100,7 +108,7 @@ async def main():
         await a.evaluate("window.mtileRtc.close()")
         overlay_ok = True
         try:
-            await b.get_by_text("The other player disconnected").wait_for(timeout=45000)
+            await b.get_by_text("The other player disconnected").first.wait_for(timeout=45000)
             print("joiner shows disconnect overlay")
         except Exception as e:
             overlay_ok = False

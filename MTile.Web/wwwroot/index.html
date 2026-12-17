@@ -6,80 +6,22 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <title>MTile</title>
     <base href="./" />
-    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2318202c'/%3E%3Crect x='5' y='17' width='10' height='10' rx='1.5' fill='%239c734e'/%3E%3Crect x='17' y='17' width='10' height='10' rx='1.5' fill='%236c7a89'/%3E%3Crect x='11' y='6' width='10' height='10' rx='1.5' fill='%2374b9ff'/%3E%3C/svg%3E" />
-    <style>
-        html, body {
-            margin: 0;
-            padding: 0;
-            background: #0e1116;
-            color: #eef2f7;
-            overflow: hidden;
-            height: 100%;
-            width: 100%;
-        }
-        #canvasHolder {
-            user-select: none;
-            -webkit-user-select: none;
-        }
-        #loading {
-            position: fixed;
-            inset: 0;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            gap: 0.75rem;
-            background: radial-gradient(circle at 50% 35%, #18212d 0%, #0e1116 70%);
-            color: #eef2f7;
-            font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-        }
-        .mtile-boot-title {
-            font-size: 2.2rem;
-            font-weight: 700;
-            letter-spacing: 0.1em;
-        }
-        .mtile-boot-spinner {
-            width: 28px;
-            height: 28px;
-            border: 3px solid rgba(153, 204, 255, 0.22);
-            border-top-color: #7cc0ff;
-            border-radius: 50%;
-            animation: mtile-spin 0.85s linear infinite;
-        }
-        .mtile-boot-sub {
-            font-size: 0.88rem;
-            color: #93a1b5;
-        }
-        @keyframes mtile-spin { to { transform: rotate(360deg); } }
-        #blazor-error-ui {
-            background: #9f1d22;
-            color: #fff;
-            padding: 0.85rem 1.2rem;
-            display: none;
-            position: fixed;
-            bottom: 0;
-            left: 0;
-            right: 0;
-            z-index: 100;
-            font-family: system-ui, sans-serif;
-            font-size: 0.9rem;
-        }
-        #blazor-error-ui a { color: #ffd480; margin-left: 0.75rem; }
-    </style>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231B1512'/%3E%3Crect x='5' y='17' width='10' height='10' rx='1.5' fill='%23A14C37'/%3E%3Crect x='17' y='17' width='10' height='10' rx='1.5' fill='%23526B81'/%3E%3Crect x='11' y='6' width='10' height='10' rx='1.5' fill='%23D99E39'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="mtile-theme.css" />
 </head>
 
 <body>
 
     <div id="app">
         <div id="loading">
-            <div class="mtile-boot-title">MTile</div>
+            <div class="mtile-boot-title">MTILE</div>
             <div class="mtile-boot-spinner" aria-hidden="true"></div>
             <div class="mtile-boot-sub">Loading&hellip;</div>
         </div>
     </div>
 
     <div id="blazor-error-ui">
-        An unhandled error has occurred.
+        Something went wrong.
         <a href="./" class="reload">Reload</a>
         <a class="dismiss" style="cursor:pointer;">&times;</a>
     </div>
@@ -153,9 +95,11 @@
     <!-- Quick match: accounts, queue, ranked records (Plans/QUICK_MATCH_PLAN.md §5). -->
     <script src="account.js"></script>
     <script src="matchmaking.js"></script>
+    <script src="rooms.js"></script>
     <script src="records.js"></script>
     <!-- Title flash + beep when a quick match is found while the tab is hidden. -->
     <script src="quickmatch-ui.js"></script>
+    <script src="menu.js"></script>
 
     <script>
         window.__mtilePlaying = false;
@@ -241,7 +185,16 @@
         window.mtileSetPlayState = function (playing, modalOpen) {
             window.__mtilePlaying = !!playing;
             window.__mtileModalOpen = !!modalOpen;
+            playCursor(window.__mtilePlaying && !window.__mtileModalOpen);
         };
+
+        // The play cursor, as a real CSS cursor so it never lags the frame rate: a hollow
+        // diamond, ink outside and linen inside (the desktop HUD draws the same shape).
+        function playCursor(on) {
+            var canvas = document.getElementById('theCanvas');
+            if (!canvas) return;
+            canvas.style.cursor = on ? "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='17' height='17'%3E%3Cpath d='M8.5 2.5l6 6-6 6-6-6z' fill='none' stroke='%231B1512' stroke-width='3.5'/%3E%3Cpath d='M8.5 2.5l6 6-6 6-6-6z' fill='none' stroke='%23E5D6AE' stroke-width='1.25'/%3E%3C/svg%3E\") 8 8, crosshair" : '';
+        }
 
         window.mtileFocusCanvas = function () {
             var canvas = document.getElementById('theCanvas');
@@ -293,12 +246,18 @@
         };
 
         // Capture-phase keyboard handler:
-        //  1) While a browser overlay modal (e.g. Controls help) is open during play, Escape
+        //  1) While a browser overlay (e.g. the game menu) is open during play, Escape
         //     closes the modal and is stopped BEFORE KNI sees it (so it won't exit the match).
         //  2) While actively playing (and not typing in any form input), suppress browser
         //     navigation/scroll keys (Space, Arrows, Tab) so gameplay never scrolls or shifts
         //     DOM focus away from the canvas. In the lobby, inputs and scrolling work normally!
         window.addEventListener('keydown', function (event) {
+            // Esc opens and closes the in-game menu: one press, one change, however long it is held.
+            if (window.__mtilePlaying && event.key === 'Escape' && event.repeat) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                return;
+            }
             if (window.__mtilePlaying && window.__mtileModalOpen && event.key === 'Escape') {
                 event.preventDefault();
                 event.stopImmediatePropagation();

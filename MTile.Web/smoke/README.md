@@ -1,12 +1,12 @@
 # Headless browser smoke tests for the web build
 
-Two Playwright scripts that boot the KNI/Blazor build in headless Chromium
+Playwright scripts that boot the KNI/Blazor build in headless Chromium
 (SwiftShader WebGL — no GPU needed, works on the dev box):
 
 - `web_smoke.py <url> [--seconds N] [--click-solo] [--shot out.png]` — loads the page,
-  collects console messages, HTTP >= 400 responses, and page errors, exercises the lobby
-  Controls panel and Cancel flow, optionally clicks **Solo**, tests the in-game Controls
-  modal (`Escape` closes the modal without exiting), Mute toggle, and screenshots.
+  collects console messages, HTTP >= 400 responses, and page errors, opens the menu pages
+  and cancels a manual host. With `--click-solo` it also starts the Adventure stage, opens
+  the pause menu with `Escape`, changes mute and volume, and resumes.
   PASS = Blazor booted past the loading screen with zero page/audio/HTTP errors.
 - `pvp_move.py <url> <shot-prefix> [stage]` — full two-player round-trip (default stage
   `Arena`, pass e.g. `Island` to test any lobby stage): launches TWO separate Chromium
@@ -20,6 +20,9 @@ Two Playwright scripts that boot the KNI/Blazor build in headless Chromium
   asserts the joiner shows the "The other player disconnected" overlay.
 - `quick_match.py <url> <out-dir>` — quick match end to end on the local Firebase emulators
   (`MTile.Web/firebase-tests/README.md`): warm-up bot, ranked match, Elo, rematch, mid-match quit.
+
+- `rooms.py <url> <out-dir>` — the room list in two browsers on the same emulators: an open room,
+  a guest who backs out and rejoins, the Esc menu during an online match, and a locked room.
 
 ## Setup (once per machine)
 

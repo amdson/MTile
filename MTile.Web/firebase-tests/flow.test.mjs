@@ -14,7 +14,7 @@ import { doc, getDoc, setDoc, getDocs, collection, Timestamp } from 'firebase/fi
 
 const here = dirname(fileURLToPath(import.meta.url));
 const wwwroot = join(here, '..', 'wwwroot');
-const SCRIPTS = ['firebase.js', 'signaling.js', 'account.js', 'matchmaking.js', 'records.js'];
+const SCRIPTS = ['firebase.js', 'signaling.js', 'account.js', 'matchmaking.js', 'records.js', 'rooms.js'];
 const PROJECT = 'demo-mtile';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -76,7 +76,7 @@ function makeClient(label) {
     const ns = (prefix) => new Proxy({}, { get: (_, k) => (...args) => call(`${prefix}.${String(k)}`, ...args) });
     const c = {
         label, events, call,
-        acct: ns('mtileAccount'), queue: ns('mtileQueue'), records: ns('mtileRecords'),
+        acct: ns('mtileAccount'), queue: ns('mtileQueue'), records: ns('mtileRecords'), rooms: ns('mtileRooms'),
         signal: ns('mtileSignal'), fb: ns('mtileFirebase'),
         store: { get: (k) => call('store.get', k), set: (k, v) => call('store.set', k, v) },
         async matches() { return JSON.parse((await c.store.get(`mtileMatches.${c.uid}`)) || '{}'); },
@@ -89,8 +89,19 @@ function makeClient(label) {
                 await sleep(50);
             }
         },
+        count(name) { return events.filter((x) => x.name === name).length; },
+        async waitCount(name, n, ms = 30000) {
+            const t0 = Date.now();
+            for (;;) {
+                const all = events.filter((x) => x.name === name);
+                if (all.length >= n) return all[n - 1].arg;
+                if (Date.now() - t0 > ms) throw new Error(`${label}: only ${all.length} ${name} within ${ms} ms`);
+                await sleep(50);
+            }
+        },
         async close() {
             try { await Promise.race([call('mtileQueue.stop'), sleep(2000)]); } catch (e) { }
+            try { await Promise.race([call('mtileRooms.stopBrowsing'), call('mtileRooms.cancelJoin'), call('mtileRooms.close'), sleep(2000)]); } catch (e) { }
             await worker.terminate();
         },
     };
@@ -219,7 +230,7 @@ test('flow: guests can quick match but it is unranked; a username is required to
     const o = await host.records.openMatch(true, joiner.uid, 'ABCDE', 0);
     assert.equal(o.ranked, false);
     assert.equal(o.matchId, '');
-    assert.match(o.reason, /sign in/i);
+    assert.match(o.reason, /signed in/i);
     await assert.rejects(host.acct.setName('Guesty'), /Google/);
 
     const n = await googlePlayer('echo', null);   // Google, no username yet
@@ -302,4 +313,125 @@ test('flow: old invite rooms still work without signing in', async () => {
     await j.signal.postAnswer(code, 'OLD-ANSWER');
     assert.equal(await w, 'OLD-ANSWER');
     assert.equal(await h.call('authUid'), null, 'no sign-in needed');
+});
+
+// ── room list (rooms.js) ────────────────────────────────────────────────────
+async function guestClient(label) {
+    const c = makeClient(label);
+    c.uid = await c.fb.ensureUser();
+    return c;
+}
+const lastList = (c) => c.events.filter((e) => e.name === 'OnRoomsList').pop()?.arg;
+
+test('flow: rooms: an open room is listed, claimed, connected privately, and closed', async () => {
+    const h = await guestClient('rhost'), j = await guestClient('rjoin');
+    const other = await guestClient('rother'), outsider = await guestClient('routsider');
+    await h.rooms.open('$dotnet', { name: 'Host 1#AB12', stage: 'garden', build: 'b1', locked: false });
+    const doc0 = await peek(`lobby/${h.uid}`);
+    assert.deepEqual(Object.keys(doc0).sort(),
+        ['beat', 'build', 'claimedBy', 'createdAt', 'expireAt', 'locked', 'name', 'room', 'stage']);
+
+    await j.rooms.startBrowsing('$dotnet', 'b1');
+    assert.deepEqual(lastList(j), [{ uid: h.uid, name: 'Host 1#AB12', stage: 'garden', locked: false }]);
+    await other.rooms.startBrowsing('$dotnet', 'b2');                  // another build sees nothing
+    assert.deepEqual(lastList(other), []);
+    await h.rooms.startBrowsing('$dotnet', 'b1');                      // nor does the host see itself
+    assert.deepEqual(lastList(h), []);
+    await Promise.all([other.rooms.stopBrowsing(), h.rooms.stopBrowsing()]);
+
+    const joined = j.rooms.join(h.uid, 'b1');
+    assert.equal(await h.waitEvent('OnRoomGuest', 10000), j.uid);
+    await sleep(4500);                                                  // still listed for the claimant, who may rejoin
+    assert.deepEqual(lastList(j).map(r => r.uid), [h.uid]);
+    await other.rooms.startBrowsing('$dotnet', 'b1');                  // hidden from everyone else
+    assert.deepEqual(lastList(other), []);
+    await Promise.all([j.rooms.stopBrowsing(), other.rooms.stopBrowsing()]);
+
+    const code = await h.rooms.postOffer('OFFER-BLOB');
+    const got = await joined;
+    assert.deepEqual(got, { code, offer: 'OFFER-BLOB' });
+    assert.equal((await peek(`lobby/${h.uid}`)).room, code);
+    assert.equal((await peek(`rooms/${code}`)).for, j.uid);
+    await assert.rejects(outsider.signal.fetchOffer(code));            // the code is listable, the offer is not
+    const answer = h.signal.waitForAnswer(code, 10000);
+    await j.signal.postAnswer(code, 'ANSWER-BLOB');
+    assert.equal(await answer, 'ANSWER-BLOB');
+
+    await h.rooms.close();
+    assert.equal(await peek(`lobby/${h.uid}`), null);
+    assert.equal(h.count('OnRoomGuest'), 1);
+    assert.equal(j.count('OnRoomsError'), 0);
+});
+
+test('flow: rooms: a locked room is listed but cannot be claimed; refusals are plain', async () => {
+    const h = await guestClient('lhost'), j = await guestClient('ljoin');
+    await h.rooms.open('$dotnet', { name: 'Locked', stage: 'island', build: 'b1', locked: true });
+    await j.rooms.startBrowsing('$dotnet', 'b1');
+    assert.deepEqual(lastList(j), [{ uid: h.uid, name: 'Locked', stage: 'island', locked: true }]);
+    await j.rooms.stopBrowsing();
+    await assert.rejects(j.rooms.join(h.uid, 'b1'), /needs a code/);
+    await assert.rejects(j.rooms.join(h.uid, 'b2'), /needs a code|different version/);
+    await assert.rejects(h.rooms.join(h.uid, 'b1'), /your own/);
+    await assert.rejects(j.rooms.join('nobodyhere', 'b1'), /gone/);
+    assert.equal((await peek(`lobby/${h.uid}`)).claimedBy, null);
+    assert.equal(h.count('OnRoomGuest'), 0);
+    // open() replaces the listing; a bad stage is refused before writing
+    await assert.rejects(h.rooms.open('$dotnet', { name: 'x', stage: 'Bad Stage', build: 'b1' }));
+    assert.equal(await peek(`lobby/${h.uid}`), null);
+    await h.rooms.open('$dotnet', { name: 'weird <name>!!', stage: 'garden', build: 'b1', locked: false });
+    assert.equal((await peek(`lobby/${h.uid}`)).name, 'weird name');
+    await assert.rejects(j.rooms.join(h.uid, 'b2'), /different version/);
+});
+
+test('flow: rooms: a claim that goes nowhere is reopened and the next player gets in', async () => {
+    const h = await guestClient('ohost'), j1 = await guestClient('ojoin1'), j2 = await guestClient('ojoin2');
+    await h.rooms.open('$dotnet', { name: 'Reopen', stage: 'garden', build: 'b1', locked: false });
+
+    // first joiner gives up before the host posts anything
+    const first = assert.rejects(j1.rooms.join(h.uid, 'b1'), /cancelled/);
+    assert.equal(await h.waitEvent('OnRoomGuest', 10000), j1.uid);
+    await j1.rooms.cancelJoin();
+    await first;
+    await assert.rejects(j2.rooms.join(h.uid, 'b1'), /first/);         // still claimed until the host reopens
+    await h.rooms.reopen();
+    assert.equal((await peek(`lobby/${h.uid}`)).claimedBy, null);
+
+    // second joiner claims; the host posts a room, then that guest vanishes too
+    const second = j2.rooms.join(h.uid, 'b1');
+    assert.equal(await h.waitCount('OnRoomGuest', 2, 10000), j2.uid);
+    const code = await h.rooms.postOffer('OFFER-2');
+    assert.deepEqual(await second, { code, offer: 'OFFER-2' });
+    await h.rooms.reopen();
+    const after = await peek(`lobby/${h.uid}`);
+    assert.equal(after.claimedBy, null);
+    assert.equal(after.room, null);
+    await sleep(500);
+    assert.equal(await peek(`rooms/${code}`), null, 'the abandoned private room is deleted');
+
+    // a joiner the host never answers times out on its own
+    const t0 = Date.now();
+    await assert.rejects(j1.rooms.join(h.uid, 'b1'), /didn't respond/);
+    assert.ok(Date.now() - t0 >= 19000, 'waited about 20 s');
+    assert.equal(h.count('OnRoomGuest'), 3);
+});
+
+test('flow: rooms: two players claiming at once, exactly one gets the room', async () => {
+    for (let round = 0; round < 3; round++) {
+        await env.clearFirestore();
+        const h = await guestClient(`thost${round}`), x = await guestClient(`tx${round}`), y = await guestClient(`ty${round}`);
+        await h.rooms.open('$dotnet', { name: 'Race', stage: 'garden', build: 'b1', locked: false });
+        const px = x.rooms.join(h.uid, 'b1').then((v) => ({ ok: true, v }), (e) => ({ ok: false, e }));
+        const py = y.rooms.join(h.uid, 'b1').then((v) => ({ ok: true, v }), (e) => ({ ok: false, e }));
+        const guestUid = await h.waitEvent('OnRoomGuest', 10000);
+        const code = await h.rooms.postOffer('RACE-OFFER');
+        const [rx, ry] = await Promise.all([px, py]);
+        assert.equal([rx, ry].filter((r) => r.ok).length, 1, `round ${round}`);
+        const winner = rx.ok ? x : y, loser = rx.ok ? ry : rx;
+        assert.equal(guestUid, winner.uid);
+        assert.equal((rx.ok ? rx : ry).v.code, code);
+        assert.match(loser.e.message, /first/);
+        await sleep(300);
+        assert.equal(h.count('OnRoomGuest'), 1);
+        await h.close(); await x.close(); await y.close();
+    }
 });

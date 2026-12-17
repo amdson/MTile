@@ -257,6 +257,169 @@ test('queue: a mutual claim resolves to exactly one pair', async () => {
 });
 
 // ════════════════════════════════════════════════════════════════════════════
+// lobby (browsable room listings, rooms.js)
+// ════════════════════════════════════════════════════════════════════════════
+const listing = (over = {}) => ({ name: 'Alice#K7Q2', stage: 'garden', locked: false, build: 'b1',
+                                  createdAt: serverTimestamp(), beat: serverTimestamp(), expireAt: ahead(HOUR),
+                                  claimedBy: null, room: null, ...over });
+async function seedListing(uid, over = {}) {
+    await seed(async (db) => setDoc(doc(db, 'lobby', uid), {
+        name: 'Host 1', stage: 'garden', locked: false, build: 'b1', createdAt: ago(5 * SEC), beat: ago(2 * SEC),
+        expireAt: ahead(HOUR), claimedBy: null, room: null, ...over,
+    }));
+}
+// The claim rooms.js makes: the claimant's own build rides along, unchanged when it matches.
+const claimListing = (db, hostUid, me, build = 'b1') => updateDoc(doc(db, 'lobby', hostUid), { claimedBy: me, build });
+const privateRoom = (by, forUid) => ({ offer: 'ip-blob', createdAt: serverTimestamp(), expireAt: ahead(HOUR), by, for: forUid });
+
+test('lobby: a guest posts a valid listing; bad shapes, sizes and other uids are refused', async () => {
+    await assertFails(setDoc(doc(nobody(), 'lobby', A), listing()));
+    await assertFails(setDoc(doc(guest(B), 'lobby', A), listing()));
+    await assertFails(setDoc(doc(guest(A), 'lobby', A), listing({ claimedBy: B })));
+    await assertFails(setDoc(doc(guest(A), 'lobby', A), listing({ room: 'ABCDE' })));
+    await assertFails(setDoc(doc(guest(A), 'lobby', A), listing({ offer: 'ip-blob' })));          // extra field
+    await assertFails(setDoc(doc(guest(A), 'lobby', A), listing({ code: 'ABCDE' })));             // extra field
+    const { stage: _s, ...noStage } = listing();
+    await assertFails(setDoc(doc(guest(A), 'lobby', A), noStage));                                 // missing field
+    await assertFails(setDoc(doc(guest(A), 'lobby', A), listing({ name: '' })));
+    await assertFails(setDoc(doc(guest(A), 'lobby', A), listing({ name: 'x'.repeat(25) })));
+    await assertFails(setDoc(doc(guest(A), 'lobby', A), listing({ name: 'bad<b>name' })));
+    await assertFails(setDoc(doc(guest(A), 'lobby', A), listing({ name: ' lead' })));
+    await assertFails(setDoc(doc(guest(A), 'lobby', A), listing({ stage: 'Garden' })));
+    await assertFails(setDoc(doc(guest(A), 'lobby', A), listing({ stage: 'x'.repeat(25) })));
+    await assertFails(setDoc(doc(guest(A), 'lobby', A), listing({ locked: 'no' })));
+    await assertFails(setDoc(doc(guest(A), 'lobby', A), listing({ build: '' })));
+    await assertFails(setDoc(doc(guest(A), 'lobby', A), listing({ build: 'x'.repeat(65) })));
+    await assertFails(setDoc(doc(guest(A), 'lobby', A), listing({ beat: Timestamp.now() })));
+    await assertFails(setDoc(doc(guest(A), 'lobby', A), listing({ createdAt: ago(HOUR) })));
+    await assertFails(setDoc(doc(guest(A), 'lobby', A), listing({ expireAt: ahead(3 * DAY) })));
+    await assertSucceeds(setDoc(doc(guest(A), 'lobby', A), listing({ name: 'x'.repeat(24), build: 'x'.repeat(64) })));
+    await assertSucceeds(setDoc(doc(google(B), 'lobby', B), listing({ name: 'Bob_2#AB12', stage: 'island_2', locked: true })));
+    // one listing per uid: the doc id is the owner, so a second create is an update and refused
+    await assertFails(setDoc(doc(guest(A), 'lobby', A), listing()));
+});
+
+test('lobby: owner heartbeat only; name, stage, locked and build are fixed once posted', async () => {
+    await seedListing(A);
+    await assertSucceeds(updateDoc(doc(guest(A), 'lobby', A), { beat: serverTimestamp(), expireAt: ahead(HOUR) }));
+    await assertFails(updateDoc(doc(guest(A), 'lobby', A), { beat: ahead(HOUR) }));
+    await assertFails(updateDoc(doc(guest(A), 'lobby', A), { expireAt: ahead(3 * DAY) }));
+    await assertFails(updateDoc(doc(guest(A), 'lobby', A), { name: 'Renamed' }));
+    await assertFails(updateDoc(doc(guest(A), 'lobby', A), { locked: true }));
+    await assertFails(updateDoc(doc(guest(A), 'lobby', A), { stage: 'island' }));
+    await assertFails(updateDoc(doc(guest(A), 'lobby', A), { build: 'b2' }));
+    await assertFails(updateDoc(doc(guest(A), 'lobby', A), { claimedBy: B }));      // owner cannot invent a guest
+    await assertFails(updateDoc(doc(guest(A), 'lobby', A), { room: 'ABCDE' }));     // nor a room while unclaimed
+});
+
+test("lobby: editing or deleting someone else's listing is refused", async () => {
+    await seedListing(A);
+    await assertFails(updateDoc(doc(guest(B), 'lobby', A), { beat: serverTimestamp() }));
+    await assertFails(updateDoc(doc(guest(B), 'lobby', A), { name: 'Hijack' }));
+    await assertFails(updateDoc(doc(guest(B), 'lobby', A), { claimedBy: B, name: 'Hijack' }));
+    await assertFails(updateDoc(doc(guest(B), 'lobby', A), { claimedBy: B, room: 'ABCDE' }));
+    await assertFails(setDoc(doc(guest(B), 'lobby', A), listing()));
+    await assertFails(deleteDoc(doc(guest(B), 'lobby', A)));
+    await assertFails(deleteDoc(doc(nobody(), 'lobby', A)));
+    await assertSucceeds(deleteDoc(doc(guest(A), 'lobby', A)));
+});
+
+test('lobby: list needs sign-in and limit <= 20; get needs sign-in', async () => {
+    await seedListing(A);
+    const q = (db, n) => getDocs(query(collection(db, 'lobby'), orderBy('beat', 'desc'), limit(n)));
+    const snap = await assertSucceeds(q(guest(B), 20));
+    assert.equal(snap.size, 1);
+    await assertFails(q(guest(B), 21));
+    await assertFails(getDocs(collection(guest(B), 'lobby')));        // no limit at all
+    await assertFails(q(nobody(), 20));
+    await assertSucceeds(getDoc(doc(guest(B), 'lobby', A)));
+    await assertFails(getDoc(doc(nobody(), 'lobby', A)));
+});
+
+test('lobby: open room flow: claim, private room, code on the listing, reopen', async () => {
+    await seedListing(A);
+    await assertSucceeds(claimListing(guest(B), A, B));
+    assert.equal((await peek(`lobby/${A}`)).claimedBy, B);
+    // host makes the private room for the claimant and points the listing at it
+    await assertSucceeds(setDoc(doc(guest(A), 'rooms', 'LOBB1'), privateRoom(A, B)));
+    await assertFails(updateDoc(doc(guest(B), 'lobby', A), { room: 'LOBB1' }));         // only the owner
+    await assertFails(updateDoc(doc(guest(A), 'lobby', A), { room: 'not a code' }));
+    await assertFails(updateDoc(doc(guest(A), 'lobby', A), { room: 'NOPE1' }));         // no such room
+    await assertSucceeds(updateDoc(doc(guest(A), 'lobby', A), { room: 'LOBB1' }));
+    await assertFails(updateDoc(doc(guest(A), 'lobby', A), { room: 'LOBB2' }));         // once
+    // a third party sees the code on the listing but cannot read the offer
+    assert.equal((await getDoc(doc(guest(C), 'lobby', A))).data().room, 'LOBB1');
+    await assertFails(getDoc(doc(guest(C), 'rooms', 'LOBB1')));
+    await assertFails(getDoc(doc(nobody(), 'rooms', 'LOBB1')));
+    await assertSucceeds(getDoc(doc(guest(B), 'rooms', 'LOBB1')));
+    // the joiner vanished: the owner clears claim and room together, never one alone
+    await assertFails(updateDoc(doc(guest(A), 'lobby', A), { claimedBy: null }));
+    await assertFails(updateDoc(doc(guest(A), 'lobby', A), { room: null }));
+    await assertFails(updateDoc(doc(guest(B), 'lobby', A), { claimedBy: null, room: null }));   // not the claimant either
+    await assertFails(updateDoc(doc(guest(A), 'lobby', A), { claimedBy: C, room: null }));
+    await assertSucceeds(updateDoc(doc(guest(A), 'lobby', A), { claimedBy: null, room: null, beat: serverTimestamp() }));
+    await assertSucceeds(claimListing(guest(C), A, C));
+});
+
+test('lobby: the room pointer must be a private room by the owner for the claimant', async () => {
+    await seedListing(A);
+    await assertSucceeds(claimListing(guest(B), A, B));
+    await assertSucceeds(setDoc(doc(guest(A), 'rooms', 'WRNG1'), privateRoom(A, C)));          // for someone else
+    await assertSucceeds(setDoc(doc(nobody(), 'rooms', 'OPEN1'), { offer: 'o', createdAt: serverTimestamp(), expireAt: ahead(HOUR) }));
+    await assertSucceeds(setDoc(doc(guest(C), 'rooms', 'OTHR1'), privateRoom(C, B)));          // by someone else
+    await assertFails(updateDoc(doc(guest(A), 'lobby', A), { room: 'WRNG1' }));
+    await assertFails(updateDoc(doc(guest(A), 'lobby', A), { room: 'OPEN1' }));
+    await assertFails(updateDoc(doc(guest(A), 'lobby', A), { room: 'OTHR1' }));
+});
+
+test('lobby: claims are refused on your own, locked, stale, claimed or other-build listings', async () => {
+    await seedListing(A);
+    await seedListing(B, { locked: true });
+    await seedListing(C, { beat: ago(40 * SEC) });
+    await assertFails(claimListing(guest(A), A, A));                     // own
+    await assertFails(claimListing(guest(A), B, A));                     // locked
+    await assertFails(claimListing(guest(A), C, A));                     // stale (> 30 s)
+    await assertFails(claimListing(guest(B), A, B, 'b2'));               // different build
+    await assertFails(updateDoc(doc(guest(B), 'lobby', A), { claimedBy: C }));   // for someone else
+    await assertFails(updateDoc(doc(nobody(), 'lobby', A), { claimedBy: 'x' }));
+    await assertSucceeds(claimListing(guest(B), A, B));
+    await assertFails(claimListing(guest(C), A, C));                     // already claimed
+    await assertFails(claimListing(guest(B), A, B));                     // re-claim
+    assert.equal((await peek(`lobby/${A}`)).claimedBy, B);
+});
+
+test('lobby: a locked listing never carries a code', async () => {
+    await seedListing(A, { locked: true });
+    await assertSucceeds(setDoc(doc(nobody(), 'rooms', 'LOCK1'), { offer: 'o', createdAt: serverTimestamp(), expireAt: ahead(HOUR) }));
+    await assertFails(updateDoc(doc(guest(A), 'lobby', A), { room: 'LOCK1' }));
+    await assertFails(updateDoc(doc(guest(A), 'lobby', A), { locked: false }));
+});
+
+test('lobby: two simultaneous claims resolve to exactly one', async () => {
+    for (let round = 0; round < 5; round++) {
+        await env.clearFirestore();
+        await seedListing(A);
+        const tryClaim = (db, me) => runTransaction(db, async (tx) => {
+            const s = await tx.get(doc(db, 'lobby', A));
+            if (s.data().claimedBy != null) throw new Error('taken');
+            tx.update(doc(db, 'lobby', A), { claimedBy: me, build: 'b1' });
+        });
+        const results = await Promise.allSettled([tryClaim(guest(B), B), tryClaim(guest(C), C)]);
+        assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1, `round ${round}`);
+        const winner = results[0].status === 'fulfilled' ? B : C;
+        assert.equal((await peek(`lobby/${A}`)).claimedBy, winner);
+    }
+});
+
+test('lobby: anyone signed in may delete a listing silent for over 2 minutes', async () => {
+    await seedListing(A, { beat: ago(40 * SEC) });
+    await seedListing(B, { beat: ago(3 * MIN) });
+    await assertFails(deleteDoc(doc(guest(C), 'lobby', A)));
+    await assertFails(deleteDoc(doc(nobody(), 'lobby', B)));
+    await assertSucceeds(deleteDoc(doc(guest(C), 'lobby', B)));
+});
+
+// ════════════════════════════════════════════════════════════════════════════
 // users
 // ════════════════════════════════════════════════════════════════════════════
 const newUser = (over = {}) => ({ name: 'Player_1', nameChangedAt: serverTimestamp(), createdAt: serverTimestamp(),

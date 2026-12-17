@@ -84,10 +84,6 @@ public partial class Index
     private int _qmCountdown;
     private bool _qmLeaving;
 
-    // Lobby "Play a bot" picker.
-    private bool _showBotPicker;
-    private bool _showAllBots;
-    private string _morebot = "ApexIsland";
     private string _botLabel = "";     // shown in the scoreboard for bot games
 
     // ── per-match state (reset on every BeginMatch / rematch) ──
@@ -138,7 +134,6 @@ public partial class Index
         _qmSkip.Clear();
         _qmNotice = "";
         _error = "";
-        _showBotPicker = false;
         _qmSearchStartUtc = DateTime.UtcNow;
         await QmSearchAsync(restart: false);
     }
@@ -456,12 +451,6 @@ public partial class Index
 
     // ── Play a bot ──────────────────────────────────────────────────────────────
 
-    private void ToggleBotPicker()
-    {
-        _showBotPicker = !_showBotPicker;
-        if (!_showBotPicker) _showAllBots = false;
-    }
-
     private void PlayBot(string bot, string label)
     {
         if (_phase != Phase.Menu || _qm != Qm.Off || string.IsNullOrEmpty(bot)) return;
@@ -474,12 +463,6 @@ public partial class Index
         _botLabel = label;
         ResetPerMatchState();
         StartTicking();
-    }
-
-    private void PlayMoreBot()
-    {
-        foreach (var (name, label) in BotChoices)
-            if (name == _morebot && name.Length > 0) { PlayBot(name, label); return; }
     }
 
     // ── per-match page state ────────────────────────────────────────────────────
@@ -716,6 +699,7 @@ public partial class Index
         }
         _ = SafeVoid("mtileSignal.cancel");
         _ = SafeVoid("mtileRtc.close");
+        UnlistRoom();
         Nav.NavigateTo(Nav.BaseUri, forceLoad: true);
     }
 

@@ -51,9 +51,11 @@ free quota cost nothing — they are not available on Spark. Nothing here depend
 - rooms carry `expireAt` (≤ 1 day ahead); the client refuses expired rooms, and the rules let
   anyone delete a room once it is answered or expired, and the host delete its own;
 - quick-match tickets are deleted by their owner on stop / page hide, and any signed-in client
-  may delete a ticket whose heartbeat is over 2 minutes old (searchers sweep a few each time).
+  may delete a ticket whose heartbeat is over 2 minutes old (searchers sweep a few each time);
+- room-list listings (`lobby/`) work the same way: the host deletes its own on close / page hide,
+  and anyone signed in may delete one whose heartbeat is over 2 minutes old (browsers sweep a few).
 
-If the project is ever moved to Blaze, a TTL policy on `expireAt` for `rooms` and `queue`
+If the project is ever moved to Blaze, a TTL policy on `expireAt` for `rooms`, `queue` and `lobby`
 (Firestore → TTL) is a harmless extra.
 
 ## Verify

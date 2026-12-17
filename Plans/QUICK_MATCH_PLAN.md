@@ -25,6 +25,9 @@ contract between the three pieces (sim/netcode, Firebase JS, lobby page).
 - `queue/{uid}` = { build, createdAt, beat, expireAt, claimedBy: null|uid, room: null|code }. Holds no connection data.
 - `rooms/{code}` = { offer, createdAt, expireAt, answer? } as today, plus optional `by`, `for` (uids). With `for` set, only those
   two may read it: offers contain IP addresses and quick-match codes are visible in the listable queue.
+- `lobby/{uid}` = { name, stage, locked, build, createdAt, beat, expireAt, claimedBy: null|uid, room: null|code }. The browsable room
+  list (`rooms.js`, GAMEPLAY_VISUAL_POLISH §7E). Listable, so it never holds an offer or a locked room's code. An open room is
+  claimed like a ticket; the host then makes a private `rooms/` doc (by/for) and puts its code here. A locked room is never claimed.
 - `users/{uid}` = { name, nameChangedAt, createdAt, wins, losses, draws, unfinished, elo, lastMatch }. Google accounts only.
 - `matches/{id}` = { a, b, createdAt, joinedAt?, ra?, rb?, settled? }; a = host (P1), b = joiner (P2). Reports ra/rb are write-once
   { result: 'a'|'b'|'draw', kosA, kosB, endFrame, checksum }. settled = 'a'|'b'|'draw'|'unfinished'. id = `${a}_${code}_${round}`.

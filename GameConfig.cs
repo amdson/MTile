@@ -49,7 +49,7 @@ public sealed class GameConfig
     // Step-planner plans (Animation/StepPlanner.cs): selected treads, foot targets,
     // preferred landings, rejection crosses. Draws nothing unless a locomotion clip with
     // contact spans is running over terrain, so on by default is free.
-    public bool DebugDrawStepPlanner        { get; set; } = true;
+    public bool DebugDrawStepPlanner        { get; set; } = false;
     // C-space obstacle boundary near the player (exposed template facets: axis
     // faces steel blue, corner bevels orange) — what the row builder plans against.
     public bool DebugDrawCObstacles         { get; set; } = false;
@@ -137,7 +137,7 @@ public sealed class GameConfig
 
     // Cosmetic: tiny particle trail under the cursor so it's easier to spot
     // against busy terrain. Set false to disable; toggle independently of debug overlays.
-    public bool MouseTrail { get; set; } = true;
+    public bool MouseTrail { get; set; } = false;
 
     // Cosmetic: movement/attack particles (Drawing/MotionFxSystem) — jump dust, air-jump
     // ring, landing/skid/wall-slide dust, speed lines, dash burst, launch smoke, charge

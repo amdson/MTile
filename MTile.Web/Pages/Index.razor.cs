@@ -41,6 +41,7 @@ public partial class Index : IDisposable
     private enum Phase
     {
         Menu,
+        HostWaiting,      // open room listed, nobody connecting yet
         HostGathering,
         HostShowCode,
         HostShowOffer,
@@ -68,7 +69,7 @@ public partial class Index : IDisposable
 
     // How long a host sits on "waiting for opponent" before giving up. Generous — the
     // opponent is a human finding the code in chat, not a machine.
-    private const int AnswerWaitTimeoutMs = 300_000;
+    private const int AnswerWaitTimeoutMs = 900_000;
     private const int HelloResendMs = 150;
     private const int NetStatsPollMs = 1500;
 
@@ -128,8 +129,6 @@ public partial class Index : IDisposable
     private bool _versionMismatch;
 
     // ── Lobby & in-game UX state ──
-    private bool _showLobbyControls;
-    private bool _showHelpModal;
     private bool _audioMuted;
     private bool _tabUnfocused;
     private string _copiedKey = "";
@@ -169,7 +168,7 @@ public partial class Index : IDisposable
     private bool _bootDone;
 
     private bool IsModalOpen =>
-        _showHelpModal
+        _gameMenu
         || _resultShown
         || (_qm == Qm.Found && _phase == Phase.Playing)
         || (_peerLost && !_overlayDismissed)
@@ -223,14 +222,20 @@ public partial class Index : IDisposable
             }
             // ?stage=NAME preselects a lobby stage (handy for links and the smoke harness).
             if (kv.Length == 2 && kv[0] == "stage" && LobbyStages.Find(Uri.UnescapeDataString(kv[1])) is { } pick)
+            {
                 _stage = pick.Name;
+                _stageFromUrl = true;
+                _page = MenuPage.Explore;
+            }
             if (kv.Length == 2 && kv[0] == "sharp") { _sharp = kv[1] != "0"; _sharpFromUrl = true; }
         }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        UpdateBrowsing();
         if (!firstRender) return;
+        await LoadSettingsAsync();
         try { _signalReady = await JsRuntime.InvokeAsync<bool>("mtileSignal.isConfigured"); }
         catch { _signalReady = false; }
         if (_signalReady) _ = InitAccountAsync();
@@ -290,12 +295,14 @@ public partial class Index : IDisposable
             if (epoch != _connectEpoch || _disposed) return;
 
             _phase = Phase.HostShowCode;
+            ListLockedRoom();
             StateHasChanged();
 
             var answer = await JsRuntime.InvokeAsync<string>(
                 "mtileSignal.waitForAnswer", _roomCode, AnswerWaitTimeoutMs);
             if (epoch != _connectEpoch || _phase != Phase.HostShowCode || _disposed) return;
 
+            UnlistRoom();
             _phase = Phase.Connecting;
             StateHasChanged();
             await JsRuntime.InvokeVoidAsync("mtileRtc.acceptAnswer", answer);
@@ -339,7 +346,7 @@ public partial class Index : IDisposable
         }
         if (!_signalReady)
         {
-            _error = "Room codes are unavailable. Use Join (manual) in the lobby.";
+            _error = "Room codes are unavailable. Use copy and paste instead.";
             return;
         }
 
@@ -347,43 +354,18 @@ public partial class Index : IDisposable
         try
         {
             _ = JsRuntime.InvokeVoidAsync("mtileUnlockAudio");
-            _error = "";
-            _copyHint = "";
-            _isHost = false;
-            _stageKnown = false;
-            _peerHelloSeen = _helloAcked = false;
-            _versionMismatch = false;
-            _failTitle = "Connection failed";
-            _phase = Phase.Connecting;
-            StateHasChanged();
-
+            BeginJoining();
             await EnsureRtcAsync();
             if (epoch != _connectEpoch || _disposed) return;
-
-            _net = new MTile.NetSetup { LocalPlayerIndex = 1, Send = SendBytes };
 
             var offer = await JsRuntime.InvokeAsync<string>("mtileSignal.fetchOffer", code);
             if (epoch != _connectEpoch || _disposed) return;
 
-            if (!await ReadOfferMetaAsync(offer))
+            if (!await AnswerOfferAsync(epoch, code, offer) && epoch == _connectEpoch && !_disposed)
             {
-                if (epoch != _connectEpoch || _disposed) return;
                 _net = null;
                 if (_phase != Phase.Failed) _phase = Phase.JoinEnterCode;
-                StateHasChanged();
-                return;
             }
-            if (epoch != _connectEpoch || _disposed) return;
-            StateHasChanged(); // show the host's stage immediately while generating the answer
-
-            _answerBlob = await JsRuntime.InvokeAsync<string>(
-                "mtileRtc.acceptOfferCreateAnswer", offer, (object)null);
-            if (epoch != _connectEpoch || _disposed) return;
-
-            await JsRuntime.InvokeVoidAsync("mtileSignal.postAnswer", code, _answerBlob);
-            if (epoch != _connectEpoch || _disposed) return;
-
-            ArmConnectTimeout();
         }
         catch (Exception ex)
         {
@@ -540,6 +522,9 @@ public partial class Index : IDisposable
         _versionMismatch = false;
         _failTitle = "Connection failed";
         _phase = Phase.Menu;
+        _guestArriving = false;
+        UnlistRoom();
+        _ = SafeVoid("mtileRooms.cancelJoin");
         _ = JsRuntime.InvokeVoidAsync("mtileSignal.cancel");   // rejects a pending waitForAnswer
         _ = JsRuntime.InvokeVoidAsync("mtileRtc.close");
     }
@@ -594,32 +579,6 @@ public partial class Index : IDisposable
 
     // ── in-game HUD controls ────────────────────────────────────────────────────
 
-    private void ToggleLobbyControls() => _showLobbyControls = !_showLobbyControls;
-
-    private void ToggleHelpModal()
-    {
-        _showHelpModal = !_showHelpModal;
-        SyncModalState();
-        if (!_showHelpModal) _ = JsRuntime.InvokeVoidAsync("mtileFocusCanvas");
-    }
-
-    private void CloseHelpModal()
-    {
-        if (!_showHelpModal) return;
-        _showHelpModal = false;
-        SyncModalState();
-        _ = JsRuntime.InvokeVoidAsync("mtileFocusCanvas");
-    }
-
-    private void ToggleMute()
-    {
-        _ = JsRuntime.InvokeVoidAsync("mtileUnlockAudio");
-        if (_game == null) return;
-        _audioMuted = !_game.AudioMuted;
-        _game.SetAudioMuted(_audioMuted);
-        _ = JsRuntime.InvokeVoidAsync("mtileFocusCanvas");
-    }
-
     private void DismissOverlay()
     {
         _overlayDismissed = true;
@@ -636,22 +595,16 @@ public partial class Index : IDisposable
 
     private void SyncModalState()
     {
+        // The game menu gives way to anything that needs an answer now.
+        if (_gameMenu && (_resultShown || _qm == Qm.Found || _peerLost || (_desyncDetected && !_desyncDismissed)))
+            _gameMenu = false;
         bool open = IsModalOpen;
-        if (_game != null) _game.SuppressInput = open;
-        _ = JsRuntime.InvokeVoidAsync("mtileSetPlayState", _phase == Phase.Playing, open);
-    }
-
-    [JSInvokable]
-    public void OnModalEscape()
-    {
-        if (_disposed) return;
-        if (_showHelpModal)
+        if (_game != null)
         {
-            _showHelpModal = false;
-            SyncModalState();
-            _ = JsRuntime.InvokeVoidAsync("mtileFocusCanvas");
-            StateHasChanged();
+            _game.SuppressInput = open;
+            _game.Paused = _gameMenu && !IsOnline;   // an online match never stops for a menu
         }
+        _ = JsRuntime.InvokeVoidAsync("mtileSetPlayState", _phase == Phase.Playing, open);
     }
 
     [JSInvokable]
@@ -770,7 +723,8 @@ public partial class Index : IDisposable
     {
         if (_disposed) return;
         if (QmPending) { QmOnRtcState(state); return; }
-        if (_phase is Phase.Failed or Phase.Menu) return;
+        // An open room outlives a guest who fell through; ServeGuestAsync times that out itself.
+        if (_phase is Phase.Failed or Phase.Menu or Phase.HostWaiting) return;
         if (_phase == Phase.Playing)
         {
             // Mid-match: the rollback session would just stall silently, so say why.
@@ -898,22 +852,24 @@ public partial class Index : IDisposable
                 g.OnNetDesync         += HandleNetDesync;
                 g.OnNetStallTimeout   += HandleNetStallTimeout;
                 g.OnNetStallRecovered += HandleNetStallRecovered;
+                g.OnMenuRequested     += OpenGameMenu;
                 _game = g;
                 _game.Run();
-                _audioMuted = _game.AudioMuted;
+                ApplyAudioSettings();
                 _bootDone = true;
                 SyncModalState();
                 StateHasChanged();
                 if (_net != null) _ = PollNetStatsAsync(_connectEpoch);
             }
 
+            SyncPlayerNames();
             _game.Tick();
             AfterTickMatch();
 
             // Keep the HUD mute pill in sync when the player toggles mute with M / F10.
             if (_game.AudioMuted != _audioMuted)
             {
-                _audioMuted = _game.AudioMuted;
+                SetMuted(_game.AudioMuted);
                 StateHasChanged();
             }
 
@@ -1032,6 +988,7 @@ public partial class Index : IDisposable
     {
         if (_qm is not (Qm.Off or Qm.InMatch)) QmTearDownPending(leaveQueue: true);
         if (_qm != Qm.InMatch) _qm = Qm.Off;
+        UnlistRoom();
         _error = message;
         _phase = Phase.Failed;
         _ = JsRuntime.InvokeVoidAsync("mtileSetPlayState", false, false);
@@ -1069,6 +1026,7 @@ public partial class Index : IDisposable
             _game.OnNetDesync         -= HandleNetDesync;
             _game.OnNetStallTimeout   -= HandleNetStallTimeout;
             _game.OnNetStallRecovered -= HandleNetStallRecovered;
+            _game.OnMenuRequested     -= OpenGameMenu;
         }
         try
         {

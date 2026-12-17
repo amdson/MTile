@@ -327,6 +327,8 @@ Ink, linen, madder and honey are the section 6 swatches. The others are lighter 
 
 ### 7D. The game menu
 
+**Built 16 December 2026**, except the Garden background, which waits for section 3. Until then one dim tree stands at the right. Markup is in `MTile.Web/Pages/Index.razor`, logic in `Index.Menu.cs`.
+
 **Agreed 16 December 2026.** Aim: a stranger who opens the link is in a fight within about 30 seconds. The page should feel like a game's title screen, not a launcher.
 
 ```text
@@ -342,7 +344,7 @@ Ink, linen, madder and honey are the section 6 swatches. The others are lighter 
 
 1. **Order.** Quick Match leads. The tutorial is not linked anywhere until it is in better shape. New players get the Controls sheet and the easiest bot instead.
 2. **Account** is one line: name, rating, record. Rename, Sign out and Delete account sit behind it, with Delete apart from Sign out.
-3. **Advanced**, inside Settings, holds the manual copy/paste connection, the full bot list and the build number. `?stage=` and `?room=` links keep working and skip the menu.
+3. The manual copy/paste connection is folded away at the bottom of Play a Friend, the full bot list is the Opponent choice in Explore, and the build number is in Settings. `?stage=` and `?room=` links keep working and skip the menu.
 4. **Keyboard.** Up / Down moves, Enter selects, Esc goes back. Use real buttons so this and screen readers share one path.
 
 **Background.** The live Garden stage with a tree in it, fairly zoomed in, behind the menu.
@@ -355,6 +357,8 @@ Ink, linen, madder and honey are the section 6 swatches. The others are lighter 
 
 ### 7E. Rooms
 
+**Built 16 December 2026** (`wwwroot/rooms.js`, `lobby/{uid}` in `firestore.rules`). Browser test: `MTile.Web/smoke/rooms.py`.
+
 Play a Friend opens a room list.
 
 | Part | Behavior |
@@ -362,16 +366,18 @@ Play a Friend opens a room list.
 | Row | Host name, stage, a lock if it needs a code, and Join |
 | Create | Choose the stage and whether to require a code. Guests may host and appear by their guest name |
 | Enter a code | Always visible at the top, for invite links and locked rooms |
-| Empty list | "No open rooms" with Create a room and Quick Match, never a blank panel |
+| Empty list | "No open rooms", with Open a room directly below |
 
 1. **Keep listings apart from connection data.** An offer blob contains the host's IP address, and Firestore returns whole documents from a list. Add a small `lobby/{uid}` document holding only name, stage, locked, build and a heartbeat. `rooms/` stays unlistable.
 2. **Open room.** The joiner claims the listing, as Quick Match claims a ticket, and the host then creates a private room addressed to that player. The IP address goes to one person who pressed Join, not to everyone browsing.
 3. **Locked room.** The code is the room's existing secret id. The listing says only that the room is locked. The joiner types the code and uses today's invite flow, so no password is stored or checked. Show the code to the host with a copy-link button.
-4. **Keep it clean.** One listing per player, deleted on close or start, hidden after 30 seconds without a heartbeat, and deletable by anyone after two minutes. Read at most 20 at a time, refresh every few seconds only while the list is open, and hide rooms running another build.
+4. **Keep it clean.** One listing per player, deleted on close or start, hidden after 30 seconds without a heartbeat, and deletable by anyone after two minutes. Read at most 20 at a time, refresh every few seconds only while the list is open, and hide rooms running another build. A guest who backs out keeps the claim and can join again.
 5. Room games are casual: no record or rating change, whatever the stage.
 6. This needs new security rules and emulator tests beside the existing ones in `MTile.Web/firebase-tests/`. The site must work, without the list, until the new rules are published.
 
 ### 7F. Esc, pause and settings
+
+**Built 16 December 2026**, except screen shake and reduced flashes, which wait for section 5.
 
 | Where | Esc does |
 |---|---|
@@ -379,21 +385,19 @@ Play a Friend opens a room list.
 | Online match | Opens the same menu while the match keeps running, with a "Match still running" line. Local input is released, not left held |
 | Warm-up, when an opponent is found | The menu closes and the match countdown takes over |
 
-The menu offers **Resume, Settings, Controls, Leave**. Esc again resumes. Leaving an online match asks once. Today Esc drops straight to the lobby, so replace the browser branch that sets `ExitRequested` in [Game1.cs](../Game1.cs). Pause by not stepping, and discard the elapsed time so the game doesn't jump forward on resume.
+The menu offers **Resume, Settings, Controls, Leave**. Esc again resumes. Leaving an online match asks once. The page sets `Game1.Paused`, which stops stepping and discards the elapsed time so the game doesn't jump forward on resume. It has no effect online.
 
 | Setting | Default |
 |---|---|
-| Master volume | 70% |
-| Effects volume | 100% of master |
-| Menu volume | 50% of master |
+| Volume | 70% |
 | Mute | Off. `M` still toggles it |
 | Sharp rendering | On |
 | Screen shake | 100%, adjustable to 0 |
 | Reduced flashes | Off, or on when the system asks for reduced motion |
 
 - Remember settings in `localStorage`. They are never sent anywhere or read by the simulation.
-- The mixer has only `MasterVolume` (0.8) and `Muted` today. Map the slider through a curve (`gain = slider²`), because a straight volume scale bunches all the useful change at the bottom. Choose the final mapping so the 70% default lands near today's loudness after a listening check.
-- Play a short sample when a slider is released. Apply changes to sounds that are already playing. There is no music yet, so do not show a music slider.
+- The slider is squared (`Audio/AudioVolume.cs`), because a straight scale bunches all the useful change at the bottom. 70% equals the old fixed loudness. It still needs a listening check.
+- There is one slider because the game has only effects. Add a second when there is music or menu sound.
 
 ### 7G. Words on the site
 

@@ -126,10 +126,13 @@
         if (unsubDoc) { unsubDoc(); unsubDoc = null; }
         currentDoc = null;
         if (!user) { push(null); return; }
-        push(accountFrom(user, null));
-        if (!isGoogle(user)) return;   // guests have no profile doc
+        if (!isGoogle(user)) { push(accountFrom(user, null)); return; }   // guests have no profile doc
+        // Nothing is pushed until the profile loads: a nameless account means "choose a
+        // username", which must not flash up at someone who already has one.
+        current = accountFrom(user, null);
         unsubDoc = f.onSnapshot(f.doc(f.db, 'users', user.uid), function (snap) {
             if (!f.auth.currentUser || f.auth.currentUser.uid !== user.uid) return;
+            if (!snap.exists() && snap.metadata.fromCache) return;   // offline: unknown, not nameless
             currentDoc = snap.exists() ? snap.data() : null;
             push(accountFrom(user, currentDoc));
         }, function (err) {

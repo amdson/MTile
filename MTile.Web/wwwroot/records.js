@@ -18,8 +18,9 @@
     var START_ELO = 1000;
     var PAIR_CAP = 5;
     var DAY_MS = 24 * 3600 * 1000;
-    var HOST_JOIN_WAIT_MS = 12000;   // host waits this long for the joiner's joinedAt
-    var JOINER_DOC_WAIT_MS = 8000;   // joiner waits this long for the host's match doc
+    // Generous: the other browser may be frozen starting the game, and nothing waits on this.
+    var HOST_JOIN_WAIT_MS = 45000;   // host waits this long for the joiner's joinedAt
+    var JOINER_DOC_WAIT_MS = 30000;  // joiner waits this long for the host's match doc
     var REPORT_WAIT_MS = 8000;       // report() resolves 'pending' after this
     var JOINER_STAGGER_MS = 1500;    // host settles first; the joiner only if the host has not
     var UNFINISHED_MS = 10 * 60 * 1000 + 15000;

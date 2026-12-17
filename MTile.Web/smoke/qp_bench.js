@@ -44,11 +44,13 @@ const chromePath = chromeArg >= 0 ? process.argv[chromeArg + 1]
   await page.waitForFunction('!document.getElementById("loading")', { timeout: 180000 });
   try {
     await page.waitForFunction(
-      "!!Array.from(document.querySelectorAll('button,a')).find(e => /solo/i.test(e.textContent))",
+      "!!document.querySelector('#menu-explore')",
       { timeout: 60000 });
     await page.evaluate(
-      "Array.from(document.querySelectorAll('button,a')).find(e => /solo/i.test(e.textContent)).click()");
-  } catch { console.error('note: no Solo control found — assuming the game is already running'); }
+      "document.querySelector('#menu-explore').click()");
+    await new Promise(r => setTimeout(r, 500));
+    await page.evaluate("document.querySelector('#stage-adventure').click()");
+  } catch { console.error('note: no menu found — assuming the game is already running'); }
 
   await new Promise(r => setTimeout(r, 8000));   // let the sim settle and tier-up warm
 

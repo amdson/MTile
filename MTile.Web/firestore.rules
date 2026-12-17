@@ -1,5 +1,5 @@
 // Firestore security rules for MTile's browser lobby (wwwroot/signaling.js, matchmaking.js,
-// account.js, records.js). Design: Plans/QUICK_MATCH_PLAN.md sections 2-3 — these rules ARE
+// rooms.js, account.js, records.js). Design: Plans/QUICK_MATCH_PLAN.md sections 2-3 — these rules ARE
 // the anti-cheat, so every write is shape-checked and every counter move is recomputed here.
 // Tests: MTile.Web/firebase-tests/ (run them against the emulator before publishing a change).
 //
@@ -12,6 +12,8 @@
 // Collections:
 //   rooms/{code}   { offer, createdAt, expireAt, answer?, by?, for? }   signaling blobs
 //   queue/{uid}    { build, createdAt, beat, expireAt, claimedBy, room } quick-match tickets
+//   lobby/{uid}    { name, stage, locked, build, createdAt, beat, expireAt, claimedBy, room }
+//                  browsable room listings (rooms.js); no connection data
 //   users/{uid}    { name, nameChangedAt, createdAt, wins, losses, draws, unfinished, elo, lastMatch }
 //   matches/{id}   { a, b, createdAt, joinedAt?, ra?, rb?, settled? }    id = a_CODE_round
 //   pairs/{lo_hi}  { windowStart, count }                               5 counted matches / pair / 24 h
@@ -122,6 +124,72 @@ service cloud.firestore {
         && resource.data.room == null
         && resource.data.claimedBy == me()
         && isCode(newData().room);
+
+      allow delete: if signedIn()
+        && (me() == uid || resource.data.beat < request.time - duration.value(2, 'm'));
+    }
+
+    // ── lobby: the browsable room list (wwwroot/rooms.js) ───────────────────────
+    // One listing per host. Listable, so it holds NO connection data and never the code of a
+    // locked room: offers carry IP addresses, and a list returns whole documents.
+    // Open room: a joiner claims the listing; the host then creates a private rooms/{code}
+    // (by = host, for = claimant) and points the listing at it. Locked room: nobody claims it;
+    // the joiner types the code and uses the plain invite flow.
+    match /lobby/{uid} {
+      function fresh() { return resource.data.beat > request.time - duration.value(30, 's'); }
+      function roomPath(c) { return /databases/$(database)/documents/rooms/$(c); }
+      function listing(d) {
+        return d.keys().hasAll(['name', 'stage', 'locked', 'build', 'createdAt', 'beat', 'expireAt', 'claimedBy', 'room'])
+          && d.keys().hasOnly(['name', 'stage', 'locked', 'build', 'createdAt', 'beat', 'expireAt', 'claimedBy', 'room'])
+          && d.name is string && d.name.matches('^[A-Za-z0-9_#][A-Za-z0-9_# ]{0,23}$')
+          && d.stage is string && d.stage.matches('^[a-z0-9_]{1,24}$')
+          && d.locked is bool
+          && d.build is string && d.build.size() > 0 && d.build.size() <= 64;
+      }
+
+      allow get: if signedIn();
+      allow list: if signedIn() && request.query.limit <= 20;
+
+      allow create: if signedIn() && me() == uid
+        && listing(newData())
+        && newData().createdAt == request.time
+        && newData().beat == request.time
+        && within(newData().expireAt, duration.value(1, 'd'))
+        && newData().claimedBy == null
+        && newData().room == null;
+
+      // Owner heartbeat.
+      allow update: if signedIn() && me() == uid
+        && changed().hasOnly(['beat', 'expireAt'])
+        && (!('beat' in changed()) || newData().beat == request.time)
+        && within(newData().expireAt, duration.value(1, 'd'));
+
+      // Owner reopens: the claimant did not work out, so claim and room clear together.
+      allow update: if signedIn() && me() == uid
+        && changed().hasOnly(['claimedBy', 'room', 'beat', 'expireAt'])
+        && newData().claimedBy == null
+        && newData().room == null
+        && (!('beat' in changed()) || newData().beat == request.time)
+        && within(newData().expireAt, duration.value(1, 'd'));
+
+      // Owner points a claimed listing at the private room it made for the claimant, once.
+      allow update: if signedIn() && me() == uid
+        && changed().hasOnly(['room'])
+        && resource.data.room == null
+        && isUid(resource.data.claimedBy)
+        && isCode(newData().room)
+        && exists(roomPath(newData().room))
+        && get(roomPath(newData().room)).data.get('by', '') == uid
+        && get(roomPath(newData().room)).data.get('for', '') == resource.data.claimedBy;
+
+      // Someone else claims an open room for themselves: unclaimed, unlocked, fresh. A client
+      // writes its own build with the claim, so a different build changes `build` and is refused.
+      allow update: if signedIn() && me() != uid
+        && changed().hasOnly(['claimedBy'])
+        && resource.data.claimedBy == null
+        && newData().claimedBy == me()
+        && resource.data.locked == false
+        && fresh();
 
       allow delete: if signedIn()
         && (me() == uid || resource.data.beat < request.time - duration.value(2, 'm'));

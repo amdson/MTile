@@ -76,6 +76,10 @@ public class Game1 : Game
         }
     }
 
+    // Display names for the duel strip, P1 then P2 (render-only). Null = no names; the HUD
+    // then says "You" and the other player's seat.
+    public (string P1, string P2) PlayerNames { get; set; }
+
     // True while Update runs: a BeginMatch from inside it (an event handler) is deferred.
     private bool _inUpdate;
     private (NetSetup Net, string Stage, MatchRules Rules, string Bot)? _pendingBegin;
@@ -103,6 +107,7 @@ public class Game1 : Game
         _netLastFrame        = -1;
         _netFirstDesyncFrame = -1;
         _lastP1Input = _lastP2Input = default;
+        Paused = false;
 
         // Offline dev modes that would otherwise outlive the old sim. Creative edits and
         // recorder playback mutate a sim outside Step; a paused stepper would freeze it.
@@ -157,13 +162,33 @@ public class Game1 : Game
     public event Action<int> OnNetStallTimeout;
     public event Action OnNetStallRecovered;
 
+    // Pause menu hooks (Plans/GAMEPLAY_VISUAL_POLISH.md §7F):
+    //   Paused           — offline only: no Simulation.Step, presentation holds, loops fade
+    //                      out, and paused wall time is discarded (_simAccum zeroed each
+    //                      frame). Ignored while a network session exists, so an online match
+    //                      never stalls. Reset by ApplyBeginMatch.
+    //   OnMenuRequested  — browser Escape / gamepad Back (press edge, not while SuppressInput)
+    //                      raises this instead of setting ExitRequested when it has a subscriber.
+    public bool Paused { get; set; }
+    public event Action OnMenuRequested;
+    private bool OfflinePaused => Paused && _session == null;
+    private bool _prevPadBack;
+
+    // Volume slider as shown to the player (0..1); AudioVolume maps it to MasterVolume.
+    // Independent of mute. EndFrame re-applies MasterVolume every frame, so live voices follow.
+    public float AudioVolume { get; private set; } = MTile.AudioVolume.DefaultSlider;
+    public void SetAudioVolume(float slider)
+    {
+        AudioVolume = MTile.AudioVolume.ClampSlider(slider);
+        _audio.Mixer.MasterVolume = MTile.AudioVolume.ToMasterVolume(AudioVolume);
+    }
+
     public bool AudioMuted => _audio.Mixer.Muted;
     public void SetAudioMuted(bool muted)
     {
         if (_audio.Mixer.Muted == muted) return;
         _audio.Mixer.Muted = muted;
         if (muted) _audio.StopAll();
-        Toast(muted ? "audio muted" : "audio on");
     }
 
     // Visual comfort settings (Plans/GAMEPLAY_VISUAL_POLISH.md §7F — render-only,
@@ -979,6 +1004,13 @@ public class Game1 : Game
     private void PresentThisFrame(float dt)
     {
         _audio.BeginFrame();
+        if (OfflinePaused)
+        {
+            // Nothing sustains a loop while paused, so EndFrame fades them out (§7F); hit
+            // feel, flash and HUD are skipped so they hold. No Step ran, so no events wait.
+            _audio.EndFrame(_camera.Position, dt);
+            return;
+        }
 
         // Peek fresh body hits before presenting terrain events so simultaneous overlapping
         // terrain flashes/plumes attenuate cleanly while body contact shards layer on top (§5B.4).
@@ -1401,6 +1433,21 @@ public class Game1 : Game
         return _otherPlayers;
     }
 
+    // Two players on a versus stage get the duel strip instead of the health rows.
+    private DuelHudInfo? DuelHud()
+    {
+        if (_sim.SecondaryPlayers.Count != 1 || _fight != null || !Stages.Get(_activeStage).Versus) return null;
+        return new DuelHudInfo(_sim.Player, _sim.SecondaryPlayers[0].Player, PlayerNames.P1, PlayerNames.P2,
+                               !ReferenceEquals(LocalPlayer, _sim.Player), Match, SkinMark(0), SkinMark(1));
+    }
+
+    private Color SkinMark(int index)
+    {
+        string name = _config.PlayerSpriteBindings != null && index < _config.PlayerSpriteBindings.Count
+            ? _config.PlayerSpriteBindings[index] : _config.PlayerSpriteBinding;
+        return name switch { "rabbit" => UiPalette.Madder, "badger" => UiPalette.Slate, _ => UiPalette.LineStrong };
+    }
+
     // The local player's rig + held input, paired with LocalPlayer. The HUD and the
     // "about me" debug overlays read these; reading _sim.Player / _sim.CurrentInput
     // instead showed the joiner the host's health, blocks and meters.
@@ -1420,16 +1467,27 @@ public class Game1 : Game
         if (_pendingStageExit != null) { var next = _pendingStageExit; _pendingStageExit = null; LoadStage(Stages.Get(next)); }
         var keyboardState = Keyboard.GetState();
 
-        if (!SuppressInput && (GamePad.GetState(PlayerIndex.One).Buttons.Back == ButtonState.Pressed ||
+        // Back is tracked every frame (even under SuppressInput) so the menu hook sees a press
+        // edge; with no menu subscriber it stays level-triggered as before.
+        bool padBack = GamePad.GetState(PlayerIndex.One).Buttons.Back == ButtonState.Pressed;
+        bool padBackEdge = padBack && !_prevPadBack;
+        _prevPadBack = padBack;
+        bool menuHook = OperatingSystem.IsBrowser() && OnMenuRequested != null;
+        if (!SuppressInput && ((menuHook ? padBackEdge : padBack) ||
             (OperatingSystem.IsBrowser()
                 ? keyboardState.IsKeyDown(Keys.Escape) && !_prevKeys.IsKeyDown(Keys.Escape)
                 : keyboardState.IsKeyDown(Keys.Escape))))
         {
-            // A browser page can't Exit() (it throws under KNI/Blazor); the web host polls
-            // ExitRequested and takes the player back to the lobby instead.
-            if (OperatingSystem.IsBrowser()) ExitRequested = true;
+            // A browser page can't Exit() (it throws under KNI/Blazor); the web host either
+            // opens its pause menu (OnMenuRequested) or polls ExitRequested and returns to the lobby.
+            if (menuHook) OnMenuRequested.Invoke();
+            else if (OperatingSystem.IsBrowser()) ExitRequested = true;
             else Exit();
         }
+
+        // One pointer at a time: the HUD's diamond in play, the system arrow when the window
+        // is not focused or the creative editor is up. The web page sets its own (index.html).
+        if (!OperatingSystem.IsBrowser()) IsMouseVisible = !IsActive || _creative.Active;
 
         _screenshots.Update(keyboardState);
 
@@ -1672,6 +1730,13 @@ public class Game1 : Game
                               mouseWorldPos, _screenCenter, LocalPlayer);
             _gestureCamera.TrackTarget(LocalPlayer.Body.Position, _screenCenter, dt);
             _prof.End(_sCosmetic, tNetCos);
+        }
+        else if (OfflinePaused)
+        {
+            // Pause menu (offline only — the branch above owns every networked frame).
+            // No Step, no cosmetics, no KO slow-mo clock. Paused wall time is discarded by
+            // zeroing the accumulator every frame, so resume adds only that frame's dt.
+            _simAccum = 0f;
         }
         else if (_creative.Active)
         {
@@ -1961,7 +2026,7 @@ public class Game1 : Game
         if (_config.DrawPlayerSpriteSkin)
         {
             var cam = _camera.GetDrawTransform(_screenCenter);
-            float frameDt = (float)gameTime.ElapsedGameTime.TotalSeconds;
+            float frameDt = OfflinePaused ? 0f : (float)gameTime.ElapsedGameTime.TotalSeconds;   // paused: hold
             bool split = false;
             var skinLight = _config.LightCharacters ? _chunkRenderer.Light : null;
             var skin0 = SkinForPlayer(0);
@@ -2210,8 +2275,8 @@ public class Game1 : Game
         // a live RigRoot, neither of which is valid while scrubbing a recorded take.
         if (!_recorder.IsPlayback)
         {
-            _attackGlow.Draw(camTransform, _sim, _config, (float)gameTime.ElapsedGameTime.TotalSeconds);
-            float dt = (float)gameTime.ElapsedGameTime.TotalSeconds;
+            float dt = OfflinePaused ? 0f : (float)gameTime.ElapsedGameTime.TotalSeconds;   // paused: hold
+            _attackGlow.Draw(camTransform, _sim, _config, dt);
             var root = AttackGlowSystem.RigRoot(player, _animator, SkeletonScale);
             _attachments.DrawAnimator(camTransform, _animator,
                 Affine2.FromTRS(root, 0, new Vector2(_animator.DisplayFacing * SkeletonScale, SkeletonScale)), dt);
@@ -2225,7 +2290,7 @@ public class Game1 : Game
             }
         }
         else _attachments.ClearHistory();
-        _vfx.Update((float)gameTime.ElapsedGameTime.TotalSeconds);
+        _vfx.Update(OfflinePaused ? 0f : (float)gameTime.ElapsedGameTime.TotalSeconds);
         _vfx.Draw(camTransform);
 
         if (_config.DebugDrawGlowDemo)
@@ -2278,7 +2343,8 @@ public class Game1 : Game
                            null, null, null, hudTransform);
 
         var entities = _sim.Entities;
-        _hud.Draw(hudVp, LocalPlayer, LocalAnimator, _mouseScreen, OtherPlayers(), _config.ShowDebugText);
+        _hud.Draw(hudVp, LocalPlayer, LocalAnimator, _mouseScreen, OtherPlayers(), _config.ShowDebugText,
+                  duel: DuelHud(), drawCursor: !IsMouseVisible && !OperatingSystem.IsBrowser());
         _bossBars.Draw(_spriteBatch, _debugFont, _pixel, hudVp, entities,
                        (float)gameTime.ElapsedGameTime.TotalSeconds);
         if (string.Equals(_activeStage, "depths", StringComparison.OrdinalIgnoreCase))
@@ -2295,13 +2361,13 @@ public class Game1 : Game
         string stepLine = _stepper.HudLine(_sim.Frame);
         if (stepLine != null)
         {
-            var stepPos = new Vector2(8, 56);
+            var stepPos = new Vector2(8, 70);
             _spriteBatch.DrawString(_debugFont, stepLine, stepPos + new Vector2(1, 1), Color.Black);
             _spriteBatch.DrawString(_debugFont, stepLine, stepPos, Color.Cyan);
         }
         if (_animTrace.Active)
         {
-            var tracePos = new Vector2(8, 76);
+            var tracePos = new Vector2(8, 88);
             _spriteBatch.DrawString(_debugFont, "[TRACE]  Ctrl+L stop+save", tracePos + new Vector2(1, 1), Color.Black);
             _spriteBatch.DrawString(_debugFont, "[TRACE]  Ctrl+L stop+save", tracePos, new Color(255, 90, 70));
         }
