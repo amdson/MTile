@@ -208,7 +208,7 @@ public class ChargedBlast : Entity
     // Iteration is row-major over a fixed cell range, which is what makes it
     // deterministic — a rollback replay damages the same cells in the same order, and
     // a cell that breaks can cascade support to its neighbours identically.
-    private static void Crater(ChunkMap chunks, Vector2 center)
+    internal static void Crater(ChunkMap chunks, Vector2 center)
     {
         if (chunks == null) return;
         int gtx0 = (int)MathF.Floor((center.X - Radius) / Chunk.TileSize);
@@ -226,7 +226,8 @@ public class ChargedBlast : Entity
             float t = dist / Radius;
             var dir = dist > 1e-3f ? delta / dist : new Vector2(0f, -1f);
             float intensity = MathHelper.Lerp(1.25f, 0.85f, t);
-            chunks.DamageCell(gtx, gty, MathHelper.Lerp(CraterCoreDamage, CraterRimDamage, t), dir, intensity);
+            // Every layer of the cell, top block first (DamageCellStack).
+            chunks.DamageCellStack(gtx, gty, MathHelper.Lerp(CraterCoreDamage, CraterRimDamage, t), dir, intensity);
         }
     }
 }

@@ -160,8 +160,9 @@ public sealed class CombatSystem
                 // (< 0 ⇒ no eligible surface contacted this frame.)
                 float surfaceRestitution = -1f;
 
-                // Gather the Solid cells the hitbox overlaps (DamageCell is a no-op
-                // on anything else). An occluded hitbox then visits them nearest
+                // Gather the cells with a Solid block on any layer that the hitbox
+                // overlaps (the stack damage is a no-op on anything else). An occluded
+                // hitbox then visits them nearest
                 // the origin first, so a cell that breaks frees the sightline to
                 // the one behind it within this same pass — a hit strong enough
                 // to break the front layer punches on through.
@@ -173,9 +174,11 @@ public sealed class CombatSystem
                 for (int gtx = gtx0; gtx <= gtx1; gtx++)
                 for (int gty = gty0; gty <= gty1; gty++)
                 {
-                    if (chunks.GetCellState(gtx, gty) != TileState.Solid) continue;
+                    // The cap is checked against the cell's top block; a capped block
+                    // further down stops the stack inside DamageCellStack instead.
+                    if (!chunks.TryGetTopSolid(gtx, gty, out var topLayer, out var topType)) continue;
                     if (hit.TileMaxMaterialHP > 0f
-                        && chunks.MaxHPFor(gtx, gty) > hit.TileMaxMaterialHP) continue;
+                        && chunks.MaxHPFor(gtx, gty, topType, topLayer) > hit.TileMaxMaterialHP) continue;
                     if (hit.Shape != null)
                     {
                         var tileAABB = new BoundingBox(
@@ -205,8 +208,9 @@ public sealed class CombatSystem
                 foreach (var (_, gtx, gty) in _scratchCells)
                 {
                     // A tile impact above may already have cleared this cell.
-                    if (hit.TileImpact > 0f && chunks.GetCellState(gtx, gty) != TileState.Solid) continue;
-                    if (hit.Occluded && !TileReach.IsCellReachable(chunks, hit.Origin, gtx, gty))
+                    if (hit.TileImpact > 0f && !chunks.HasAnySolid(gtx, gty)) continue;
+                    bool midReachable = true;
+                    if (hit.Occluded && !TileReach.IsStackReachable(chunks, hit.Origin, gtx, gty, out midReachable))
                         continue;
                     if (wantStrike)
                     {
@@ -216,15 +220,26 @@ public sealed class CombatSystem
                         float d = Vector2.DistanceSquared(p, aim);
                         if (d < bestStrike) { bestStrike = d; strikeAt = p; }
                     }
-                    // Snapshot the material & effective MaxHP BEFORE DamageCell, since a break
-                    // clears the cell (and any ThornRot entry) and we'd lose both for recoil gating.
-                    var typeBefore = chunks.GetCellType(gtx, gty);
-                    float maxHpBefore = chunks.MaxHPFor(gtx, gty, typeBefore);
-                    // DamageCell returns true iff the tile broke this call.
+                    // Top block first (+1, 0, -1), leftover damage carrying on (D2).
+                    // A mid spike is left to HitSpikes below, which wears it per attack
+                    // instead of knocking it off outright. Capped layers below the top
+                    // come back Capped and are treated as untouched, as a capped cell
+                    // always was.
+                    var stackBefore = StackBefore(chunks, gtx, gty);
+                    bool midHit = midReachable && chunks.GetCellState(gtx, gty) != TileState.Spike;
                     var breakDir = ResolveTileBreakDir(in hit, gtx, gty, aim);
-                    bool broke = chunks.DamageCell(gtx, gty, hit.Damage, breakDir, breakIntensity);
+                    chunks.DamageCellStack(gtx, gty, hit.Damage, out var sum, breakDir, breakIntensity,
+                                           hit.TileMaxMaterialHP, midHit);
                     if (hit.RecoilScale > 0f)
                     {
+                        // Recoil comes off the deepest block the hit actually met
+                        // (D6): the one that stopped it, else the last one it broke.
+                        // Material and MaxHP are as they were before the hit, since a
+                        // break clears the cell (and any ThornRot entry).
+                        if (!RecoilLayer(in sum, out var recoilLayer)) continue;
+                        bool broke = sum.Broke(recoilLayer);
+                        var typeBefore = stackBefore.Type(recoilLayer);
+                        float maxHpBefore = stackBefore.MaxHp(recoilLayer);
                         // Two gates, both must allow before crediting recoil:
                         //   BreakProtected ⇒ skip cells that this hit destroyed.
                         //   MinMaterialHP  ⇒ skip cells whose effective durability is below
@@ -345,6 +360,53 @@ public sealed class CombatSystem
         foreach (var k in _scratchPrune) _hitDedupe.Remove(k);
         _heldHitIds.Clear();
         _resolveDuringApply = null;
+    }
+
+    // Material and effective MaxHP of each layer of a cell, read before a hit changes it.
+    private readonly struct CellStackBefore
+    {
+        private readonly TileType _front, _mid, _back;
+        private readonly float    _frontHp, _midHp, _backHp;
+
+        public CellStackBefore(ChunkMap chunks, int gtx, int gty)
+        {
+            _front = chunks.GetCellType(gtx, gty, TileZLayer.Foreground);
+            _mid   = chunks.GetCellType(gtx, gty, TileZLayer.Mid);
+            _back  = chunks.GetCellType(gtx, gty, TileZLayer.Background);
+            _frontHp = chunks.MaxHPFor(gtx, gty, _front, TileZLayer.Foreground);
+            _midHp   = chunks.MaxHPFor(gtx, gty, _mid,   TileZLayer.Mid);
+            _backHp  = chunks.MaxHPFor(gtx, gty, _back,  TileZLayer.Background);
+        }
+
+        public TileType Type(TileZLayer z) => z switch
+        {
+            TileZLayer.Foreground => _front,
+            TileZLayer.Background => _back,
+            _                     => _mid,
+        };
+
+        public float MaxHp(TileZLayer z) => z switch
+        {
+            TileZLayer.Foreground => _frontHp,
+            TileZLayer.Background => _backHp,
+            _                     => _midHp,
+        };
+    }
+
+    private static CellStackBefore StackBefore(ChunkMap chunks, int gtx, int gty) => new(chunks, gtx, gty);
+
+    // The layer a hit's recoil is judged on: the deepest block it met. A capped block
+    // took nothing and counts as absent (as a capped cell always has), so then it is the
+    // deepest block broken above it, if any.
+    private static bool RecoilLayer(in TileDamageHitSummary sum, out TileZLayer z)
+    {
+        z = sum.Layer;
+        if (!sum.Struck) return false;
+        if (!sum.Capped) return true;
+        if (sum.Broke(TileZLayer.Background)) { z = TileZLayer.Background; return true; }
+        if (sum.Broke(TileZLayer.Mid))        { z = TileZLayer.Mid;        return true; }
+        if (sum.Broke(TileZLayer.Foreground)) { z = TileZLayer.Foreground; return true; }
+        return false;
     }
 
     // ── Spikes ── every spike tile the hitbox overlaps (and, for an occluded hit, can
@@ -777,6 +839,8 @@ public sealed class CombatSystem
         int sx = 0, sy = 0;
         foreach (var (_, gtx, gty) in _scratchCells)
         {
+            // The crater is a mid-plane system: a cell holding only a leaf or trunk can't seed it.
+            if (chunks.GetCellState(gtx, gty) != TileState.Solid) continue;
             if (hit.Occluded && !TileReach.IsCellReachable(chunks, hit.Origin, gtx, gty)) continue;
             float along = (gtx + 0.5f) * dir.X + (gty + 0.5f) * dir.Y;
             if (along < best) { best = along; sx = gtx; sy = gty; found = true; }

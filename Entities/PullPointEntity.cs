@@ -133,12 +133,12 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
         {
             if (dx * dx + dy * dy > r2) continue;
             int gtx = cx + dx, gty = cy + dy;
-            if (chunks.GetCellState(gtx, gty) != TileState.Solid) continue;
-            var type = chunks.GetCellType(gtx, gty);
-            if (!TileTypes.IsGrabbable(type)) continue;   // hardened rock isn't harvestable
+            // The cell's top block (leaf, then ground, then trunk); hardened rock on top
+            // isn't harvestable and shields what is behind it.
+            if (!chunks.TryGetTopGrabbable(gtx, gty, out var layer, out var type)) continue;
             // Harvested, not destroyed: a charged tile's charge goes into the clod
             // rather than detonating here (ChunkMap.HarvestCell).
-            if (!chunks.HarvestCell(gtx, gty, out bool wasCharged)) continue;
+            if (!chunks.HarvestCellAtLayer(gtx, gty, layer, out bool wasCharged)) continue;
             counts[(int)type]++;
             if (wasCharged) charged++;
             if (taken < harvested.Length) harvested[taken] = (gtx, gty);
@@ -280,8 +280,11 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
 
         // 1. Cells broken out from under us (another player, decay) leave the group.
         for (int i = _group.Count - 1; i >= 0; i--)
-            if (chunks.GetCellState(_group.Members[i].Gtx, _group.Members[i].Gty) != TileState.Solid)
+        {
+            ref var m = ref _group.Members[i];
+            if (chunks.GetCellState(m.Gtx, m.Gty, m.Layer) != TileState.Solid)
                 RemoveMember(i);
+        }
 
         // 2. Paint: deposit tether on solid cells under the kernel.
         if (paint) PaintTether(chunks, cfg, dt);
@@ -293,8 +296,9 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
         // break out the first, easy blocks of a group the player is still painting
         // further in. Slack: no force, no wear, no snap. After hand-off the flying point
         // is not the cursor, so it pulls wherever it is.
-        if (paint && chunks.GetCellState((int)MathF.Floor(TargetPos.X / Chunk.TileSize),
-                                         (int)MathF.Floor(TargetPos.Y / Chunk.TileSize)) == TileState.Solid)
+        // "Inside" means inside a layer the group has members on: a ground pull can be
+        // dragged up through a canopy, a leaf pull has to leave the canopy.
+        if (paint && CursorInsideGroupLayers(chunks))
         {
             _group.Strain = 0f;
             return;
@@ -370,9 +374,9 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
         for (int i = 0; i < _group.Count; i++)
         {
             ref var m = ref _group.Members[i];
-            counts[(int)chunks.GetCellType(m.Gtx, m.Gty)]++;
-            float baseGlue = BaseGlue(chunks, m.Gtx, m.Gty, cfg);
-            glueTotal += OwnedResistance(chunks, m.Gtx, m.Gty)
+            counts[(int)chunks.GetCellType(m.Gtx, m.Gty, m.Layer)]++;
+            float baseGlue = BaseGlue(chunks, m.Gtx, m.Gty, m.Layer, cfg);
+            glueTotal += OwnedResistance(chunks, m.Gtx, m.Gty, m.Layer)
                        * MathF.Max(baseGlue * cfg.PeelGlueFloor, baseGlue - m.GlueWear);
         }
         OrbType = DominantType(counts);
@@ -402,12 +406,13 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
         for (int dx = -span; dx <= span; dx++)
         {
             int gtx = cx + dx, gty = cy + dy;
-            if (chunks.GetCellState(gtx, gty) != TileState.Solid) continue;
-            // Hardened rock takes no tether at all, so it can neither join the group nor
-            // be dragged along inside one. Rejecting it here (rather than giving it a
-            // huge glue) is what makes the kernel paint straight over a hardened seam
-            // and lift only the soft material around it.
-            if (!TileTypes.IsGrabbable(chunks.GetCellType(gtx, gty))) continue;
+            // The cell's topmost block is the one that can join (D8): leaves come off
+            // before the ground or trunk behind them. Hardened rock takes no tether at
+            // all, so it can neither join the group nor be dragged along inside one.
+            // Rejecting it here (rather than giving it a huge glue) is what makes the
+            // kernel paint straight over a hardened seam and lift only the soft
+            // material around it.
+            if (!chunks.TryGetTopGrabbable(gtx, gty, out var layer, out _)) continue;
 
             var center = CellCenter(gtx, gty);
             float r2 = (center - cursor).LengthSquared();
@@ -415,13 +420,14 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
             if ((center - OwnerPos).LengthSquared() > GrabReach * GrabReach) continue;
 
             float weight = MathF.Exp(-r2 * inv2s2);
-            int idx = FindMember(gtx, gty);
+            int idx = FindMember(gtx, gty, layer);
             if (idx < 0)
             {
                 if (weight < cfg.PeelJoinThreshold) continue;        // skirt graze — no admission
                 if (_group.Count >= PeelMemberBuffer.Capacity) continue;
+                if (FindMemberInCell(gtx, gty) >= 0) continue;       // one member per cell
                 idx = _group.Count++;
-                _group.Members[idx] = new PeelMember { Gtx = gtx, Gty = gty };
+                _group.Members[idx] = new PeelMember { Gtx = gtx, Gty = gty, Layer = layer };
             }
             _group.Members[idx].Tether += cfg.PeelTetherRate * weight * dt;
         }
@@ -431,17 +437,19 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
     // outward edge is a solid neighbor OUTSIDE the group — 1 for same material,
     // PeelCrossMaterialEdge for different. Edges into the group don't anchor (the
     // group moves as one), which is what makes painting a block's neighbors loosen it.
-    private float BaseGlue(ChunkMap chunks, int gtx, int gty, MovementConfig cfg)
+    // Neighbours on the block's own layer only: leaves hold to leaves, trunk to trunk,
+    // and neither anchors (or is anchored by) the ground in front of or behind it.
+    private float BaseGlue(ChunkMap chunks, int gtx, int gty, TileZLayer z, MovementConfig cfg)
     {
-        var  myType = chunks.GetCellType(gtx, gty);
+        var  myType = chunks.GetCellType(gtx, gty, z);
         float edges = 0f;
         Span<int> nx = stackalloc int[4] { gtx, gtx + 1, gtx, gtx - 1 };
         Span<int> ny = stackalloc int[4] { gty - 1, gty, gty + 1, gty };
         for (int k = 0; k < 4; k++)
         {
-            if (chunks.GetCellState(nx[k], ny[k]) != TileState.Solid) continue;
-            if (FindMember(nx[k], ny[k]) >= 0) continue;
-            edges += chunks.GetCellType(nx[k], ny[k]) == myType ? 1f : cfg.PeelCrossMaterialEdge;
+            if (chunks.GetCellState(nx[k], ny[k], z) != TileState.Solid) continue;
+            if (FindMember(nx[k], ny[k], z) >= 0) continue;
+            edges += chunks.GetCellType(nx[k], ny[k], z) == myType ? 1f : cfg.PeelCrossMaterialEdge;
         }
         return cfg.PeelWeight(myType) * (cfg.PeelGlueCore + edges);
     }
@@ -470,6 +478,7 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
         {
             int gtx = _group.Members[i].Gtx;
             int gty = _group.Members[i].Gty;
+            var z   = _group.Members[i].Layer;
 
             for (int k = 0; k < 4; k++)
             {
@@ -477,10 +486,10 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
                 if (into <= 0f) continue;
 
                 int nx = gtx + dx[k], ny = gty + dy[k];
-                if (FindMember(nx, ny) >= 0) continue;   // internal edge moves with the group
+                if (FindMember(nx, ny, z) >= 0) continue;   // internal edge moves with the group
 
                 frontTotal += into;
-                if (chunks.GetCellState(nx, ny) != TileState.Solid) continue;
+                if (!Obstructs(chunks, nx, ny, z)) continue;
 
                 // Solid non-member tile directly ahead in the pull direction. Relieve a
                 // 1-tile surface crater rim when actively lifting out toward open air.
@@ -500,10 +509,8 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
 
                 if (perpDot > 0.05f)
                 {
-                    bool selfSideClear = chunks.GetCellState(gtx + px, gty + py) != TileState.Solid
-                                      || FindMember(gtx + px, gty + py) >= 0;
-                    bool neighborSideClear = chunks.GetCellState(nx + px, ny + py) != TileState.Solid
-                                          || FindMember(nx + px, ny + py) >= 0;
+                    bool selfSideClear     = !Obstructs(chunks, gtx + px, gty + py, z);
+                    bool neighborSideClear = !Obstructs(chunks, nx + px, ny + py, z);
                     if (selfSideClear && neighborSideClear)
                     {
                         float relief = Math.Clamp(perpDot / LipReliefPerpFull, 0f, 1f);
@@ -514,7 +521,7 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
                 if (blockFactor <= 0f) continue;
                 float blocked = into * blockFactor;
                 frontBlocked    += blocked;
-                weightedBlocked += blocked * cfg.PeelWeight(chunks.GetCellType(nx, ny));
+                weightedBlocked += blocked * cfg.PeelWeight(ObstructingType(chunks, nx, ny, z));
             }
         }
 
@@ -539,11 +546,11 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
         for (int i = 0; i < _group.Count; i++)
         {
             ref var m = ref _group.Members[i];
-            var type = chunks.GetCellType(m.Gtx, m.Gty);
+            var type = chunks.GetCellType(m.Gtx, m.Gty, m.Layer);
             // Harvested, as in RipBlocks: a charged tile peeled into the clod carries
             // its charge with it instead of going off here — it is what turns the throw
             // from a splat into a demolition charge (LobbedAreaProjectile).
-            if (!chunks.HarvestCell(m.Gtx, m.Gty, out bool wasCharged)) continue;
+            if (!chunks.HarvestCellAtLayer(m.Gtx, m.Gty, m.Layer, out bool wasCharged)) continue;
             counts[(int)type]++;
             if (wasCharged) charged++;
             if (taken < harvested.Length) harvested[taken] = (m.Gtx, m.Gty);
@@ -553,7 +560,66 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
         _group.Strain = 0f;
         if (taken == 0) return;
         var shape = ClodShape.Build(harvested[..Math.Min(taken, harvested.Length)]);
-        SpawnBall(spawner, com, taken, DominantType(counts), charged, shape);
+        SpawnBall(spawner, OpenSpawnPoint(chunks, com), taken, DominantType(counts), charged, shape);
+    }
+
+    // Leaves can hang in front of solid ground, so the group's centre may still be
+    // inside mid-plane terrain after the harvest, where a fresh clod would land at once.
+    // Spawn it at the first open point along the pull (towards the cursor), up to
+    // SpawnSearchPx out; `com` itself whenever it is already open, so a ground pull
+    // spawns where it always has.
+    private const float SpawnSearchPx = 64f;
+    private Vector2 OpenSpawnPoint(ChunkMap chunks, Vector2 com)
+    {
+        if (!MidSolidAt(chunks, com)) return com;
+        var pull = TargetPos - com;
+        var dir  = pull.LengthSquared() > 1e-4f ? Vector2.Normalize(pull) : new Vector2(0f, -1f);
+        for (float s = 1f; s <= SpawnSearchPx; s += 1f)
+        {
+            var p = com + dir * s;
+            if (!MidSolidAt(chunks, p)) return p;
+        }
+        return com;
+    }
+
+    private static bool MidSolidAt(ChunkMap chunks, Vector2 p)
+        => chunks.GetCellState((int)MathF.Floor(p.X / Chunk.TileSize),
+                               (int)MathF.Floor(p.Y / Chunk.TileSize)) == TileState.Solid;
+
+    // Does a non-member block at (gtx, gty) stand in the way of a member on layer z?
+    // Mid-plane ground blocks every layer; a block on z's own layer blocks it too.
+    // A member on that layer there moves with the group, so it does not.
+    private bool Obstructs(ChunkMap chunks, int gtx, int gty, TileZLayer z)
+    {
+        if (chunks.GetCellState(gtx, gty) == TileState.Solid && FindMember(gtx, gty, TileZLayer.Mid) < 0)
+            return true;
+        return z != TileZLayer.Mid
+            && chunks.GetCellState(gtx, gty, z) == TileState.Solid && FindMember(gtx, gty, z) < 0;
+    }
+
+    // The material of what Obstructs found: the mid-plane block when that is the one.
+    private TileType ObstructingType(ChunkMap chunks, int gtx, int gty, TileZLayer z)
+        => chunks.GetCellState(gtx, gty) == TileState.Solid && FindMember(gtx, gty, TileZLayer.Mid) < 0
+            ? chunks.GetCellType(gtx, gty)
+            : chunks.GetCellType(gtx, gty, z);
+
+    // Held-cursor slack test: is the cursor inside a block on any layer the group has
+    // members on?
+    private bool CursorInsideGroupLayers(ChunkMap chunks)
+    {
+        int gtx = (int)MathF.Floor(TargetPos.X / Chunk.TileSize);
+        int gty = (int)MathF.Floor(TargetPos.Y / Chunk.TileSize);
+        bool front = false, mid = false, back = false;
+        for (int i = 0; i < _group.Count; i++)
+            switch (_group.Members[i].Layer)
+            {
+                case TileZLayer.Foreground: front = true; break;
+                case TileZLayer.Background: back  = true; break;
+                default:                    mid   = true; break;
+            }
+        return (mid   && chunks.GetCellState(gtx, gty) == TileState.Solid)
+            || (front && chunks.IsSolidCell(gtx, gty, TileZLayer.Foreground))
+            || (back  && chunks.IsSolidCell(gtx, gty, TileZLayer.Background));
     }
 
     // Block ownership (Plans/BLOCK_OWNERSHIP_SPIKES.md §1): a cell the grabbing player
@@ -561,13 +627,20 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
     // claim's fading strength, so a fresh own wall rips out almost at once and an old
     // one resists nearly as stone does. Enemy-owned and unowned cells return 1 — they
     // resist exactly as before. Per cell, so a mixed clod scales cell by cell.
-    private float OwnedResistance(ChunkMap chunks, int gtx, int gty)
+    private float OwnedResistance(ChunkMap chunks, int gtx, int gty, TileZLayer z)
     {
         byte me = BlockOwnership.OwnerFor(Faction);
-        return 1f - chunks.Ownership.StrengthFor(gtx, gty, me, chunks.TerrainFrame);
+        return 1f - chunks.Ownership.StrengthFor(gtx, gty, z, me, chunks.TerrainFrame);
     }
 
-    private int FindMember(int gtx, int gty)
+    private int FindMember(int gtx, int gty, TileZLayer z)
+    {
+        for (int i = 0; i < _group.Count; i++)
+            if (_group.Members[i].Gtx == gtx && _group.Members[i].Gty == gty && _group.Members[i].Layer == z) return i;
+        return -1;
+    }
+
+    private int FindMemberInCell(int gtx, int gty)
     {
         for (int i = 0; i < _group.Count; i++)
             if (_group.Members[i].Gtx == gtx && _group.Members[i].Gty == gty) return i;

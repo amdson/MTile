@@ -21,7 +21,11 @@ public class NetSoakTests(ITestOutputHelper output)
     private static readonly int Frames = int.Parse(Environment.GetEnvironmentVariable("NET_SOAK_FRAMES") ?? "900");
     private static readonly int Seeds  = int.Parse(Environment.GetEnvironmentVariable("NET_SOAK_SEEDS") ?? "1");
     private static readonly string[] StageNames =
-        (Environment.GetEnvironmentVariable("NET_SOAK_STAGES") ?? "island,garden,forest").Split(',');
+        (Environment.GetEnvironmentVariable("NET_SOAK_STAGES") ?? "island,garden,forest+layers").Split(',');
+
+    // A stage name ending in this gets trunks (-1) and leaves (+1) stamped over the
+    // terrain it loads (AddLayers), so the soak also covers stacked cells.
+    private const string LayersSuffix = "+layers";
 
     private sealed record Fight(string Stage, int Seed, PlayerInput[] P1, PlayerInput[] P2, ulong[] Sums, string Seen)
     {
@@ -37,6 +41,8 @@ public class NetSoakTests(ITestOutputHelper output)
 
     private static Simulation Build(string name)
     {
+        bool layers = name.EndsWith(LayersSuffix);
+        if (layers) name = name[..^LayersSuffix.Length];
         var reg = Stages.Get(name);
         var stage = new Stage
         {
@@ -44,8 +50,39 @@ public class NetSoakTests(ITestOutputHelper output)
             Versus = reg.Versus, VoidY = reg.VoidY, Populate = reg.Populate,
             TerrainConfig = reg.Terrain != null ? null : Path.Combine(Root(), "Levels", reg.TerrainConfig),
         };
-        return new Simulation(new GameConfig { SpawnSecondPlayer = true }, stage) { Rules = MatchRules.Duel };
+        var sim = new Simulation(new GameConfig { SpawnSecondPlayer = true }, stage) { Rules = MatchRules.Duel };
+        if (layers) AddLayers(sim.Chunks);
+        return sim;
     }
+
+    // Over every chunk loaded at build time, in a fixed pattern: a leaf in front of every
+    // third surface cell, and on every ninth column a trunk standing on the surface with a
+    // leaf canopy over its top. Chunks streamed in later stay bare.
+    private static void AddLayers(ChunkMap m)
+    {
+        var keys = new List<Point>();
+        foreach (var c in m) keys.Add(c.ChunkPos);
+        keys.Sort((a, b) => a.X != b.X ? a.X.CompareTo(b.X) : a.Y.CompareTo(b.Y));
+        foreach (var k in keys)
+            for (int tx = 0; tx < Chunk.Size; tx++)
+                for (int ty = 0; ty < Chunk.Size; ty++)
+                {
+                    int x = k.X * Chunk.Size + tx, y = k.Y * Chunk.Size + ty;
+                    if (!m.IsSolidCell(x, y) || m.GetCellState(x, y - 1) != TileState.Empty) continue;
+                    if (Mod(x, 3) == 0) m.EditorSetCell(x, y, TileState.Solid, TileType.Leaves);
+                    if (Mod(x, 9) != 0) continue;
+                    int top = y - 1;
+                    for (int h = 1; h <= 5 && m.GetCellState(x, y - h) == TileState.Empty; h++)
+                    {
+                        m.EditorSetCell(x, y - h, TileState.Solid, TileType.Wood);
+                        top = y - h;
+                    }
+                    for (int dx = -1; dx <= 1; dx++)
+                        for (int dy = -1; dy <= 0; dy++) m.EditorSetCell(x + dx, top + dy, TileState.Solid, TileType.Leaves);
+                }
+    }
+
+    private static int Mod(int a, int n) => ((a % n) + n) % n;
 
     private static readonly string[] Bots = { "Apex", "Vanguard", "Bulldog", "Rampart", "Pivot", "Citadel", "Riposte", "Ranger" };
 
@@ -71,6 +108,8 @@ public class NetSoakTests(ITestOutputHelper output)
             foreach (var e in sim.Entities) kinds.Add(e.Kind.ToString());
             if (sim.Chunks.Thorns.CellCount > 0) kinds.Add("(thorns)");
             if (sim.Chunks.BlockEater.Count > 0) kinds.Add("(block eater)");
+            foreach (var d in sim.Chunks.Damage.Damaged.Keys)
+                if (d.z != TileZLayer.Mid) { kinds.Add("(layer damage)"); break; }
         }
         return new Fight(stage, seed, p1, p2, sums,
             $"{actions.Count} actions [{string.Join(' ', actions)}], {states.Count} movement [{string.Join(' ', states)}], entities [{string.Join(' ', kinds)}]");

@@ -621,8 +621,12 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
         // is the trade the player buys with the meter, and it is the one rule that
         // makes "charged" legible at the moment of impact — the same object either
         // builds or destroys depending on what went into it.
+        //
+        // A wood clod (dominant material Wood, so mostly-wood mixes too) places nothing:
+        // natural trunk wood only grows on -1 and players can't build with it (D9), so it
+        // bursts like any clod and leaves no mound.
         var chunks = (spawner as IChunkProvider)?.Chunks;
-        if (chunks != null && _budget > 0 && charged == 0)
+        if (chunks != null && _budget > 0 && charged == 0 && _tileType != TileType.Wood)
         {
             // Material was captured at launch, so the mound is made of whatever the
             // player had selected when they threw.

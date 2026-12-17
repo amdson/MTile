@@ -262,9 +262,9 @@ public sealed class TntExplosive : Entity, ITelegraphSource
             sweetSpot: _charge >= 0.85f));
     }
 
-    // Row-major deterministic crater carving through DamageCell with outward blast direction
+    // Row-major deterministic crater carving through DamageCellStack with outward blast direction
     // and high intensity so directional debris + shockwave VFX fire automatically.
-    private static void Crater(ChunkMap chunks, Vector2 center, float radius,
+    internal static void Crater(ChunkMap chunks, Vector2 center, float radius,
                                float coreDamage, float rimDamage, float charge)
     {
         if (chunks == null) return;
@@ -284,7 +284,8 @@ public sealed class TntExplosive : Entity, ITelegraphSource
             var   dir = dist > 1e-3f ? delta / dist : new Vector2(0f, -1f);
             float dmg = MathHelper.Lerp(coreDamage, rimDamage, u);
             float intensity = MathHelper.Lerp(1.15f + 0.20f * charge, 0.82f + 0.15f * charge, u);
-            chunks.DamageCell(gtx, gty, dmg, dir, intensity);
+            // Top block first, leftover carrying on: leaves never shield what is behind them.
+            chunks.DamageCellStack(gtx, gty, dmg, dir, intensity);
         }
     }
 
