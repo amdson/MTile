@@ -54,13 +54,14 @@ public class SwimmingState : MovementState
                 or StairClimbState or (ClimbManeuverBase and not MantleState))
             return true;
 
-        // Head under: no wall jumps, ledge grabs, or mantles. Head out, they stay
-        // available for exiting onto a dry bank, except that a 1-tile bank's Space is
-        // the bank hop's.
-        if (f.HeadSubmerged
-            && candidate is WallJumpingState or LedgeGrabState or MantleState)
+        // Head under: no ledge grabs or mantles. Wall jumps stay open on climbable wet
+        // walls (waterfalls and tall submerged faces) so players can wall-climb up
+        // waterfalls; a 1-tile dry shoreline bank keeps Space for SurfaceHop instead.
+        if (f.HeadSubmerged && candidate is LedgeGrabState or MantleState)
             return true;
-        if (candidate is WallJumpingState && WaterJumpState.CanBankHop(ctx))
+        if (candidate is WallJumpingState wj
+            && (WaterJumpState.CanBankHop(ctx)
+                || (f.HeadSubmerged && !WaterWallSlideState.CanWallClimbInWater(ctx, wj.WallDir))))
             return true;
 
         return false;
@@ -329,6 +330,159 @@ public class WaterJumpState : MovementState
 
         var force = new Vector2(SwimmingState.SwimHorizontal(ctx), 0f);
         if (!vars.JumpReleased) force.Y = HoldForce(vars.WaterJumpKind);
+        ctx.Body.AppliedForce = force;
+        ApplyAmbient(ctx, ref vars, FoldProfile.None);
+    }
+}
+
+// Wet wall-slide (waterfalls & tall submerged walls): pressing into a solid cliff face
+// while in water grips the slick wall, slides smoothly down against the cascade with
+// WallSlidingState's drag curve (or creeps up when holding Up), and lets Space fire
+// WallJumpingState straight up the waterfall even while head-submerged.
+public class WaterWallSlideState : MovementState
+{
+    private readonly int _wallDir;
+    public int WallDir => _wallDir;
+    private FloatingSurfaceDistance _wall;
+    private readonly SoftContactOwner _wallOwner;
+
+    public WaterWallSlideState(int wallDir)
+    {
+        _wallDir   = wallDir;
+        _wallOwner = wallDir > 0 ? SoftContactOwner.WaterWallSlideWallRight
+                                 : SoftContactOwner.WaterWallSlideWallLeft;
+    }
+
+    public override void ResetTransient(PhysicsBody body)
+        => _wall = Owned(body, _wallOwner);
+
+    public override int ActivePriority  => MovementPriorities.WaterWallSlideActive;
+    public override int PassivePriority => MovementPriorities.WaterWallSlidePassive;
+    public override MovementResource Uses => MovementResource.Air | MovementResource.Hands;
+    public override MovementCapability RequiredCapabilities => MovementCapability.WallCling;
+    public override AnimTag AnimationTag => AnimTag.WallSlide;
+
+    // True when a climbable wet vertical wall sits in `wallDir`:
+    //   - inside a waterfall (downward flow > 0.2), any solid wall face up to the cliff lip;
+    //   - in calm water while head-out, only a wall rising at least 2 tiles above the
+    //     waterline (never intercepting a 1-tile dry shoreline bank that MantleState or
+    //     SurfaceHop should exit onto);
+    //   - in calm deep water while head-under, a vertical face extending at least one tile
+    //     above the contact row (so 1-tile underwater steps stay pure swimming).
+    internal static bool CanWallClimbInWater(EnvironmentContext ctx, int wallDir)
+    {
+        if (ctx.Chunks == null) return false;
+        if (!ctx.TryGetWall(wallDir, out var wall)) return false;
+        if (ctx.Fluid.Flow.Y > 0.2f) return true;
+        if (SwimmingState.HasShorelineBank(ctx, wallDir)) return false;
+
+        const int T = Chunk.TileSize;
+        int gx = (int)MathF.Floor((wall.Position.X + wallDir * 2f) / T);
+        if (!ctx.Fluid.HeadSubmerged && float.IsFinite(ctx.Fluid.SurfaceY))
+        {
+            int waterRow = (int)MathF.Floor(ctx.Fluid.SurfaceY / T);
+            return ctx.Chunks.IsSolidCell(gx, waterRow)
+                && ctx.Chunks.IsSolidCell(gx, waterRow - 1)
+                && ctx.Chunks.IsSolidCell(gx, waterRow - 2);
+        }
+
+        int gy = (int)MathF.Floor(wall.Position.Y / T);
+        return ctx.Chunks.IsSolidCell(gx, gy) && ctx.Chunks.IsSolidCell(gx, gy - 1);
+    }
+
+    private static bool IsOnUnderwaterFloor(EnvironmentContext ctx)
+        => ctx.TryGetGround(out var g) && (g.Position.Y - ctx.Body.Bounds.Bottom) <= 5f;
+
+    private bool PressingIntoWall(EnvironmentContext ctx)
+        => (_wallDir == 1 && ctx.Input.Right) || (_wallDir == -1 && ctx.Input.Left);
+
+    public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState abilities)
+    {
+        var f = ctx.Fluid;
+        if (f.Submersion < SwimmingState.EntrySubmersion && !f.HeadSubmerged) return false;
+        return PressingIntoWall(ctx)
+            && !ctx.TryGetCeiling(out _)
+            && !IsOnUnderwaterFloor(ctx)
+            && CanWallClimbInWater(ctx, _wallDir);
+    }
+
+    public override bool CheckConditions(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)
+    {
+        var f = ctx.Fluid;
+        if (f.Submersion < SwimmingState.ExitSubmersion && !f.HeadSubmerged) return false;
+        return PressingIntoWall(ctx)
+            && !ctx.TryGetCeiling(out _)
+            && !IsOnUnderwaterFloor(ctx)
+            && CanWallClimbInWater(ctx, _wallDir);
+    }
+
+    public override bool Suppresses(MovementState candidate, EnvironmentContext ctx)
+    {
+        // Space on a wet wall belongs to WallJumpingState, not WaterJumpState or dry jumps.
+        if (candidate is WaterJumpState) return true;
+        return SwimmingState.SuppressesInWater(candidate, ctx);
+    }
+
+    public override void Enter(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)
+    {
+        vars.TimeInState = 0f;
+        ctx.Body.Constraints.RemoveAll(c => c is FloatingSurfaceDistance);
+        EnsureWall(ctx);
+        abilities.Facing = _wallDir;
+    }
+
+    public override void Exit(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)
+    {
+        if (_wall != null) ctx.Body.Constraints.Remove(_wall);
+        _wall = null;
+    }
+
+    private void EnsureWall(EnvironmentContext ctx)
+    {
+        if (_wall == null && ctx.TryGetWall(_wallDir, out var contact))
+        {
+            _wall = contact;
+            Hold(ctx.Body, _wall, _wallOwner);
+        }
+    }
+
+    public override void Update(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)
+    {
+        vars.TimeInState += ctx.Dt;
+        EnsureWall(ctx);
+        abilities.Facing = _wallDir;
+        abilities.HasDoubleJumped = false;
+
+        if (ctx.TryGetWall(_wallDir, out var refreshed) && _wall != null)
+        {
+            _wall.Position    = refreshed.Position;
+            _wall.Normal      = refreshed.Normal;
+            _wall.MinDistance = refreshed.MinDistance;
+        }
+
+        var cfg   = MovementConfig.Current;
+        float vy  = ctx.Body.Velocity.Y;
+        var force = Vector2.Zero;
+
+        if (ctx.Input.Up && !ctx.Input.Down)
+        {
+            // Holding Up against a waterfall face still ascends smoothly like swimming,
+            // while tapping Space fires WallJumpingState straight up the cliff.
+            float targetVy = -cfg.WaterMaxSwimUpSpeed;
+            if (vy > targetVy && ctx.Dt > 0f)
+            {
+                float need = (vy - targetVy) / ctx.Dt;
+                force.Y = -MathF.Min(cfg.WaterSwimUpAccel, need);
+            }
+        }
+        else if (vy > 0f)
+        {
+            float terminalSpeed = ctx.Input.Down
+                ? cfg.FastSlideTerminalSpeed
+                : cfg.SlideTerminalSpeed;
+            force.Y = -(vy / terminalSpeed) * cfg.SlideDrag;
+        }
+
         ctx.Body.AppliedForce = force;
         ApplyAmbient(ctx, ref vars, FoldProfile.None);
     }

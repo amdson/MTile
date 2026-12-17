@@ -16,7 +16,7 @@ public enum AnimClip { Idle, Walk, WalkBack, Crouch, CrouchWalk,
 DuckUnder, Jump, Fall, Parkour, Run, WallSlide, Hang, Hitstun, 
 Tumble, WallJumpKick, WallJumpInward, DoubleJump, RunTurn, Land, LedgeJump, 
 Dropdown, Mantle, ArcJump, LedgePull, StepUp, Stairs, Dash, Skid, CrouchSkid, Apex, LandHard, Leap, RunStop, LegTuck, Grabbed,
-SwimTread, SwimStroke, StairsDown, TerrainSurf, Stunned }
+SwimTread, SwimStroke, StairsDown, TerrainSurf, Stunned, TrunkSlide }
 
 // The animation-side state, deliberately separate from any character/sim state.
 // The animator owns and evolves this; it is the "previous state" the animator is
@@ -630,6 +630,8 @@ public sealed partial class CharacterAnimator
                 clip = AnimClip.Crouch;
             else if (clip == AnimClip.Stunned && _clips.ContainsKey(AnimClip.Hitstun))
                 clip = AnimClip.Hitstun;
+            else if (clip == AnimClip.TrunkSlide && _clips.ContainsKey(AnimClip.WallSlide))
+                clip = AnimClip.WallSlide;
             else if (clip == AnimClip.StairsDown)
             {
                 if (_clips.ContainsKey(AnimClip.Run)) clip = AnimClip.Run;

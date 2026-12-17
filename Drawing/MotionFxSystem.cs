@@ -284,6 +284,14 @@ public sealed class MotionFxSystem
             for (int i = 0; i < n; i++)
                 Effects.WallSlideDust(_particles, contact, ws.WallDir, vel.Y);
         }
+        else if (state is WaterWallSlideState wws && MathF.Abs(vel.Y) > 15f)
+        {
+            int n = Tick(ref t.WallAcc, 8f + MathF.Abs(vel.Y) * 0.08f, dt);
+            var contact = n > 0 ? WallHand(p, anim, wws.WallDir, pos + new Vector2(wws.WallDir * halfW, 6f))
+                                : default;
+            for (int i = 0; i < n; i++)
+                Effects.SwimBubble(_particles, contact, new Vector2(-wws.WallDir * 14f, -vel.Y * 0.25f));
+        }
 
         // ── Trunk slide bark dust, leaf rustle ────────────────────────────────
         if (state is ZTrunkSlideState && vel.Y > 25f)

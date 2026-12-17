@@ -755,6 +755,9 @@ public class PlayerCharacter : IHittable
         // walls and ledges win equal-Passive ties; last, so older snapshot indices hold.
         _stateRegistry.Add(new ZTrunkSlideState());
         _stateRegistry.Add(new ZTrunkJumpState());
+        // Wet wall-slide (SwimmingState.cs): waterfall & submerged-cliff wall-sliding.
+        _stateRegistry.Add(new WaterWallSlideState(1));
+        _stateRegistry.Add(new WaterWallSlideState(-1));
 
         _fallingState = _stateRegistry[0];
         _currentState = _fallingState; // falling
@@ -1019,7 +1022,7 @@ public class PlayerCharacter : IHittable
         // double jump (those reset it inside the movement states, which must not
         // know about actions, so the dash's refresh lives here).
         // In water the refresh waits out the water dash cooldown (DashState stamps it).
-        if (IsGrounded || _currentState is WallSlidingState or LedgeGrabState or ZTrunkSlideState)
+        if (IsGrounded || _currentState is WallSlidingState or WaterWallSlideState or LedgeGrabState or ZTrunkSlideState)
             _abilities.HasDashed = false;
         else if (_currentState is SwimmingState && _frame >= _abilities.WaterDashReadyFrame)
             _abilities.HasDashed = false;
@@ -1312,7 +1315,7 @@ public class PlayerCharacter : IHittable
     }
     // States where the body hangs on, slides down or rides a surface rather than flying.
     public static bool SurfaceAttached(MovementState s)
-        => s is LedgeGrabState or LedgePullState or WallSlidingState or TerrainCarriedState
+        => s is LedgeGrabState or LedgePullState or WallSlidingState or WaterWallSlideState or TerrainCarriedState
              or StairClimbState or GrabbedState or ZTrunkSlideState;
     public string CurrentStateName => _currentState?.GetType().Name ?? "None";
     public MovementState CurrentState => _currentState;

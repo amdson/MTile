@@ -510,4 +510,78 @@ public class SwimmingFluidTests
         Assert.True(flush.P.Body.Position.X > 26 * T, $"expected swimmer on flush dry bank, x={flush.P.Body.Position.X}");
         Assert.True(flush.P.Body.Bounds.Bottom <= 6 * T + 1f, $"expected feet atop bank row 6, bottom={flush.P.Body.Bounds.Bottom}");
     }
+
+    [Fact]
+    public void WaterfallCliff_EntersWaterWallSlide_AndWallJumpsToSummit()
+    {
+        // Real 14-tile waterfall cliff from group_d_show Station 5 (waterfall column x=185,
+        // stone cliff x=186..199 top row 29, catch pool rows 43..49).
+        var sim = new Simulation(new GameConfig { SpawnSecondPlayer = false }, Stages.Get("group_d_show"));
+        sim.Player.Body.Position = new Vector2(183f * T, 43.5f * T);
+        sim.Player.Body.Velocity = Vector2.Zero;
+
+        bool sawWaterWallSlide = false;
+        int  wallJumps = 0;
+        string prev = "";
+
+        // Swim right into the cascade until we grip the wet cliff face in WaterWallSlideState.
+        var holdRight = new PlayerInput { Right = true };
+        for (int f = 0; f < 100 && !sawWaterWallSlide; f++)
+        {
+            sim.Step(holdRight);
+            if (sim.Player.CurrentStateName == nameof(WaterWallSlideState)) sawWaterWallSlide = true;
+        }
+        Assert.True(sawWaterWallSlide, $"expected WaterWallSlideState on waterfall cliff, ended in {sim.Player.CurrentStateName}");
+        Assert.Equal(AnimTag.WallSlide, sim.Player.CurrentState.AnimationTag);
+
+        // Repeatedly wall-jump while holding Right into the waterfall cliff until cresting the summit (row 29).
+        for (int f = 0; f < 300; f++)
+        {
+            bool pressJump = f % 18 < 6;
+            sim.Step(new PlayerInput { Right = true, Space = pressJump });
+            string cur = sim.Player.CurrentStateName;
+            if (cur == nameof(WallJumpingState) && prev != nameof(WallJumpingState)) wallJumps++;
+            prev = cur;
+            if (sim.Player.Body.Position.X > 186.5f * T && sim.Player.Body.Bounds.Bottom <= 29f * T + 1f)
+                break;
+        }
+
+        Assert.True(wallJumps >= 3, $"expected multiple wall-jumps up the 14-tile waterfall, got {wallJumps}");
+        Assert.True(sim.Player.Body.Position.X > 186.5f * T && sim.Player.Body.Bounds.Bottom <= 29f * T + 1f,
+            $"expected to crest waterfall cliff summit (x>186.5*T, bottom<=29*T), got x={sim.Player.Body.Position.X / T:F2}*T bottom={sim.Player.Body.Bounds.Bottom / T:F2}*T state={sim.Player.CurrentStateName}");
+    }
+
+    [Fact]
+    public void WaterWallSlideAndWallJump_ReplayBitForBit_AcrossSnapshotRestore()
+    {
+        var sim = new Simulation(new GameConfig { SpawnSecondPlayer = false }, Stages.Get("group_d_show"));
+        sim.Player.Body.Position = new Vector2(184.2f * T, 41f * T);
+        sim.Player.Body.Velocity = Vector2.Zero;
+
+        PlayerInput At(int f) => new()
+        {
+            Right = true,
+            Space = f >= 20 && ((f - 20) % 20) < 5,
+            Down  = f >= 10 && f < 18,
+        };
+
+        // Step into WaterWallSlideState, then snapshot mid-wet-wall-slide (holding SoftContactOwner).
+        for (int f = 0; f < 16; f++) sim.Step(At(f));
+        Assert.Equal(nameof(WaterWallSlideState), sim.Player.CurrentStateName);
+        var snap = sim.Snapshot();
+
+        var live = new List<string>();
+        for (int f = 16; f < 110; f++)
+        {
+            sim.Step(At(f));
+            live.Add(Probe(sim));
+        }
+
+        sim.Restore(snap);
+        for (int f = 16, i = 0; f < 110; f++, i++)
+        {
+            sim.Step(At(f));
+            Assert.True(live[i] == Probe(sim), $"diverged at frame {f}: {live[i]} vs {Probe(sim)}");
+        }
+    }
 }

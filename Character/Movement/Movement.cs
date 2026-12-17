@@ -46,6 +46,7 @@ public enum SoftContactOwner : byte
     CoveredGroundStand, CoveredGroundCrouch,
     LedgeWallLeft, LedgeFloorLeft, LedgeWallRight, LedgeFloorRight,
     WallSlideWallLeft, WallSlideGroundLeft, WallSlideWallRight, WallSlideGroundRight,
+    WaterWallSlideWallLeft, WaterWallSlideWallRight,
 }
 
 public abstract class MovementState

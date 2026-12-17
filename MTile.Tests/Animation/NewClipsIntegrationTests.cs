@@ -32,6 +32,7 @@ public class NewClipsIntegrationTests(ITestOutputHelper output)
             nameof(AnimClip.TerrainSurf),
             nameof(AnimClip.StairsDown),
             nameof(AnimClip.Stunned),
+            nameof(AnimClip.TrunkSlide),
             "LowRun",
         };
         string[] allNewTypes = loopingTypes.Append("WalkPivot").ToArray();

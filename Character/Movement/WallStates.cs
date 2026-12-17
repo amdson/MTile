@@ -40,12 +40,14 @@ public class WallSlidingState : MovementState
 
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState abilities)
     {
+        if (ctx.Fluid.Submersion >= SwimmingState.EntrySubmersion || ctx.Fluid.HeadSubmerged) return false;
         bool pressingIntoWall = (_wallDir == 1 && ctx.Input.Right) || (_wallDir == -1 && ctx.Input.Left);
         return pressingIntoWall && !ctx.TryGetCeiling(out _) && !IsActuallyGrounded(ctx) && ctx.TryGetWall(_wallDir, out _);
     }
 
     public override bool CheckConditions(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)
     {
+        if (ctx.Fluid.Submersion >= SwimmingState.EntrySubmersion || ctx.Fluid.HeadSubmerged) return false;
         bool pressingIntoWall = (_wallDir == 1 && ctx.Input.Right) || (_wallDir == -1 && ctx.Input.Left);
         return pressingIntoWall && !ctx.TryGetCeiling(out _) && !IsActuallyGrounded(ctx) && ctx.TryGetWall(_wallDir, out _);
     }
@@ -176,7 +178,11 @@ public class WallJumpingState : MovementState
         // A body standing on something ground-jumps, even flush against a wall (a stair
         // riser is one). Ground and stair tread only, not JumpingState.HasLaunchSource's
         // gripped corner: jump + away out of a hang or a vault is this state's bail-out.
-        if (JumpingState.HasGroundSource(ctx)) return false;
+        // In water, dry ground jumps are suppressed anyway, so a shallow pool bed beneath
+        // a waterfall must not block WallJumpingState off the wet cliff face.
+        if (JumpingState.HasGroundSource(ctx)
+            && ctx.PreviousState(0) is not (WaterWallSlideState or SwimmingState))
+            return false;
         return ctx.TryGetWall(_wallDir, out _);
     }
 

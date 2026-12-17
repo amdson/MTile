@@ -6,8 +6,8 @@ using Xunit;
 
 namespace MTile.Tests;
 
-// The trunk states reuse existing clips (Plans/TODO_GROUP_D_PLAN.md §2.6 C): the slide
-// plays WallSlide, the trunk jump the wall-jump clips. Both rigs.
+// The trunk slide plays its dedicated skidding clip (TrunkSlide), and trunk jumps play
+// the wall-jump clips. Both rigs.
 public class AnimTrunkClipTests
 {
     private static string StatesDir(string rig)
@@ -29,17 +29,18 @@ public class AnimTrunkClipTests
     [Theory]
     [InlineData("biped")]
     [InlineData("biped_rabbit")]
-    public void TrunkSlide_PlaysWallSlide_AndTrunkJumps_PlayTheWallJumpClips(string rig)
+    public void TrunkSlide_PlaysTrunkSlide_AndTrunkJumps_PlayTheWallJumpClips(string rig)
     {
         var anim = Animator(rig);
         for (int i = 0; i < 5; i++) Step(anim, AnimTag.None, nameof(FallingState), 60f);
-        for (int i = 0; i < 20; i++) Step(anim, AnimTag.ZTrunkSlide, nameof(ZTrunkSlideState), 30f);
-        Assert.Equal(AnimClip.WallSlide, anim.State.Clip);
+        for (int i = 0; i < 20; i++) Step(anim, AnimTag.ZTrunkSlide, nameof(ZTrunkSlideState), 60f);
+        Assert.Equal(AnimClip.TrunkSlide, anim.State.Clip);
 
         // ZTrunkJumpState reports WallJump (sideways kick) or WallJumpInward (jump-climb).
         Step(anim, AnimTag.WallJumpInward, nameof(ZTrunkJumpState), -150f);
         Assert.True(anim.State.Clip is AnimClip.WallJumpInward or AnimClip.WallJumpKick, $"{anim.State.Clip}");
-        for (int i = 0; i < 20; i++) Step(anim, AnimTag.ZTrunkSlide, nameof(ZTrunkSlideState), 30f);
+        for (int i = 0; i < 20; i++) Step(anim, AnimTag.ZTrunkSlide, nameof(ZTrunkSlideState), 60f);
+        Assert.Equal(AnimClip.TrunkSlide, anim.State.Clip);
         Step(anim, AnimTag.WallJump, nameof(ZTrunkJumpState), -130f);
         Assert.Equal(AnimClip.WallJumpKick, anim.State.Clip);
     }

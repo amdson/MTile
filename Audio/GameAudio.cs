@@ -949,7 +949,7 @@ public sealed class GameAudio
 
     private static bool IsAirborneForLand(MovementState s) => s is
         FallingState or JumpingState or DoubleJumpingState or CoveredJumpState
-        or WallJumpingState or LedgeJumpState or WallSlidingState
+        or WallJumpingState or LedgeJumpState or WallSlidingState or WaterWallSlideState
         or ZTrunkSlideState or ZTrunkJumpState
         or DashState or TumbleState or StunnedState or DropdownState;
 

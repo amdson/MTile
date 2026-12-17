@@ -50,8 +50,13 @@ public static class MovementPriorities
     // still win by priority.
     public const int SwimmingActive   = 18;
     public const int SwimmingPassive  = 18;
-    public const int WallSlideActive  = 20;
-    public const int WallSlidePassive = 20;
+    public const int WallSlideActive       = 20;
+    public const int WallSlidePassive      = 20;
+    // Wet wall-slide (SwimmingState.cs): sliding/gripping a waterfall cliff or tall submerged
+    // wall while in water. Same 20/20 band as WallSlide so pressing into a cliff face in a
+    // waterfall cleanly preempts Swimming (18) and enables WallJumping (45) up the cascade.
+    public const int WaterWallSlideActive  = 20;
+    public const int WaterWallSlidePassive = 20;
     // Dropdown: hold Down on the edge of a platform → slip off. Preempts Standing/Crouched;
     // preempted by jumps (so Space mid-drop still launches), LedgeGrab (grab a ledge on the way down),
     // and Guided states.

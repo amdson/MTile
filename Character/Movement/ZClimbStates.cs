@@ -5,18 +5,19 @@ namespace MTile;
 
 // Tree trunks on z = -1 (Plans/TODO_GROUP_D_PLAN.md §2.6 B, D5). The body passes in front
 // of a trunk, so there is no wall to push against: both states steer with forces and
-// read the trunk from EnvironmentContext.ZOverlap. No continuous climbing: the slide
-// only clings or slides, and height is gained by repeated jump-climbs.
+// read the trunk from EnvironmentContext.ZOverlap. No continuous climbing and no static
+// freeze: trunk dragging slides smoothly down using WallSlidingState's drag curve, and
+// height is gained by repeated jump-climbs.
 
-// Cling to or slide down a trunk.
-//   Up      cling: vy braked to 0, gravity cancelled, pulled to the trunk's center.
-//   neutral / toward the trunk: slow slide (ZTrunkSlideTerminalSpeed).
-//   Down    fast slide (FastSlideTerminalSpeed).
+// Slide down a trunk (matching WallSlidingState's vertical drag feel).
+//   Up / neutral / toward the trunk: wall-drag slide (SlideTerminalSpeed + SlideDrag);
+//     holding Up also gently centers on the trunk so narrow 1-wide trunks stay easy to ride.
+//   Down: fast slide (FastSlideTerminalSpeed + SlideDrag).
 //   any other direction (away, or sideways while centered) without Up: let go.
-// Entered while not rising (vy >= 0) on an airborne dry trunk when holding Up (cling),
-// Down (fast slide), or horizontally toward the trunk center (within 1 tile, past
-// TowardMargin). Grounded runners and bodies already past the trunk's center never snag;
-// the velocity gate keeps the slide from catching a jump-climb on the way up.
+// Entered while not rising (vy >= 0) on an airborne dry trunk when holding Up, Down, or
+// horizontally toward the trunk center (within 1 tile, past TowardMargin). Grounded runners
+// and bodies already past the trunk's center never snag; the velocity gate keeps the slide
+// from catching a jump-climb on the way up.
 public class ZTrunkSlideState : MovementState
 {
     public override int ActivePriority  => MovementPriorities.ZTrunkSlideActive;
@@ -99,20 +100,17 @@ public class ZTrunkSlideState : MovementState
         var cfg = MovementConfig.Current;
         var z   = ctx.ZOverlap;
         var v   = ctx.Body.Velocity;
-        bool cling = ctx.Input.Up;
 
-        float targetVy, rate;
-        if (cling)               { targetVy = 0f;                           rate = cfg.ZTrunkClingDrag; }
-        else if (ctx.Input.Down) { targetVy = cfg.FastSlideTerminalSpeed;   rate = cfg.ZTrunkSlideResponse; }
-        else                     { targetVy = cfg.ZTrunkSlideTerminalSpeed; rate = cfg.ZTrunkSlideResponse; }
-        // Net vertical acceleration toward the target speed, never pulling down harder
-        // than gravity would. Gravity and fall drag are added after this, so cancel them.
-        float ay = MathF.Min((targetVy - v.Y) * rate, ctx.Gravity.Y);
-        float fy = ay - ctx.Gravity.Y - ctx.ExternalAccel.Y;
+        // Match WallSlidingState's gravity + proportional drag curve: never holds static
+        // (even while holding Up). Down switches to FastSlideTerminalSpeed just like a wall.
+        float terminalSpeed = ctx.Input.Down
+            ? cfg.FastSlideTerminalSpeed
+            : cfg.SlideTerminalSpeed;
+        float fy = v.Y > 0f ? -(v.Y / terminalSpeed) * cfg.SlideDrag : 0f;
 
-        // Damp sideways momentum so a narrow trunk isn't overshot; center while clinging.
+        // Damp sideways momentum so a narrow trunk isn't overshot; gently center while holding Up.
         float fx = -v.X * cfg.ZTrunkHorizontalDrag;
-        if (cling && !float.IsNaN(z.ClimbCenterX))
+        if (ctx.Input.Up && !float.IsNaN(z.ClimbCenterX))
             fx += (z.ClimbCenterX - ctx.Body.Position.X) * cfg.ZTrunkCenteringStiffness;
 
         ctx.Body.AppliedForce = new Vector2(fx, fy);

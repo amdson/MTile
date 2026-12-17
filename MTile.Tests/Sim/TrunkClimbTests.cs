@@ -165,19 +165,22 @@ public class TrunkClimbTests
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
-    public void HoldingUp_Clings_WithoutClimbing(int width)
+    public void HoldingUp_SlidesDownLikeAWall_WithoutHoldingStaticOrClimbing(int width)
     {
         var c = Room();
-        Trunk(c, 30, width, 14);
-        var start = new Vector2(TrunkCenterX(30, width), 28 * T);
-        var f = Run(c, start, InputScript.Always(Up), 120);
+        Trunk(c, 30, width, 24);
+        var start = new Vector2(TrunkCenterX(30, width), 16 * T);
+        var f = Run(c, start, InputScript.Always(Up), 90);
+        // Sample free-fall speed while still mid-air (before hitting FloorRow = 38).
+        float freeFallVy = Run(Room(), start, InputScript.Always(default), 45)[^1].Vy;
 
         Assert.Equal(nameof(ZTrunkSlideState), f[^1].State);
         float minY = f.Skip(5).Min(x => x.Y);
         float endY = f[^1].Y;
-        Assert.True(minY >= start.Y - 0.5f, $"cling climbed: start {start.Y} min {minY}");
-        Assert.True(endY - start.Y < T, $"cling did not hold: start {start.Y} end {endY}");
-        Assert.True(MathF.Abs(f[^1].Vy) < 1f);
+        Assert.True(minY >= start.Y - 0.5f, $"trunk slide climbed: start {start.Y} min {minY}");
+        Assert.True(endY > start.Y + 2f * T, $"trunk slide held static instead of sliding: start {start.Y} end {endY}");
+        Assert.True(f[^1].Vy > 20f, $"expected steady downward slide like a wall, got vy={f[^1].Vy:F1}");
+        Assert.True(f[^1].Vy < freeFallVy * 0.5f, $"trunk slide did not brake fall: {f[^1].Vy:F1} vs free fall {freeFallVy:F1}");
     }
 
     [Fact]
@@ -242,16 +245,18 @@ public class TrunkClimbTests
         var c = Room();
         Trunk(c, 30, 1, 30);
 
-        // Holding Down while falling enters fast-slide directly without clinging (Up) first.
-        // Start at 10 * T (already overlapping the trunk, well above the floor) and compare
-        // over 30 frames (before the free-fall reference reaches the floor).
+        // Holding Down while falling enters fast-slide directly (matching WallSlidingState's
+        // FastSlideTerminalSpeed drag curve: slower than free fall, faster than normal slide).
         var centered = new Vector2(TrunkCenterX(30, 1), 10 * T);
         var fast = Run(c, centered, InputScript.Always(new PlayerInput { Down = true }), 30);
+        var slow = Run(c, centered, InputScript.Always(Up), 30);
         var freeFall = Run(Room(), centered, InputScript.Always(new PlayerInput { Down = true }), 30);
         Assert.Equal(nameof(ZTrunkSlideState), fast[15].State);
         Assert.Equal(nameof(ZTrunkSlideState), fast[^1].State);
-        Assert.True(fast[^1].Vy < freeFall[^1].Vy * 0.5f,
-            $"Down slide did not control fall speed: {fast[^1].Vy:F1} vs free fall {freeFall[^1].Vy:F1}");
+        Assert.True(fast[^1].Vy < freeFall[^1].Vy,
+            $"Down slide did not drag fall speed: {fast[^1].Vy:F1} vs free fall {freeFall[^1].Vy:F1}");
+        Assert.True(fast[^1].Vy > slow[^1].Vy * 1.5f,
+            $"Down fast-slide should outpace normal slide: {fast[^1].Vy:F1} vs {slow[^1].Vy:F1}");
 
         // Holding toward the trunk while falling enters slow-slide directly without Up first.
         var leftSide = new Vector2(TrunkCenterX(30, 1) - 7f, 10 * T);
@@ -450,10 +455,10 @@ public class TrunkClimbTests
         const int height = 12;
         var c = Room();
         Trunk(c, 30, width, height, leanEvery);
-        // Start clinging just off the floor; press Space about once per hop.
-        var start = new Vector2(TrunkCenterX(30, width), FloorTop - 32f);
+        // Start sliding airborne near the lower trunk; press Space about once per hop.
+        var start = new Vector2(TrunkCenterX(30, width), FloorTop - 44f);
         float topY = TrunkTopY(height);
-        var f = Run(c, start, JumpClimbs(30, period: 24, clingFirst: 15), 15 + 30 * 24);
+        var f = Run(c, start, JumpClimbs(30, period: 24, clingFirst: 10), 10 + 30 * 24);
 
         int reached = Array.FindIndex(f, x => x.Y < topY + 1.5f * T && IsTrunk(x));
         int jumps = 0;

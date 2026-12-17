@@ -83,7 +83,7 @@ public static partial class Stages
             new(AtGround(16),
                 "1. Z-LAYERS & LEAVES\nRun behind +1 leaves (drag) and past -1 trunks\nTry {lmb} or {shift}+{lmb_hold} near the badger under the oak"),
             new(AtGround(62),
-                "2. TRUNK CLING & WALL-JUMP\nHold {up} on a trunk to cling; release/{down} to slide\n{up}+{space} climbs; {left}/{right}+{space} leaps across"),
+                "2. TRUNK SLIDE & WALL-JUMP\nHold {up} or toward a trunk to slide ({down} for fast)\n{up}+{space} climbs; {left}/{right}+{space} leaps across"),
             new(AtGround(101),
                 "3. STACKED LAYERS, RECOIL & BUILD\nStacked +1/0/-1 pillars break top-down (no leaf armor)\nTest {lmb} bounce/peel and {rmb} building onto -1 wood"),
             new(AtGround(123),
@@ -91,7 +91,7 @@ public static partial class Stages
             new(AtWater(151),
                 "UNDERWATER STEPS & BANK HOP\nPush off steps with {space}; test trunk-in-water\nHop onto the right bank with {space} at surface"),
             new(AtGround(165),
-                "5. WATERFALL & CURRENT\nSwim right into the cascade and hold {up} to climb\nSteps down the far side of the cliff return to ground"),
+                "5. WATERFALL & CURRENT\nHold {up} to swim up, or press into the cliff + {space} to wall-climb\nSteps down the far side of the cliff return to ground"),
         };
     }
 
