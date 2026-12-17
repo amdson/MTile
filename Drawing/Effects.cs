@@ -489,6 +489,63 @@ public static class Effects
         p.Kind         = ParticleKind.Glow;
     }
 
+    // Water jump kick (WaterJumpState): a compact spray of bubbles thrown back along
+    // -`up` (the launch direction) with a faint pale ring, so the push reads underwater.
+    public static void WaterKickBurst(ParticleSystem ps, Vector2 pos, Vector2 up)
+    {
+        const int Count = 10;
+        var back = up.LengthSquared() > 1e-6f ? -Vector2.Normalize(up) : Vector2.UnitY;
+        var perp = new Vector2(-back.Y, back.X);
+        for (int i = 0; i < Count; i++)
+        {
+            ref var p = ref ps.Spawn();
+            float side = ((float)_rng.NextDouble() - 0.5f) * 2f;
+            p.Position     = pos + perp * (side * 6f);
+            p.Velocity     = back * (30f + (float)_rng.NextDouble() * 40f) + perp * (side * 35f);
+            p.Acceleration = new Vector2(0f, -60f);   // bubbles rise
+            p.MaxLife      = 0.30f + (float)_rng.NextDouble() * 0.25f;
+            p.Life         = p.MaxLife;
+            p.StartColor   = new Color(215, 242, 255, 200);
+            p.EndColor     = new Color(215, 242, 255, 0);
+            p.StartSize    = 2.2f + (float)_rng.NextDouble() * 1.4f;
+            p.EndSize      = 0.8f;
+            p.Kind         = ParticleKind.Glow;
+        }
+        ref var r = ref ps.Spawn();
+        r.Position     = pos;
+        r.Velocity     = back * 10f;
+        r.MaxLife      = r.Life = 0.24f;
+        r.StartColor   = new Color(200, 235, 255, 0) * 0.7f;
+        r.EndColor     = Color.Transparent;
+        r.StartSize    = 6f;
+        r.EndSize      = 20f;
+        r.Thickness    = 1.5f;
+        r.Kind         = ParticleKind.Ring;
+    }
+
+    // Underwater dash wake: a line of bubbles strung out behind the body along -`dir`.
+    public static void WaterDashWake(ParticleSystem ps, Vector2 pos, Vector2 dir)
+    {
+        const int Count = 9;
+        var back = dir.LengthSquared() > 1e-6f ? -Vector2.Normalize(dir) : -Vector2.UnitX;
+        for (int i = 0; i < Count; i++)
+        {
+            ref var p = ref ps.Spawn();
+            float along = i * 2.5f + (float)_rng.NextDouble() * 2f;
+            p.Position     = pos + back * along
+                           + new Vector2(((float)_rng.NextDouble() - 0.5f) * 5f, ((float)_rng.NextDouble() - 0.5f) * 5f);
+            p.Velocity     = back * (20f + (float)_rng.NextDouble() * 25f) + new Vector2(0f, -15f);
+            p.Acceleration = new Vector2(0f, -40f);
+            p.MaxLife      = 0.35f + (float)_rng.NextDouble() * 0.25f;
+            p.Life         = p.MaxLife;
+            p.StartColor   = new Color(210, 240, 255, 190);
+            p.EndColor     = new Color(210, 240, 255, 0);
+            p.StartSize    = 2.0f + (float)_rng.NextDouble() * 1.2f;
+            p.EndSize      = 0.8f;
+            p.Kind         = ParticleKind.Glow;
+        }
+    }
+
     // Short bright streaks at the contact point, biased along `dir`. Used when a
     // slash/stab hitbox lands on a tile or an entity.
     public static void HitSpark(ParticleSystem ps, Vector2 pos, Vector2 dir, int count = 4)

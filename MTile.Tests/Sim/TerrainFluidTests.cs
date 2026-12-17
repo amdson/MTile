@@ -238,11 +238,11 @@ public class TerrainFluidTests
     }
 
     [Fact]
-    public void IdlePlayerInLake_SinksGentlyAndSettlesOnBed()
+    public void IdlePlayerInLake_HoversWithNeutralBuoyancy()
     {
         var terrain = PoolMap(width: 12, depth: 6);
         float startX = 20 * Chunk.TileSize + 8f;
-        float startY = 7 * Chunk.TileSize + 8f;   // near top of 6-deep lake
+        float startY = 9 * Chunk.TileSize;   // fully under, well clear of the bed
 
         var frames = SimRunner.Run(new SimConfig
         {
@@ -252,16 +252,13 @@ public class TerrainFluidTests
             Script        = InputScript.Always(default),
         });
 
-        // Enters SwimmingState and sinks gently downward toward the bed (row 12).
-        Assert.Contains(frames, f => f.State == nameof(SwimmingState));
-        float endY = frames[^1].Y;
-        Assert.True(endY > startY + 2 * Chunk.TileSize, $"Expected player to sink, startY={startY} endY={endY}");
-        // Settled calmly near the bed (not popping back up).
-        Assert.True(MathF.Abs(frames[^1].Vy) < 15f, $"Expected calm rest on bed, Vy={frames[^1].Vy}");
+        // Swims, and neither sinks to the bed nor floats up to the surface.
+        Assert.All(frames, f => Assert.Equal(nameof(SwimmingState), f.State));
+        Assert.True(MathF.Abs(frames[^1].Y - startY) < 1f, $"Expected a hover, startY={startY} endY={frames[^1].Y}");
     }
 
     [Fact]
-    public void HoldingSpaceInLake_SwimsUpward_AndTreadsAtSurface()
+    public void HoldingUpInLake_SwimsUpward_AndTreadsAtSurface()
     {
         var terrain = PoolMap(width: 12, depth: 6);
         float startX = 20 * Chunk.TileSize + 8f;
@@ -272,38 +269,46 @@ public class TerrainFluidTests
         {
             Terrain       = terrain,
             StartPosition = new Vector2(startX, startY),
-            Frames        = 240,
-            Script        = InputScript.Always(new PlayerInput { Space = true }),
+            Frames        = 300,
+            Script        = InputScript.Always(new PlayerInput { Up = true }),
         });
 
-        // Swims upward cleanly to the waterline and treads there without launching high above.
-        Assert.DoesNotContain(frames, f => f.State == nameof(DoubleJumpingState));
+        // Swims up to the waterline and treads there without leaving the water.
+        Assert.All(frames, f => Assert.Equal(nameof(SwimmingState), f.State));
         float endY = frames[^1].Y;
         Assert.True(endY < startY - 3 * Chunk.TileSize, $"Expected upward swim, startY={startY} endY={endY}");
         Assert.True(MathF.Abs(endY - surfaceY) < Chunk.TileSize * 1.2f,
             $"Expected smooth treading near surfaceY={surfaceY}, got endY={endY}");
+        float yMin = float.MaxValue, yMax = float.MinValue;
+        for (int i = frames.Length - 60; i < frames.Length; i++)
+        { yMin = MathF.Min(yMin, frames[i].Y); yMax = MathF.Max(yMax, frames[i].Y); }
+        Assert.True(yMax - yMin < 1f, $"Expected a steady tread, Y ranged {yMin}..{yMax}");
     }
 
     [Fact]
-    public void HoldingSpaceAgainstShorelineBank_HopsOutOntoLedge()
+    public void HeldBankHop_FromAnIdleSurfaceFloat_LandsOnTheBank()
     {
         var terrain = PoolMap(width: 12, depth: 6);
-        // Right bank starts at col 26, top of bank is row 6 (solid at y=6..11, air at y=0..5).
+        // Right bank starts at col 26, its top is row 6. Start deep beside it, swim up,
+        // let go and float, then hold Space + Right.
         float startX = 25 * Chunk.TileSize + 8f;
-        float startY = 6.5f * Chunk.TileSize;     // at surface right beside right bank
+        float startY = 9 * Chunk.TileSize;
 
         var frames = SimRunner.Run(new SimConfig
         {
             Terrain       = terrain,
             StartPosition = new Vector2(startX, startY),
-            Frames        = 120,
-            Script        = InputScript.Always(new PlayerInput { Right = true, Space = true }),
+            Frames        = 600,
+            Script        = new InputScript()
+                .For(250, new PlayerInput { Up = true })
+                .Then(default).For(200)
+                .Then(new PlayerInput { Right = true, Space = true }).For(999),
         });
 
-        // Climbs / hops up onto the right bank (x >= 26*16 and above row 6 top).
+        Assert.Equal(nameof(SwimmingState), frames[449].State);
+        Assert.Equal(nameof(WaterJumpState), frames[450].State);
         float bankX = 26 * Chunk.TileSize;
-        float bankTopY = 6 * Chunk.TileSize;
-        Assert.Contains(frames, f => f.X >= bankX && f.Y < bankTopY);
+        Assert.Contains(frames, f => f.X >= bankX && f.State == nameof(StandingState));
     }
 
     [Fact]
@@ -329,7 +334,7 @@ public class TerrainFluidTests
     }
 
     [Fact]
-    public void Waterfall_PushesDownward_YetHoldingSpaceClimbsIt()
+    public void Waterfall_PushesDownward_YetHoldingUpClimbsIt()
     {
         // Tall vertical waterfall column at x=20 from y=1..14 into floor at y=15.
         var sb = new StringBuilder();
@@ -356,10 +361,10 @@ public class TerrainFluidTests
             Terrain       = c,
             StartPosition = new Vector2(x, startY),
             Frames        = 180,
-            Script        = InputScript.Always(new PlayerInput { Space = true }),
+            Script        = InputScript.Always(new PlayerInput { Up = true }),
         });
         Assert.True(climbFrames[^1].Y < startY - 3 * Chunk.TileSize,
-            $"Holding Space should climb waterfall: startY={startY} endY={climbFrames[^1].Y}");
+            $"Holding Up should climb waterfall: startY={startY} endY={climbFrames[^1].Y}");
     }
 
     [Fact]

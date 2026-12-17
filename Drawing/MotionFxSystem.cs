@@ -193,6 +193,15 @@ public sealed class MotionFxSystem
                 case WallJumpingState wj:
                     Effects.WallJumpPuff(_particles, pos + new Vector2(wj.WallDir * halfW, 4f), wj.WallDir);
                     break;
+                case WaterJumpState:
+                    // Pushes kick from the feet; the water double jump from the body.
+                    bool fromBody = p.CurrentMoveVars.WaterJumpKind == WaterJumpKind.DoubleJump;
+                    Effects.WaterKickBurst(_particles, fromBody ? pos : feet, vel);
+                    break;
+                case DashState when sim?.Chunks != null
+                        && FluidForces.Sample(p.Body, sim.Chunks).Submersion >= SwimmingState.ExitSubmersion:
+                    Effects.WaterDashWake(_particles, pos, p.CurrentMoveVars.DashDir);
+                    break;
             }
         }
         if (dj && !t.DoubleJumped)
