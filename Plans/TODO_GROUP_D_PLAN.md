@@ -560,7 +560,7 @@ Targeted edits in `Character/Movement/DashState.cs` & `Character/PlayerCharacter
 Integration branch: `todo-group-d` (worktree `.claude/worktrees/group-d`). Each parcel works on its own branch and worktree and is merged here after review.
 
 - [~] Phase 5 — swimming physics (`gd-swim`)
-- [~] Phase 6 — swim clips and `SwimDriver` (`gd-anim`)
+- [x] Phase 6 — biped swim clips and `SwimDriver` @47bf6e1 (numbers only, no frame seen; rabbit question below)
 - [~] Phase 1 — z-layer data model, rollback, serialization (`gd-zdata`)
 - [~] Phase 3a — translucent leaf texture and atlas alpha (`gd-leaves`)
 - [ ] Phase 2 — layer combat, peeling, building, worldgen (after Phase 1)
@@ -569,4 +569,9 @@ Integration branch: `todo-group-d` (worktree `.claude/worktrees/group-d`). Each 
 
 ## Campaign log
 
+- Phase 6 merged (47bf6e1). Animation group: 14 failed / 395 passed, the same 14 failures as the untouched base. Clips are blends of the two old biped swim clips.
+
 ## Decisions needed
+
+- [?] **Swim clips on the live rig.** `configs/game_config.json` runs `AnimationRig: biped_rabbit`, so the new biped swim clips do not show in the game; only the driver thresholds and chest pitch do. The standing rule is biped-only animation. Either apply the same blend to the rabbit's two swim clips, or leave the rabbit to the user.
+- Optional posing in the `MTile.Demo` editor: elbow shape in the tread's sculling, straighter knees in both clips, a slight forward head tip in the stroke.
