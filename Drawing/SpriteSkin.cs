@@ -572,8 +572,11 @@ public sealed class SpriteSkin : IDisposable
 
         if (flash <= 0f) return;
 
+        float diffuse = ComputeFlashDiffuse(flash, ReducedFlashes);
+        if (diffuse <= 0f) return;
+
         _gd.BlendState = AdditivePremultiplied;
-        _effect.DiffuseColor = new Vector3(MathHelper.Clamp(flash, 0f, 1f) * FlashGain);
+        _effect.DiffuseColor = new Vector3(diffuse);
         DrawLayers();
         _effect.DiffuseColor = Vector3.One;
         _gd.BlendState       = BlendState.AlphaBlend;
@@ -624,9 +627,24 @@ public sealed class SpriteSkin : IDisposable
         }
     }
 
-    // How hard a full-strength flash pushes. >1 so mid-tone artwork saturates to white
-    // rather than just glowing in its own hue.
-    private const float FlashGain = 2.5f;
+    // §5B.2: lowered from 2.5 to 0.9 so additive hit flashes highlight the character
+    // cleanly without washing out the scarf, ears, or dark ink contours.
+    public const float FlashGain              = 0.9f;
+    public const float ReducedFlashMaxDiffuse = 0.35f;
+
+    // §7F accessibility hook: caps additive skin flash brightness gently when enabled.
+    public static bool ReducedFlashes { get; set; }
+
+    public static float ComputeFlashDiffuse(float flash, bool reducedFlashes)
+    {
+        float clamped = MathHelper.Clamp(flash, 0f, 1f);
+        if (clamped <= 0f) return 0f;
+        float diffuse = clamped * FlashGain;
+        return reducedFlashes ? MathF.Min(diffuse, ReducedFlashMaxDiffuse) : diffuse;
+    }
+
+    public static float ComputeFlashDiffuse(float flash)
+        => ComputeFlashDiffuse(flash, ReducedFlashes);
 
     private static readonly BlendState AdditivePremultiplied = new()
     {

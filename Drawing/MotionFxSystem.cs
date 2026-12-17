@@ -6,7 +6,7 @@ namespace MTile;
 
 // Render-only movement + attack particles for every player: jump dust, the air-jump
 // ring, wall-jump puffs, landing dust, skid and wall-slide friction dust, speed lines,
-// the dash burst/afterimage, launch smoke, stab-charge motes, and blade sparks along
+// the dash burst/afterimage, launch smoke, stab-charge sweet-spot flash, and blade sparks along
 // the knife's swept path. Reads sim state, writes nothing back — same contract as
 // HitFeelSystem/CosmeticUpdateSystem.
 //
@@ -22,9 +22,18 @@ public sealed class MotionFxSystem
     // and saturate at the dash's burst speed.
     private const float SpeedLineMin  = 200f;
     private const float SpeedLineFull = 360f;
-    private const float SkidMinSpeed  = 90f;
-    private const float SkidDecel     = 700f;    // px/s² of braking that reads as a skid
-    private const float LaunchSmokeMin = 220f;
+    // Skid/voluntary ankle debris thresholds (§5A.4): sit above ordinary forward attack
+    // micro-steps (GroundSlash1-3 85–105 px/s, StabAction 101 px/s) so routine forward
+    // swings stay clean while intentional fast slides and external shove-backs keep feedback.
+    private const float SkidMinSpeed              = 120f;
+    private const float SkidDecel                 = 750f;    // px/s² of braking that reads as a skid
+    private const float VoluntaryBraceMinSpeed    = 135f;
+    private const int   ExternalShoveWindowFrames = 14;
+    private const float MaxContinuousTipStep      = 72f;     // discontinuity guard (flip/teleport/respawn)
+    private const float LaunchSmokeMin            = 220f;
+
+    // §4: reduced running jump dust scale so the pushing boot stays clear.
+    public const float RunningJumpDustScale = 0.9f;
 
     // Dash lives in the dash action family; matched by name so this file doesn't pin a
     // compile dependency on it.
@@ -35,10 +44,15 @@ public sealed class MotionFxSystem
     {
         public Type    State;
         public string  Action;
-        public bool    Grounded, DoubleJumped, InSweetSpot, Bracing, PulseReleased, BurstReleased, Seen;
+        public bool    Grounded, Landed, DoubleJumped, Charging, InSweetSpot, Bracing, PulseReleased, BurstReleased, Seen;
+        public float   AirTime, PeakFallSpeed, PeakFallAge;
         public Vector2 Vel;
-        public Vector2 TipPrev; public bool TipActive;
-        public float   SpeedAcc, SkidAcc, BraceAcc, WallAcc, SmokeAcc, DashAcc, MoteAcc, PulseAcc, BurstAcc;
+        public Vector2 TipPrev;
+        public bool    TipActive;
+        public string  TipAction;
+        public int     TipFacing;
+        public float   TipActionTime;
+        public float   SpeedAcc, SkidAcc, BraceAcc, WallAcc, SmokeAcc, DashAcc, PulseAcc, BurstAcc;
     }
 
     private readonly ParticleSystem          _particles;
@@ -46,6 +60,75 @@ public sealed class MotionFxSystem
     private readonly List<CharacterAnimator> _secondaryAnimators;
     private readonly float                   _skeletonScale;
     private readonly List<Track>             _tracks = new();
+
+    // True when the player's current swing already renders a dedicated arc/sheet
+    // (clipsheet/sprite swing sheet or clip attachment), suppressing redundant independent
+    // Effects.BladeSparks (§5A.2). Null/false or VfxRenderStyle.Sparks preserves the fallback.
+    public Func<PlayerCharacter, CharacterAnimator, bool> HasRenderedSwingArc { get; set; }
+
+    // Optional §7F reduced-flashes hook for charge/sweet-spot particle flashes.
+    public bool ReducedFlashes { get; set; }
+
+    // §5A.2: suppress independent BladeSparks whenever a dedicated swing arc is already
+    // rendered, while keeping a readable fallback when assets are missing or Sparks style is active.
+    public static bool ShouldEmitBladeSparks(bool hasRenderedSwingArc, VfxRenderStyle style)
+        => style == VfxRenderStyle.Sparks || !hasRenderedSwingArc;
+
+    // §5A.3: a blade tip sample connects to the previous sample only within the same
+    // continuous swing, same action, same facing, non-rewinding action clock, and bounded step.
+    public static bool IsTipSegmentContinuous(bool wasActive, string prevAction, int prevFacing,
+                                              float prevActionTime, Vector2 prevTip,
+                                              string curAction, int curFacing,
+                                              float curActionTime, Vector2 curTip)
+        => wasActive
+        && prevAction == curAction
+        && prevFacing == curFacing
+        && curActionTime >= prevActionTime - 1e-4f
+        && Vector2.DistanceSquared(prevTip, curTip) <= MaxContinuousTipStep * MaxContinuousTipStep;
+
+    // §5A.4: Presentation/GroundBrace.cs also drives audio and stays untouched. Filter its
+    // visual gravel emitter so genuine combat shove-backs and high-speed slides still spray
+    // gravel while ordinary forward attack steps (GroundSlash1-3, StabAction) stay clean.
+    public static bool ShouldEmitBraceGravel(PlayerCharacter p, float slideDir, out bool externalShove)
+    {
+        externalShove = IsUnderExternalShove(p);
+        if (externalShove) return true;
+        if (p == null) return false;
+        float absVx = MathF.Abs(p.Body.Velocity.X);
+        if (absVx < VoluntaryBraceMinSpeed) return false;
+        if (p.CurrentAction is SlashLikeAction or StabAction
+            && slideDir * p.Facing > 0f && absVx < 175f)
+            return false;
+        return true;
+    }
+
+    private static bool IsUnderExternalShove(PlayerCharacter p)
+    {
+        var c = p?.Combat;
+        if (c == null) return false;
+        return c.HitstunActive
+            || c.SlideActive(p.Frame)
+            || (c.LastHitFrame   > 0 && p.Frame - c.LastHitFrame   <= ExternalShoveWindowFrames)
+            || (c.LastBlockFrame > 0 && p.Frame - c.LastBlockFrame <= ExternalShoveWindowFrames);
+    }
+
+    // §4: StandingState engages permissively up to StandingProbeSlack (~9.8 px) above
+    // rest height. Gate landing dust on actual physical floor contact (gap <= PreContactGap)
+    // so a pre-contact hover or a missed landing past a ledge never emits an early puff.
+    public static bool HasPhysicalGroundContact(PlayerCharacter p, ChunkMap chunks, float dt)
+    {
+        if (p == null || !p.IsGrounded) return false;
+        if (chunks == null) return true;
+        bool crouched = p.CurrentState is CrouchedState;
+        float floatH = crouched ? 0f : PlayerCharacter.Radius;
+        float slack  = crouched
+            ? GroundChecker.ProbeSlack + MovementConfig.Current.FoldHoverOffset
+            : GroundChecker.StandingProbeSlack;
+        if (!GroundChecker.TryFind(p.Body, chunks, PlayerCharacter.Radius, floatH, slack, dt, out var g))
+            return false;
+        float gap = MathF.Max(0f, (g.Position.Y - p.Body.Position.Y) - g.MinDistance);
+        return gap <= GroundLocomotionDriver.PreContactGap;
+    }
 
     public MotionFxSystem(ParticleSystem particles, CharacterAnimator animator,
                           List<CharacterAnimator> secondaryAnimators, float skeletonScale)
@@ -80,16 +163,20 @@ public sealed class MotionFxSystem
         string actName = action?.GetType().Name;
         var pos      = p.Body.Position;
         var vel      = p.Body.Velocity;
-        bool grounded = p.IsGrounded;
-        bool dj       = p.Abilities.HasDoubleJumped;
+        bool grounded     = p.IsGrounded;
+        bool physGrounded = HasPhysicalGroundContact(p, sim?.Chunks, dt);
+        bool dj           = p.Abilities.HasDoubleJumped;
         var feet     = new Vector2(pos.X, pos.Y - PlayerCharacter.Radius + PlayerCharacter.StandingHeight);
         float halfW  = PlayerCharacter.Radius * PlayerCharacter.BodyWidthScale;
 
         if (!t.Seen)
         {
             // First sight: adopt the current state as the baseline, fire nothing.
-            t.Seen = true; t.State = stateT; t.Action = actName; t.Grounded = grounded;
-            t.DoubleJumped = dj; t.Vel = vel;
+            bool initCharging = action is RecoveryAction && p.CurrentActionVars.Charging;
+            t.Seen = true; t.State = stateT; t.Action = actName; t.Grounded = grounded; t.Landed = physGrounded;
+            t.AirTime = 0f; t.PeakFallSpeed = 0f; t.PeakFallAge = 0f;
+            t.DoubleJumped = dj; t.Vel = vel; t.Charging = initCharging;
+            t.InSweetSpot = initCharging && RecoveryAction.InSweetSpot(p.CurrentActionVars.TimeInState);
             return;
         }
 
@@ -100,7 +187,7 @@ public sealed class MotionFxSystem
         {
             switch (state)
             {
-                case RunningJumpState:    Effects.JumpDust(_particles, feet, vel.X, 1.25f); break;
+                case RunningJumpState:    Effects.JumpDust(_particles, feet, vel.X, RunningJumpDustScale); break;
                 case JumpingState:        Effects.JumpDust(_particles, feet, vel.X); break;
                 case LedgeJumpState:      Effects.JumpDust(_particles, feet, vel.X, 0.6f); break;
                 case WallJumpingState wj:
@@ -111,30 +198,67 @@ public sealed class MotionFxSystem
         if (dj && !t.DoubleJumped)
             Effects.AirJumpRing(_particles, feet, vel.X);
 
-        // ── Landing ───────────────────────────────────────────────────────────
-        if (grounded && !t.Grounded)
-            Effects.LandingDust(_particles, feet, MathF.Max(t.Vel.Y, 0f));
+        // ── Landing (contact-gated: never early on pre-contact hover or missed landing) ──
+        if (!physGrounded)
+        {
+            t.AirTime += dt;
+            bool launching = state is JumpingState or RunningJumpState or DoubleJumpingState
+                                   or WallJumpingState or LedgeJumpState;
+            if (launching)
+            {
+                t.PeakFallSpeed = 0f;
+                t.PeakFallAge = 0f;
+            }
+            else if (vel.Y >= t.PeakFallSpeed)
+            {
+                t.PeakFallSpeed = vel.Y;
+                t.PeakFallAge = 0f;
+            }
+            else
+            {
+                t.PeakFallAge += dt;
+                if (t.PeakFallAge > AnimHistory.PeakVyWindow)
+                {
+                    t.PeakFallSpeed = MathF.Max(0f, vel.Y);
+                    t.PeakFallAge = 0f;
+                }
+            }
+        }
+        else
+        {
+            if (!t.Landed && (t.AirTime >= AnimHistory.BlipSeconds || t.PeakFallSpeed >= 60f))
+                Effects.LandingDust(_particles, feet, MathF.Max(t.PeakFallSpeed, MathF.Max(t.Vel.Y, 0f)));
+            t.AirTime = 0f;
+            t.PeakFallSpeed = 0f;
+            t.PeakFallAge = 0f;
+        }
 
         // ── Ground brace: movement shoving back hard against an external force ─
         bool bracing = GroundBrace.TrySample(p, out float braceIntensity, out float slideDir);
-        if (bracing)
+        bool externalShove = false;
+        bool emitBraceGravel = bracing && ShouldEmitBraceGravel(p, slideDir, out externalShove);
+        if (emitBraceGravel)
         {
             var groundCol = GroundTileColor(sim?.Chunks, feet);
             if (!t.Bracing)
             {
                 // Immediate entry burst so even a brief 2-3 frame shove-back sprays gravel.
-                Effects.BraceGravel(_particles, feet, slideDir, braceIntensity, groundCol, chunks: 5);
+                Effects.BraceGravel(_particles, feet, slideDir, braceIntensity, groundCol,
+                                    chunks: externalShove ? 4 : 2);
                 t.BraceAcc = 0f;
             }
-            int n = Tick(ref t.BraceAcc, 22f + 38f * braceIntensity, dt);
+            float rate = externalShove ? (18f + 30f * braceIntensity) : (12f + 18f * braceIntensity);
+            int n = Tick(ref t.BraceAcc, rate, dt);
             for (int i = 0; i < n; i++)
-                Effects.BraceGravel(_particles, feet, slideDir, braceIntensity, groundCol, chunks: 2);
+                Effects.BraceGravel(_particles, feet, slideDir, braceIntensity, groundCol,
+                                    chunks: externalShove ? 2 : 1);
         }
         else if (grounded && MathF.Abs(t.Vel.X) > SkidMinSpeed
-                 && (vel.X - t.Vel.X) * MathF.Sign(t.Vel.X) < -SkidDecel * dt)
+                 && (vel.X - t.Vel.X) * MathF.Sign(t.Vel.X) < -SkidDecel * dt
+                 && action is not (SlashLikeAction or StabAction))
         {
-            // Voluntary hard reversal/stop without external shove: lighter dust skid.
-            if (Tick(ref t.SkidAcc, 40f, dt) > 0) Effects.SkidDust(_particles, feet, t.Vel.X);
+            // Voluntary hard reversal/stop at genuine slide speed: lighter dust skid.
+            if (Tick(ref t.SkidAcc, 32f, dt) > 0) Effects.SkidDust(_particles, feet, t.Vel.X);
         }
 
         // ── Wall-slide friction ───────────────────────────────────────────────
@@ -179,18 +303,29 @@ public sealed class MotionFxSystem
             for (int i = 0; i < n; i++) Effects.LaunchSmoke(_particles, pos, vel, s);
         }
 
-        // ── Stab charge: motes gather onto the hand, flash on the sweet spot ──
+        // ── Stab charge: subtle edge-triggered sweet-spot flash on the hand ──
+        // Continuous ChargeMotes are stopped here: they tracked stale hand positions during
+        // movement, and AttackGlowSystem's 3-phase hand glint now carries the timing cue on its own.
+        bool charging = action is RecoveryAction && p.CurrentActionVars.Charging;
         bool sweet = false;
-        if (action is RecoveryAction && p.CurrentActionVars.Charging)
+        if (charging)
         {
             var v = p.CurrentActionVars;
-            float f = RecoveryAction.ChargeFraction(v.TimeInState);
-            var hue = v.IsGrounded ? new Color(255, 210, 110) : new Color(200, 140, 255);
-            var hand = AttackGlowSystem.ChargeCenter(p, anim, _skeletonScale);
-            int n = Tick(ref t.MoteAcc, 20f + 50f * f, dt);
-            for (int i = 0; i < n; i++) Effects.ChargeMotes(_particles, hand, hue, f);
             sweet = RecoveryAction.InSweetSpot(v.TimeInState);
-            if (sweet && !t.InSweetSpot) Effects.Flash(_particles, hand, 34f, Color.White, 0.1f);
+            if (sweet && !t.InSweetSpot)
+            {
+                var hand = AttackGlowSystem.ChargeCenter(p, anim, _skeletonScale);
+                Effects.Flash(_particles, hand, ReducedFlashes ? 6f : 8f, Color.White, 0.08f,
+                              intensity: ReducedFlashes ? 0.50f : 1f);
+            }
+        }
+        else if (t.Charging && action is StabAction or AirWhipKick or AirHammerAction or BurstAction)
+        {
+            var hand = AttackGlowSystem.ChargeCenter(p, anim, _skeletonScale);
+            bool perfect = p.CurrentActionVars.PerfectCharge;
+            var sparkleColor = perfect ? Color.White : new Color(255, 215, 120);
+            Effects.Flash(_particles, hand, (perfect ? 9f : 6f) * (ReducedFlashes ? 0.70f : 1f),
+                          sparkleColor, 0.06f, intensity: ReducedFlashes ? 0.50f : 1f);
         }
 
         // ── Pulse wave: inward vacuum gather during startup, outward air/dust burst on release ──
@@ -243,18 +378,37 @@ public sealed class MotionFxSystem
         }
         else t.BurstReleased = false;
 
-        // ── Blade sparks along the knife's swept segment ──────────────────────
-        if (anim != null && AttackGlowSystem.TryAttackTipPos(p, anim, _skeletonScale, out var tip))
+        // ── Blade sparks along the knife's swept segment (§5A.2–3) ───────────
+        // Suppressed when the swing already has a rendered crescent/sheet arc; preserved
+        // when assets are missing or Sparks VFX style is selected. Always resets tip state
+        // cleanly when emission stops, the action changes, facing flips, or clock rewinds.
+        int tipFacing = anim != null && anim.DisplayFacing != 0 ? anim.DisplayFacing : p.Facing;
+        float tipActionTime = p.CurrentActionVars.TimeInState;
+        bool emitBladeSparks = ShouldEmitBladeSparks(HasRenderedSwingArc?.Invoke(p, anim) == true, VfxVariants.Style);
+        if (emitBladeSparks && anim != null && AttackGlowSystem.TryAttackTipPos(p, anim, _skeletonScale, out var tip))
         {
-            if (t.TipActive)
+            if (IsTipSegmentContinuous(t.TipActive, t.TipAction, t.TipFacing, t.TipActionTime, t.TipPrev,
+                                       actName, tipFacing, tipActionTime, tip))
+            {
                 Effects.BladeSparks(_particles, t.TipPrev, tip,
                                     AttackGlowSystem.AttackGlowColor(action, p.CurrentActionVars), dt);
-            t.TipPrev = tip; t.TipActive = true;
+            }
+            t.TipPrev       = tip;
+            t.TipActive     = true;
+            t.TipAction     = actName;
+            t.TipFacing     = tipFacing;
+            t.TipActionTime = tipActionTime;
         }
-        else t.TipActive = false;
+        else
+        {
+            t.TipActive     = false;
+            t.TipAction     = null;
+            t.TipFacing     = 0;
+            t.TipActionTime = 0f;
+        }
 
-        t.State = stateT; t.Action = actName; t.Grounded = grounded; t.DoubleJumped = dj;
-        t.Vel = vel; t.InSweetSpot = sweet; t.Bracing = bracing;
+        t.State = stateT; t.Action = actName; t.Grounded = grounded; t.Landed = physGrounded; t.DoubleJumped = dj;
+        t.Vel = vel; t.Charging = charging; t.InSweetSpot = sweet; t.Bracing = emitBraceGravel;
     }
 
     private static readonly Color DefaultGravelColor = new(145, 118, 86);

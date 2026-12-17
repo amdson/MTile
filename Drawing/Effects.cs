@@ -15,6 +15,19 @@ public static class Effects
     // bursts, pulses, craters, explosions). Light slashes stay below this for snappy feedback.
     public const float BigHitThreshold = 0.68f;
 
+    // Distance within which a simultaneous body hit takes visual priority over a
+    // nearby terrain break's secondary flash and dust plume (§5B).
+    public const float BodyOverlapRadius = 56f;
+
+    public static bool IsNearAny(Vector2 pos, IReadOnlyList<Vector2> points, float radius)
+    {
+        if (points == null || points.Count == 0 || radius <= 0f) return false;
+        float rSq = radius * radius;
+        for (int i = 0; i < points.Count; i++)
+            if (Vector2.DistanceSquared(pos, points[i]) <= rSq) return true;
+        return false;
+    }
+
     // Tile shatter: chunky squares burst outward and arc down under gravity. Color
     // is the tile's material color so a sand break reads sandy, stone reads gray.
     // Backwards-compatible default overload: omnidirectional gentle crumble.
@@ -26,7 +39,8 @@ public static class Effects
     // streaks, and big-hit shockwaves with `intensity`.
     public static void TileBreak(ParticleSystem ps, Vector2 pos, Color color,
                                  Vector2 dir, float intensity, int count = 8,
-                                 bool emitShockwave = true)
+                                 bool emitShockwave = true, bool attenuateOverlap = false,
+                                 bool reducedFlashes = false)
     {
         float dirLenSq = dir.LengthSquared();
         bool hasDir = float.IsFinite(dirLenSq) && dirLenSq > 1e-4f;
@@ -112,11 +126,13 @@ public static class Effects
             p.Kind            = ParticleKind.Square;
         }
 
-        // High-speed motion streaks for medium/heavy strikes.
-        if (s >= 0.35f)
+        // High-speed motion streaks for medium/heavy strikes (suppressed when a nearby
+        // simultaneous body hit takes visual priority).
+        if (!attenuateOverlap && s >= 0.35f)
         {
             int streaks = s >= BigHitThreshold ? 2 : 1;
             var streakCol = Color.Lerp(color, Color.White, 0.58f);
+            float streakBright = reducedFlashes ? 0.60f : 1f;
             for (int i = 0; i < streaks; i++)
             {
                 ref var p = ref ps.Spawn();
@@ -136,7 +152,7 @@ public static class Effects
                 p.Velocity     = vDir * spd;
                 p.Acceleration = -p.Velocity * 4.4f;
                 p.MaxLife      = p.Life = 0.09f + R() * 0.06f;
-                p.StartColor   = Add(streakCol) * (0.65f + 0.35f * normS);
+                p.StartColor   = Add(streakCol) * ((0.65f + 0.35f * normS) * streakBright);
                 p.EndColor     = Color.Transparent;
                 p.StartSize    = 6.5f + 6.5f * normS + R() * 3f;
                 p.EndSize      = 1.5f;
@@ -145,8 +161,9 @@ public static class Effects
             }
         }
 
-        // Pulverized rock/earth dust kicked forward on harder breaks.
-        if (s >= 0.50f)
+        // Pulverized rock/earth dust kicked forward on harder breaks (suppressed on
+        // overlapping body+terrain hits so the character silhouette stays clean).
+        if (!attenuateOverlap && s >= 0.50f)
         {
             Vector2 dustDir;
             if (hasDir) dustDir = Rotate(dir, Rs() * 0.55f);
@@ -162,13 +179,16 @@ public static class Effects
         }
 
         if (emitShockwave && s >= BigHitThreshold)
-            TileBreakShockwave(ps, pos, dir, color, s, clusterRadius: Chunk.TileSize * 0.6f, radial: !hasDir);
+            TileBreakShockwave(ps, pos, dir, color, s, clusterRadius: Chunk.TileSize * 0.6f,
+                               radial: !hasDir, attenuateOverlap: attenuateOverlap,
+                               reducedFlashes: reducedFlashes);
     }
 
     // Big-hit terrain destruction shockwave: expanding pressure ring(s), core flash,
     // fast directional shock cone (or radial wave for explosions), and dust plume.
     public static void TileBreakShockwave(ParticleSystem ps, Vector2 pos, Vector2 dir, Color tint,
-                                          float intensity, float clusterRadius = 8f, bool radial = false)
+                                          float intensity, float clusterRadius = 8f, bool radial = false,
+                                          bool attenuateOverlap = false, bool reducedFlashes = false)
     {
         float s = float.IsFinite(intensity) ? MathHelper.Clamp(intensity, BigHitThreshold, 1.35f) : BigHitThreshold;
         float t = MathHelper.Clamp((s - BigHitThreshold) / (1.20f - BigHitThreshold), 0f, 1f);
@@ -181,6 +201,8 @@ public static class Effects
         var warmCore = Color.Lerp(tint, new Color(255, 245, 220), 0.72f);
         var waveTint = Color.Lerp(tint, AirColor, 0.68f);
         float baseRadius = MathHelper.Clamp(16f + clusterRadius * 0.85f + 22f * t, 18f, 64f);
+        float overlapScale = attenuateOverlap ? 0.70f : 1f;
+        float brightScale  = (attenuateOverlap ? 0.45f : 1f) * (reducedFlashes ? 0.65f : 1f);
 
         // 1. Primary crisp shockwave ring (drifts forward along `dir` on directional smashes).
         {
@@ -188,17 +210,18 @@ public static class Effects
             r.Position     = hasDir ? pos + dir * 3f : pos;
             r.Velocity     = hasDir ? dir * (55f + 75f * t) : Vector2.Zero;
             r.Acceleration = -r.Velocity * 5.0f;
-            r.MaxLife      = r.Life = 0.16f + 0.10f * t;
-            r.StartColor   = Add(waveTint) * (0.85f + 0.15f * t);
+            r.MaxLife      = r.Life = (0.16f + 0.10f * t) * (attenuateOverlap ? 0.75f : 1f);
+            r.StartColor   = Add(waveTint) * ((0.85f + 0.15f * t) * brightScale);
             r.EndColor     = Color.Transparent;
-            r.StartSize    = MathF.Max(8f, baseRadius * 0.35f);
-            r.EndSize      = baseRadius * 2.2f;
-            r.Thickness    = 2.2f + 1.6f * t;
+            r.StartSize    = MathF.Max(8f, baseRadius * 0.35f * overlapScale);
+            r.EndSize      = baseRadius * 2.2f * overlapScale;
+            r.Thickness    = (2.2f + 1.6f * t) * (attenuateOverlap ? 0.75f : 1f);
             r.Kind         = ParticleKind.Ring;
         }
 
-        // 2. Secondary pressure-dust ring for heavy craters / sweet spots / explosions.
-        if (t >= 0.25f)
+        // 2. Secondary pressure-dust ring for heavy craters / sweet spots / explosions
+        // (omitted when overlapping a simultaneous body hit).
+        if (!attenuateOverlap && t >= 0.25f)
         {
             ref var r2 = ref ps.Spawn();
             r2.Position     = hasDir ? pos + dir * 5f : pos;
@@ -213,13 +236,19 @@ public static class Effects
             r2.Kind         = ParticleKind.Ring;
         }
 
-        // 3. Hot core flash at the break focal point.
-        Flash(ps, hasDir ? pos - dir * 3f : pos,
-              24f + 24f * t + MathF.Min(clusterRadius * 0.4f, 14f),
-              warmCore, 0.08f + 0.04f * t);
+        // 3. Hot core flash at the break focal point. Omitted when a body hit overlaps
+        // nearby so the body contact owns the bright impact core (§5B.4).
+        if (!attenuateOverlap)
+        {
+            float flashSize = (24f + 24f * t + MathF.Min(clusterRadius * 0.4f, 14f))
+                            * (reducedFlashes ? 0.62f : 1f);
+            Flash(ps, hasDir ? pos - dir * 3f : pos, flashSize, warmCore, 0.08f + 0.04f * t,
+                  intensity: reducedFlashes ? 0.45f : 1f);
+        }
 
         // 4. Structured pressure streaks: directional V-cone or full radial blast front.
-        int streakCount = (hasDir ? 7 : 10) + (int)(6f * t);
+        int fullStreaks = (hasDir ? 7 : 10) + (int)(6f * t);
+        int streakCount = attenuateOverlap ? Math.Max(2, fullStreaks / 3) : fullStreaks;
         if (hasDir)
         {
             const float ConeHalf = 1.02f; // ≈ ±58° shockwave fan
@@ -234,10 +263,10 @@ public static class Effects
                 p.Position     = pos + vDir * (3f + R() * 5f);
                 p.Velocity     = vDir * spd;
                 p.Acceleration = -p.Velocity * 4.2f;
-                p.MaxLife      = p.Life = 0.13f + 0.07f * t + R() * 0.05f;
-                p.StartColor   = Add(warmCore);
+                p.MaxLife      = p.Life = (0.13f + 0.07f * t + R() * 0.05f) * (attenuateOverlap ? 0.65f : 1f);
+                p.StartColor   = Add(warmCore) * brightScale;
                 p.EndColor     = Color.Transparent;
-                p.StartSize    = 10f + 10f * t + R() * 4f;
+                p.StartSize    = (10f + 10f * t + R() * 4f) * overlapScale;
                 p.EndSize      = 1.5f;
                 p.Thickness    = 1.5f + 0.7f * t;
                 p.Kind         = ParticleKind.Line;
@@ -254,18 +283,20 @@ public static class Effects
                 p.Position     = pos + vDir * (3f + R() * 5f);
                 p.Velocity     = vDir * spd;
                 p.Acceleration = -p.Velocity * 4.0f;
-                p.MaxLife      = p.Life = 0.14f + 0.07f * t + R() * 0.05f;
-                p.StartColor   = Add(warmCore);
+                p.MaxLife      = p.Life = (0.14f + 0.07f * t + R() * 0.05f) * (attenuateOverlap ? 0.65f : 1f);
+                p.StartColor   = Add(warmCore) * brightScale;
                 p.EndColor     = Color.Transparent;
-                p.StartSize    = 9f + 9f * t + R() * 4f;
+                p.StartSize    = (9f + 9f * t + R() * 4f) * overlapScale;
                 p.EndSize      = 1.5f;
                 p.Thickness    = 1.5f + 0.6f * t;
                 p.Kind         = ParticleKind.Line;
             }
         }
 
-        // 5. Shockwave dust plume grounding the flash in pulverized material.
-        int dustCount = 4 + (int)(3f * t);
+        // 5. Shockwave dust plume grounding the flash in pulverized material (thinned and
+        // shrunk when overlapping a body hit so it does not bury the character).
+        int dustCount = attenuateOverlap ? Math.Max(1, 1 + (int)(t > 0.5f ? 1 : 0)) : (4 + (int)(3f * t));
+        float dustScale = attenuateOverlap ? 0.60f : 1f;
         var dustCol = Color.Lerp(DustColor, tint, 0.45f);
         for (int i = 0; i < dustCount; i++)
         {
@@ -282,7 +313,7 @@ public static class Effects
             }
             Cloud(ps, pos + vDir * (3f + R() * 4f),
                   vDir * (85f + 105f * t) * (0.7f + R() * 0.5f),
-                  dustCol, 6.0f + 4.0f * t, 0.34f + 0.14f * t, drag: 4.2f);
+                  dustCol, (6.0f + 4.0f * t) * dustScale, (0.34f + 0.14f * t) * dustScale, drag: 4.2f);
         }
     }
 
@@ -302,7 +333,12 @@ public static class Effects
     // Batch-present all TileBreak events from a rendered frame: scales per-tile debris
     // cleanly so multi-tile explosions don't flood the particle pool, and aggregates
     // nearby big-hit breaks into crisp directional or radial shockwave effects.
-    public static void PresentTileBreaks(ParticleSystem ps, IReadOnlyList<PresentationEvent> events)
+    // When `bodyHits` is supplied, any terrain break/cluster within BodyOverlapRadius of a
+    // simultaneous body contact attenuates ONLY its overlapping flash/plume so body contact
+    // reads clearly while distant breaks stay untouched (§5B.4).
+    public static void PresentTileBreaks(ParticleSystem ps, IReadOnlyList<PresentationEvent> events,
+                                         IReadOnlyList<Vector2> bodyHits = null,
+                                         bool reducedFlashes = false)
     {
         int tileBreakCount = 0;
         for (int i = 0; i < events.Count; i++)
@@ -327,7 +363,9 @@ public static class Effects
             if (e.Id.Kind != PresentationKind.TileBreak) continue;
 
             var color = TilePalette.BaseColor((TileType)e.Payload);
-            TileBreak(ps, e.Position, color, e.Direction, e.Intensity, chunksPerTile, emitShockwave: false);
+            bool nearBody = IsNearAny(e.Position, bodyHits, BodyOverlapRadius);
+            TileBreak(ps, e.Position, color, e.Direction, e.Intensity, chunksPerTile,
+                      emitShockwave: false, attenuateOverlap: nearBody, reducedFlashes: reducedFlashes);
 
             if ((seenTile % decalStride) == 0)
                 Decal(ps, e.Position, color, decalsPerTile);
@@ -401,7 +439,9 @@ public static class Effects
             var shockDir = !radial && coherence > 1e-4f ? avgDir / coherence : Vector2.Zero;
 
             float effectiveIntensity = MathF.Min(1.35f, cl.MaxIntensity + MathF.Min(cl.Count - 1, 12) * 0.015f);
-            TileBreakShockwave(ps, centroid, shockDir, tint, effectiveIntensity, extent, radial);
+            bool clusterNearBody = IsNearAny(centroid, bodyHits, BodyOverlapRadius + MathF.Min(extent, Chunk.TileSize));
+            TileBreakShockwave(ps, centroid, shockDir, tint, effectiveIntensity, extent, radial,
+                               attenuateOverlap: clusterNearBody, reducedFlashes: reducedFlashes);
         }
     }
 
@@ -941,9 +981,9 @@ public static class Effects
 
     // ── Combat ──────────────────────────────────────────────────────────────────
 
-    // Blade trail: thin spark streaks strewn along the knife's swept segment this frame,
-    // shed backwards off the blade (a narrow cone opposite the tip's motion), braking and
-    // shrinking as they burn out. `color` is the attack glow.
+    // Blade trail: short tapered spark streaks strewn along the knife's swept segment
+    // (fallback when no rendered swing arc is active, or in Sparks VFX style). Kept crisp
+    // (60–90 ms) instead of lingering 140–280 ms lines (§5A.3).
     public static void BladeSparks(ParticleSystem ps, Vector2 from, Vector2 to, Color color, float dt)
     {
         var seg = to - from;
@@ -951,34 +991,63 @@ public static class Effects
         if (len < 0.5f || dt <= 0f) return;
         var dir = seg / len;
         float tipSpeed = len / dt;
-        int count = Math.Clamp((int)(len / 5f), 1, 6);
+        int count = Math.Clamp((int)(len / 6f), 1, 4);
         for (int i = 0; i < count; i++)
         {
             ref var p = ref ps.Spawn();
             // Speed rides the swing but is clamped, so a fast flick doesn't throw sparks
             // across the screen. Drag × life stays under 1 so the streak never stalls
             // and loses its heading (Line draws along velocity).
-            float speed = MathHelper.Clamp(tipSpeed * (0.25f + 0.3f * R()), 90f, 420f);
+            float speed = MathHelper.Clamp(tipSpeed * (0.25f + 0.3f * R()), 90f, 380f);
             p.Position     = from + seg * R();
-            p.Velocity     = Rotate(-dir, Rs() * 0.3f) * speed;
-            p.Acceleration = -p.Velocity * 3f + new Vector2(0f, 25f);
-            p.MaxLife      = p.Life = 0.14f + R() * 0.14f;
-            p.StartColor   = Add(Color.Lerp(color, Color.White, 0.3f + 0.5f * R()));
+            p.Velocity     = Rotate(-dir, Rs() * 0.25f) * speed;
+            p.Acceleration = -p.Velocity * 3.5f + new Vector2(0f, 20f);
+            p.MaxLife      = p.Life = 0.055f + R() * 0.035f;   // 55–90 ms
+            p.StartColor   = Add(Color.Lerp(color, Color.White, 0.35f + 0.45f * R()));
             p.EndColor     = Color.Transparent;
-            p.StartSize    = 7f + R() * 7f;   // streak length
-            p.EndSize      = 1.5f;
+            p.StartSize    = 5.5f + R() * 5.0f;   // compact tapered streak length
+            p.EndSize      = 1.0f;
             p.Thickness    = 1f;
             p.Kind         = ParticleKind.Line;
         }
     }
 
-    // One additive flash: a short-lived glow that pops large and shrinks.
-    public static void Flash(ParticleSystem ps, Vector2 pos, float size, Color color, float life = 0.1f)
+    // Crisp short contact accent chips (§5A.3 / §5B): 2–4 tapered directional chips at
+    // the exact contact point lasting 50–90 ms so impact direction pops without lingering lines.
+    public static void ContactChips(ParticleSystem ps, Vector2 pos, Vector2 dir,
+                                    Color startColor, Color endColor, int count = 3)
     {
+        int n = Math.Clamp(count, 2, 4);
+        if (dir.LengthSquared() > 1e-4f) dir.Normalize(); else dir = new Vector2(1f, 0f);
+        for (int i = 0; i < n; i++)
+        {
+            ref var p = ref ps.Spawn();
+            float fan = n > 1 ? ((2f * i / (n - 1) - 1f) * 0.42f + Rs() * 0.14f) : Rs() * 0.35f;
+            var v = Rotate(dir, fan) * (120f + R() * 95f);
+            p.Position     = pos;
+            p.Velocity     = v;
+            p.Acceleration = -v * 4.5f;
+            p.MaxLife      = p.Life = 0.050f + R() * 0.040f;   // 50–90 ms
+            p.StartColor   = startColor;
+            p.EndColor     = endColor;
+            p.StartSize    = 5.0f + R() * 3.0f;
+            p.EndSize      = 0.8f;
+            p.Thickness    = 1.35f;
+            p.Kind         = ParticleKind.Line;
+        }
+    }
+
+    // One additive flash: a short-lived glow that pops large and shrinks.
+    // `intensity` (0..1) lets ReducedFlashes cap additive brightness gently (§7F).
+    public static void Flash(ParticleSystem ps, Vector2 pos, float size, Color color,
+                             float life = 0.1f, float intensity = 1f)
+    {
+        float gain = MathHelper.Clamp(intensity, 0f, 1f);
+        if (gain <= 0f || size <= 0f) return;
         ref var p = ref ps.Spawn();
         p.Position   = pos;
         p.MaxLife    = p.Life = life;
-        p.StartColor = Add(color);
+        p.StartColor = Add(color) * gain;
         p.EndColor   = Color.Transparent;
         p.StartSize  = size;
         p.EndSize    = size * 0.5f;
@@ -986,7 +1055,7 @@ public static class Effects
         ref var c = ref ps.Spawn();   // hot white core
         c.Position   = pos;
         c.MaxLife    = c.Life = life * 0.6f;
-        c.StartColor = new Color(255, 255, 255, 0);
+        c.StartColor = new Color(255, 255, 255, 0) * gain;
         c.EndColor   = Color.Transparent;
         c.StartSize  = size * 0.45f;
         c.EndSize    = size * 0.2f;
@@ -1027,42 +1096,51 @@ public static class Effects
         }
     }
 
-    // A strong hit (one that earned hitstop): flash, shockwave, a radial ring of thick
-    // sparks, a hard spray along the knockback, and falling embers. `strength` 0..1.
-    public static void HeavyHit(ParticleSystem ps, Vector2 pos, Vector2 dir, float strength)
+    // A strong hit (one that earned hitstop): flash, shockwave, compact directional shards
+    // on the incoming side, short contact chips, and falling embers. `strength` 0..1.
+    public static void HeavyHit(ParticleSystem ps, Vector2 pos, Vector2 dir, float strength,
+                                bool reducedFlashes = false)
     {
         if (dir.LengthSquared() > 1e-4f) dir.Normalize(); else dir = new Vector2(1f, 0f);
-        Flash(ps, pos, 40f + 30f * strength, new Color(255, 230, 170), 0.12f);
-        Shockwave(ps, pos, 13f + 9f * strength, new Color(255, 240, 210), 0.22f, 2.5f);
-        int radial = 10 + (int)(8 * strength);
+        float flashSize  = (30f + 22f * strength) * (reducedFlashes ? 0.65f : 1f);
+        float flashGain  = reducedFlashes ? 0.45f : 1f;
+        Flash(ps, pos, flashSize, new Color(255, 230, 170), 0.10f, intensity: flashGain);
+        Shockwave(ps, pos, 11f + 8f * strength, new Color(255, 240, 210) * (reducedFlashes ? 0.65f : 1f),
+                  0.19f, 2.2f);
+        int radial = 8 + (int)(6 * strength);
         for (int i = 0; i < radial; i++)
         {
             ref var p = ref ps.Spawn();
             float a = i / (float)radial * MathHelper.TwoPi + R() * 0.3f;
-            var v = new Vector2(MathF.Cos(a), MathF.Sin(a)) * (180f + R() * 160f) * (0.8f + strength * 0.5f);
+            var v = new Vector2(MathF.Cos(a), MathF.Sin(a)) * (170f + R() * 145f) * (0.8f + strength * 0.45f);
             p.Position     = pos;
             p.Velocity     = v;
-            p.Acceleration = -v * 5f;
-            p.MaxLife      = p.Life = 0.12f + R() * 0.08f;
-            p.StartColor   = new Color(255, 250, 220, 0);
+            p.Acceleration = -v * 5.2f;
+            p.MaxLife      = p.Life = 0.08f + R() * 0.06f;
+            p.StartColor   = new Color(255, 250, 220, 0) * (reducedFlashes ? 0.65f : 1f);
             p.EndColor     = new Color(255, 120, 30, 0) * 0f;
-            p.StartSize    = 10f + R() * 8f;
-            p.EndSize      = 2f;
-            p.Thickness    = 2f;
+            p.StartSize    = 8.5f + R() * 6.5f;
+            p.EndSize      = 1.6f;
+            p.Thickness    = 1.8f;
             p.Kind         = ParticleKind.Line;
         }
-        HitSpark(ps, pos, dir, count: 6 + (int)(6 * strength));
-        Embers(ps, pos, dir, new Color(255, 190, 90), 6 + (int)(6 * strength));
+        ContactChips(ps, pos, dir, new Color(255, 244, 210), new Color(56, 44, 36, 0),
+                     count: strength >= 0.8f ? 4 : 3);
+        HitSpark(ps, pos, dir, count: 5 + (int)(5 * strength));
+        Embers(ps, pos, dir, new Color(255, 190, 90), 5 + (int)(5 * strength));
     }
 
     // A hit landing on a guard/shield: the parry fan (GuardSpark) plus a cold flash at
     // the contact, a tight shockwave, and metallic embers that drop off the shield face.
-    public static void ShieldHit(ParticleSystem ps, Vector2 pos, Vector2 dir, bool charged)
+    public static void ShieldHit(ParticleSystem ps, Vector2 pos, Vector2 dir, bool charged,
+                                 bool reducedFlashes = false)
     {
         var hue = charged ? Color.Cyan : new Color(255, 210, 150);   // bronze shield glint
         GuardSpark(ps, pos, dir, charged);
-        Flash(ps, pos, charged ? 42f : 30f, hue, charged ? 0.14f : 0.1f);
-        Shockwave(ps, pos, charged ? 15f : 10f, hue, 0.18f, charged ? 2.5f : 1.5f);
+        float flashSize = (charged ? 36f : 26f) * (reducedFlashes ? 0.65f : 1f);
+        Flash(ps, pos, flashSize, hue, charged ? 0.12f : 0.09f, intensity: reducedFlashes ? 0.45f : 1f);
+        Shockwave(ps, pos, charged ? 15f : 10f, hue * (reducedFlashes ? 0.65f : 1f),
+                  0.18f, charged ? 2.5f : 1.5f);
         Embers(ps, pos, dir, charged ? new Color(150, 240, 255) : new Color(255, 200, 120), charged ? 10 : 6);
     }
 

@@ -166,6 +166,28 @@ public class Game1 : Game
         Toast(muted ? "audio muted" : "audio on");
     }
 
+    // Visual comfort settings (Plans/GAMEPLAY_VISUAL_POLISH.md §7F — render-only,
+    // never read by the simulation):
+    //   ScreenShakeScale — 0..1 multiplier for camera shake trauma and micro-zoom punch (default 1).
+    //   ReducedFlashes   — caps additive hit/impact/skin flash brightness gently (default false).
+    public float ScreenShakeScale
+    {
+        get => _hitFeel.ShakeScale;
+        set => _hitFeel.ShakeScale = value;
+    }
+
+    public bool ReducedFlashes
+    {
+        get => _hitFeel.ReducedFlashes;
+        set
+        {
+            _hitFeel.ReducedFlashes = value;
+            _hitFlash.ReducedFlashes = value;
+            SpriteSkin.ReducedFlashes = value;
+            if (_motionFx != null) _motionFx.ReducedFlashes = value;
+        }
+    }
+
     public readonly record struct NetStatsSnapshot(
         int Frame, int Rollbacks, int Stalls, int Desyncs, int FirstDesyncFrame, int WorstRollbackDepth);
 
@@ -958,6 +980,11 @@ public class Game1 : Game
     {
         _audio.BeginFrame();
 
+        // Peek fresh body hits before presenting terrain events so simultaneous overlapping
+        // terrain flashes/plumes attenuate cleanly while body contact shards layer on top (§5B.4).
+        _hitFeel.CollectPendingBodyHits(_sim);
+        bool reducedFlashes = _hitFeel.ReducedFlashes;
+
         // Edge-triggered: each event is already unique per (sim frame, id).
         int tileBreakCount = 0;
         foreach (var e in _events.Pending)
@@ -974,14 +1001,14 @@ public class Game1 : Game
                 {
                     float ang = e.Payload / 1000f;
                     var koDir = new Vector2(MathF.Cos(ang), MathF.Sin(ang));
-                    Effects.HeavyHit(_particles, e.Position, koDir, strength: 1.0f);
+                    Effects.HeavyHit(_particles, e.Position, koDir, strength: 1.0f, reducedFlashes: reducedFlashes);
                     Effects.Blast(_particles, e.Position, radius: 44f);
                     Effects.Shockwave(_particles, e.Position, radius: 26f,
-                                      new Color(255, 215, 130), life: 0.32f, thickness: 3.5f);
+                                      new Color(255, 215, 130) * (reducedFlashes ? 0.65f : 1f), life: 0.32f, thickness: 3.5f);
                     _vfx?.Spawn("body_hit_sweet", e.Position, koDir);
                     Effects.Embers(_particles, e.Position, -Vector2.UnitY, new Color(255, 165, 70), count: 16);
-                    _camera.Shake(0.95f, koDir);
-                    _camera.ZoomPunch(0.06f);
+                    _hitFeel.ShakeCamera(0.95f, koDir);
+                    _hitFeel.ZoomPunchCamera(0.06f);
                     if (_net == null) _koSlowMo.Trigger();
                     break;
                 }
@@ -1001,7 +1028,10 @@ public class Game1 : Game
                         if (_config.MotionParticles)
                         {
                             Effects.HitSpark(_particles, e.Position, -into, count: 5);
-                            Effects.Flash(_particles, e.Position, 14f, new Color(255, 220, 160), 0.06f);
+                            if (!_hitFeel.HasBodyHitNear(e.Position))
+                                Effects.Flash(_particles, e.Position, reducedFlashes ? 9f : 14f,
+                                              new Color(255, 220, 160), 0.06f,
+                                              intensity: reducedFlashes ? 0.45f : 1f);
                         }
                     }
                     break;
@@ -1013,13 +1043,17 @@ public class Game1 : Game
                     if (e.Payload >= 50)
                     {
                         float blastScale = MathHelper.Clamp((e.Payload - 40f) / 52f, 0.25f, 1f);
-                        Effects.Flash(_particles, e.Position, 42f + 36f * blastScale, new Color(255, 230, 160), 0.14f);
+                        Effects.Flash(_particles, e.Position,
+                                      (42f + 36f * blastScale) * (reducedFlashes ? 0.62f : 1f),
+                                      new Color(255, 230, 160), 0.14f,
+                                      intensity: reducedFlashes ? 0.45f : 1f);
                         Effects.Shockwave(_particles, e.Position, e.Payload * 0.65f,
-                                          new Color(255, 200, 120), life: 0.28f + 0.08f * blastScale, thickness: 2.8f + 1.4f * blastScale);
+                                          new Color(255, 200, 120) * (reducedFlashes ? 0.65f : 1f),
+                                          life: 0.28f + 0.08f * blastScale, thickness: 2.8f + 1.4f * blastScale);
                         Effects.Shockwave(_particles, e.Position, e.Payload * 0.45f,
-                                          Color.White, life: 0.18f, thickness: 2.0f);
+                                          Color.White * (reducedFlashes ? 0.65f : 1f), life: 0.18f, thickness: 2.0f);
                         Effects.Embers(_particles, e.Position, -Vector2.UnitY, new Color(255, 165, 65), count: 14 + (int)(12 * blastScale));
-                        _camera.Shake(0.45f + 0.45f * blastScale, -Vector2.UnitY);
+                        _hitFeel.ShakeCamera(0.45f + 0.45f * blastScale, -Vector2.UnitY);
                     }
                     break;
                 case PresentationKind.Clank:
@@ -1028,14 +1062,16 @@ public class Game1 : Game
                     Effects.HitSpark(_particles, e.Position, Vector2.UnitY * -1f, count: 6);
                     Effects.HitSpark(_particles, e.Position, Vector2.UnitX, count: 4);
                     Effects.HitSpark(_particles, e.Position, -Vector2.UnitX, count: 4);
-                    Effects.Flash(_particles, e.Position, e.Payload != 0 ? 18f : 26f,
-                                  e.Payload != 0 ? new Color(235, 245, 255) : new Color(255, 190, 110), 0.08f);
+                    Effects.Flash(_particles, e.Position,
+                                  (e.Payload != 0 ? 18f : 26f) * (reducedFlashes ? 0.65f : 1f),
+                                  e.Payload != 0 ? new Color(235, 245, 255) : new Color(255, 190, 110),
+                                  0.08f, intensity: reducedFlashes ? 0.45f : 1f);
                     break;
             }
             _audio.Present(in e);
         }
         if (tileBreakCount > 0)
-            Effects.PresentTileBreaks(_particles, _events.Pending);
+            Effects.PresentTileBreaks(_particles, _events.Pending, _hitFeel.FrameBodyHits, reducedFlashes);
         _events.Clear();
 
         // Level-triggered: re-derived from final sim state, so a rollback needs nothing.
@@ -1285,7 +1321,21 @@ public class Game1 : Game
         };
         _cosmetics.Art = new EntityArtSystem(GraphicsDevice);
         _particles.SoftDot = ParticleSystem.CreateSoftDot(GraphicsDevice);
-        _motionFx = new MotionFxSystem(_particles, _animator, _secondaryAnimators, SkeletonScale);
+        _motionFx = new MotionFxSystem(_particles, _animator, _secondaryAnimators, SkeletonScale)
+        {
+            ReducedFlashes = _hitFeel.ReducedFlashes,
+            HasRenderedSwingArc = (p, anim) =>
+            {
+                var act = p?.CurrentAction;
+                if (act == null || VfxVariants.Style == VfxRenderStyle.Sparks) return false;
+                if (!string.IsNullOrEmpty(act.SwingEffect))
+                {
+                    if (_vfx != null && _vfx.CanDraw(act.SwingEffect)) return true;
+                    if (anim != null && _attachments != null && _attachments.ReplacesEffect(anim, act.SwingEffect)) return true;
+                }
+                return act is SlashLikeAction && _attackGlow?.ReplacesSlash?.Invoke(p) == true;
+            },
+        };
         _cosmetics.MotionFx = _motionFx;
 
         // Audio. The bank is optional: with no clips built every kind resolves to null

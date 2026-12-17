@@ -25,6 +25,13 @@ public sealed class HitFlashTracker
     public float Seconds = 0.10f;
     public float Peak    = 0.9f;
 
+    // §5B.3: Decouple highlight peak duration from simulation hitstop. Hold full peak
+    // whiteness for ~28 ms of rendered time (within 17–33 ms), then step down cleanly so
+    // the character's scarf, ears, and dark ink contour stay readable during the rest of
+    // the hitstop freeze.
+    public float PeakHoldSeconds  = 0.028f;
+    public float PostPeakStepDown = 0.30f;
+
     // Entries live on past their flash so a stamp that stops advancing can't re-fire,
     // and are dropped once nobody has stamped them for this long — a target that no
     // longer exists simply stops being stamped. The clock is "since last STAMPED", not
@@ -32,7 +39,14 @@ public sealed class HitFlashTracker
     // never resets, so pruning its entry would make the old hit look new and re-flash.
     private const float PruneAfter = 5f;
 
-    private struct Entry { public int Stamp; public float Left; public float HoldLeft; public float Unseen; }
+    private struct Entry
+    {
+        public int   Stamp;
+        public float Left;
+        public float HoldLeft;
+        public float Unseen;
+        public bool  PeakHeld;
+    }
 
     private readonly Dictionary<EntityId, Entry> _flashes = new();
     private readonly List<EntityId> _keys = new();
@@ -42,45 +56,65 @@ public sealed class HitFlashTracker
     public void Stamp(EntityId id, int stamp)
         => Stamp(id, stamp, holdActive: false, holdSeconds: 0f, refreshHold: false);
 
-    // Hitstop-aware overload: while `holdActive` is true, the flash holds at peak
-    // whiteness instead of burning out before a long hitstop ends, then decays over
-    // `Seconds` after thaw. `holdSeconds` caps real-time hold when the sim is paused
-    // (or in unit tests that stop stepping sim), while `refreshHold` keeps it synced
-    // to remaining sim hitstop frames whenever the sim advances (e.g. slow-mo).
+    // Hitstop-aware overload: when `holdActive` is true on a NEW hit stamp, hold the
+    // full flash peak for at most `PeakHoldSeconds` (~28 ms of rendered time, decoupled
+    // from long 12–15f hitstops), then step down to `PostPeakStepDown` and fade out on
+    // rendered dt so scarf/ears/contour stay readable during the freeze. Re-stamping the
+    // same stamp never restarts or extends the peak hold.
     public void Stamp(EntityId id, int stamp, bool holdActive, float holdSeconds, bool refreshHold)
     {
         if (stamp <= 0) return;
-        float clampedHold = holdActive ? MathF.Max(0f, holdSeconds) : 0f;
+        float clampedHold = holdActive
+            ? MathF.Min(MathF.Max(0f, holdSeconds), MathF.Max(0f, PeakHoldSeconds))
+            : 0f;
         if (_flashes.TryGetValue(id, out var e) && e.Stamp == stamp)
         {
             e.Unseen = 0f;
-            if (!holdActive)
+            if (!holdActive && e.PeakHeld)
+            {
                 e.HoldLeft = 0f;
-            else if (refreshHold)
-                e.HoldLeft = MathF.Max(e.HoldLeft, clampedHold);
+                e.PeakHeld = false;
+                e.Left = MathF.Min(e.Left, Seconds * MathHelper.Clamp(PostPeakStepDown, 0f, 1f));
+            }
             _flashes[id] = e;
             return;
         }
-        _flashes[id] = new Entry { Stamp = stamp, Left = Seconds, HoldLeft = clampedHold };
+        _flashes[id] = new Entry
+        {
+            Stamp    = stamp,
+            Left     = Seconds,
+            HoldLeft = clampedHold,
+            PeakHeld = clampedHold > 0f,
+        };
     }
 
     // Decay every live flash. Real (rendered-frame) dt, not sim dt — the flash is a
     // render effect and should look the same whatever the sim is doing.
     public void Tick(float dt)
     {
-        if (_flashes.Count == 0) return;
+        if (_flashes.Count == 0 || dt <= 0f) return;
         _keys.Clear();
         foreach (var k in _flashes.Keys) _keys.Add(k);
+        float stepFrac = MathHelper.Clamp(PostPeakStepDown, 0f, 1f);
         foreach (var k in _keys)
         {
             var e = _flashes[k];
             if (e.HoldLeft > 0f)
             {
                 e.HoldLeft -= dt;
-                if (e.HoldLeft < 0f)
+                if (e.HoldLeft <= 0f)
                 {
-                    e.Left = MathF.Max(0f, e.Left + e.HoldLeft);
+                    float overflow = -e.HoldLeft;
                     e.HoldLeft = 0f;
+                    if (e.PeakHeld)
+                    {
+                        e.PeakHeld = false;
+                        e.Left = MathF.Max(0f, MathF.Min(e.Left, Seconds * stepFrac) - overflow);
+                    }
+                    else
+                    {
+                        e.Left = MathF.Max(0f, e.Left - overflow);
+                    }
                 }
             }
             else if (e.Left > 0f)
@@ -120,8 +154,14 @@ public sealed class HitFlashTracker
 // because both are IHittables with an EntityId — the same key the combat dedupe uses.
 public sealed class HitFlashSystem
 {
+    public const float ReducedFlashScale   = 0.45f;
+    public const float ReducedFlashPeakCap = 0.40f;
+
     private readonly HitFlashTracker _tracker = new();
     private int _lastSimFrame = -1;
+
+    // §7F accessibility toggle: gently caps hit-flash brightness when enabled.
+    public bool ReducedFlashes { get; set; }
 
     // Once per rendered frame, before drawing.
     public void Collect(Simulation sim, float dt)
@@ -160,6 +200,9 @@ public sealed class HitFlashSystem
         _tracker.Stamp(p.Id, c.LastHitFrame, holdActive: frozen, holdSeconds: hold, refreshHold: simAdvanced);
     }
 
-    public float Intensity(EntityId id)  => _tracker.Intensity(id);
-    public float Intensity(IHittable h)  => h == null ? 0f : _tracker.Intensity(h.Id);
+    public float Intensity(EntityId id) => ShapeIntensity(_tracker.Intensity(id));
+    public float Intensity(IHittable h) => h == null ? 0f : ShapeIntensity(_tracker.Intensity(h.Id));
+
+    private float ShapeIntensity(float raw)
+        => ReducedFlashes ? MathF.Min(raw * ReducedFlashScale, ReducedFlashPeakCap) : raw;
 }

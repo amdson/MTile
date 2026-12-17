@@ -17,6 +17,10 @@ namespace MTile;
 // puff, just keyed on a frame-equality check instead of a bool.
 public sealed class HitFeelSystem
 {
+    // §5B.1: place densest contact shards 0.9 player radii toward the incoming side
+    // (up from 0.6) so the victim's face/head stay readable and knockback direction pops.
+    public const float ContactRadiusOffset = 0.9f;
+
     private readonly ParticleSystem _particles;
     private readonly Camera _camera;
     // Players are keyed by player index (stable, small, non-recycled). Entities are
@@ -40,6 +44,28 @@ public sealed class HitFeelSystem
 
     private readonly Dictionary<EntityId, FreezeShakeState> _freezeShakes = new();
     private readonly List<EntityId> _freezeShakeKeys = new();
+    private readonly List<Vector2>  _frameBodyHits   = new();
+
+    private float _shakeScale = 1f;
+
+    // §7F settings hooks (render-only; defaults keep full §5 combat feedback):
+    //   ShakeScale     — 0..1 scalar for all camera shake trauma and micro-zoom punch.
+    //   ReducedFlashes — caps additive impact flash brightness & size gently.
+    public float ShakeScale
+    {
+        get => _shakeScale;
+        set => _shakeScale = float.IsFinite(value) ? MathHelper.Clamp(value, 0f, 1f) : 1f;
+    }
+
+    public bool ReducedFlashes { get; set; }
+
+    // World positions of body hits firing on the current rendered frame (used by
+    // Effects.PresentTileBreaks and TerrainStrike to attenuate nearby overlapping terrain
+    // flashes/plumes while leaving distant terrain breaks crisp).
+    public IReadOnlyList<Vector2> FrameBodyHits => _frameBodyHits;
+
+    public bool HasBodyHitNear(Vector2 pos, float radius = Effects.BodyOverlapRadius)
+        => Effects.IsNearAny(pos, _frameBodyHits, radius);
 
     // Sprite bursts ride the same edge-detect as the shake and particles. Optional:
     // null (no effect sheets loaded) leaves the particle cues alone.
@@ -51,8 +77,78 @@ public sealed class HitFeelSystem
         _camera    = camera;
     }
 
+    // Scaled camera shake / micro-zoom punch helpers so Game1 (KO, ChargedBlast) and
+    // HitFeelSystem all respect ShakeScale identically.
+    public void ShakeCamera(float trauma, Vector2 dir)
+    {
+        if (_camera == null || _shakeScale <= 0f || trauma <= 0f) return;
+        _camera.Shake(trauma * _shakeScale, dir);
+    }
+
+    public void ZoomPunchCamera(float amount)
+    {
+        if (_camera == null || _shakeScale <= 0f || amount <= 0f) return;
+        _camera.ZoomPunch(amount * _shakeScale);
+    }
+
+    // Read-only peek of pending new body-hit stamps for this frame (does not consume
+    // _lastHandledFrame/_lastHandledGeneration), so terrain presentation can attenuate
+    // overlapping flashes before body contact sparks layer on top in Collect().
+    public void CollectPendingBodyHits(Simulation sim)
+    {
+        _frameBodyHits.Clear();
+        if (sim == null) return;
+        PeekPlayerBodyHit(sim.Player, 0);
+        var secondaries = sim.SecondaryPlayers;
+        for (int i = 0; i < secondaries.Count; i++) PeekPlayerBodyHit(secondaries[i].Player, i + 1);
+        var entities = sim.Entities;
+        for (int i = 0; i < entities.Count; i++)
+        {
+            var e = entities[i];
+            if (e == null || e.HitGeneration <= 0) continue;
+            _lastHandledGeneration.TryGetValue(e.Id, out int last);
+            if (e.HitGeneration != last) _frameBodyHits.Add(e.Body.Position);
+        }
+    }
+
+    private void PeekPlayerBodyHit(PlayerCharacter p, int index)
+    {
+        var c = p?.Combat;
+        if (c == null || c.LastHitFrame <= 0) return;
+        _lastHandledFrame.TryGetValue(index, out int last);
+        if (c.LastHitFrame != last) _frameBodyHits.Add(p.Body.Position);
+    }
+
+    // §5B.1: contact point on the struck (incoming) side of the victim.
+    public static Vector2 ImpactContactPoint(Vector2 bodyPos, Vector2 knockbackDir)
+    {
+        if (knockbackDir.LengthSquared() <= 1e-4f) return bodyPos;
+        var normDir = Vector2.Normalize(knockbackDir);
+        return bodyPos - normDir * (PlayerCharacter.Radius * ContactRadiusOffset);
+    }
+
+    // §5B.1: compact impact sprite scales per hitstop tier so heavy and sweet-spot bursts
+    // punch cleanly on the incoming side without burying the character's head.
+    public static float ImpactSpriteScale(float t, float hitstopSeconds, bool wasSweet)
+    {
+        float nt = MathHelper.Clamp(t, 0f, 1f);
+        bool isSweet    = wasSweet || hitstopSeconds >= 0.22f;
+        bool isHeavy    = !isSweet && hitstopSeconds >= 0.165f;
+        bool isFinisher = !isSweet && !isHeavy && hitstopSeconds >= 0.115f;
+        bool isMid      = !isSweet && !isHeavy && !isFinisher && hitstopSeconds >= 0.068f;
+        bool isPoke     = !isSweet && !isHeavy && !isFinisher && !isMid && hitstopSeconds > 0f;
+
+        if (isSweet)    return 0.64f + 0.15f * nt;
+        if (isHeavy)    return 0.52f + 0.20f * nt;
+        if (isFinisher) return 0.48f + 0.15f * nt;
+        if (isMid)      return 0.78f + 0.16f * nt;
+        if (isPoke)     return 0.68f + 0.14f * nt;
+        return 0.64f + 0.14f * nt;
+    }
+
     public void Collect(Simulation sim, float dt = Simulation.FixedDt)
     {
+        _frameBodyHits.Clear();
         TickFreezeShakes(dt);
         if (sim == null)
         {
@@ -151,6 +247,7 @@ public sealed class HitFeelSystem
         float t   = MathHelper.Min(c.LastHitImpulse / 675f, 1f);
         var   pos = p.Body.Position;
 
+        _frameBodyHits.Add(pos);
         React(pos, c.LastHitDir, t, c.LastHitStopSeconds, c.LastHitWasSweet);
         if (c.HitstopActive)
         {
@@ -176,9 +273,9 @@ public sealed class HitFeelSystem
         var dir = c.LastParryDir;
         var pos = p.Body.Position + dir * PlayerCharacter.Radius;
 
-        _camera.Shake(c.LastParryCharged ? 0.55f : 0.42f, -dir);
-        _camera.ZoomPunch(c.LastParryCharged ? 0.045f : 0.025f);
-        Effects.ShieldHit(_particles, pos, dir, c.LastParryCharged);
+        ShakeCamera(c.LastParryCharged ? 0.55f : 0.42f, -dir);
+        ZoomPunchCamera(c.LastParryCharged ? 0.045f : 0.025f);
+        Effects.ShieldHit(_particles, pos, dir, c.LastParryCharged, reducedFlashes: ReducedFlashes);
         if (c.LastParryCharged)
             Vfx?.Spawn("parry", pos, dir, 1.3f, Color.Cyan);
         else
@@ -201,8 +298,8 @@ public sealed class HitFeelSystem
         if (c.LastBlockLeak <= 0f)
         {
             // Clean held block: shield held, small directional kick + bronze sparks.
-            _camera.Shake(0.22f, -dir);
-            Effects.ShieldHit(_particles, pos, dir, charged: false);
+            ShakeCamera(0.22f, -dir);
+            Effects.ShieldHit(_particles, pos, dir, charged: false, reducedFlashes: ReducedFlashes);
             Vfx?.Spawn("guard_block", pos, dir, 1.0f);
             if (c.HitstopActive)
                 StartFreezeShake(p.Id, -dir, CombatState.GuardBlockHitstopSeconds, ampOverride: 1.1f);
@@ -210,7 +307,7 @@ public sealed class HitFeelSystem
         else
         {
             // Guard break: heavy directional kick + shatter VFX.
-            _camera.Shake(0.45f, -dir);
+            ShakeCamera(0.45f, -dir);
             Effects.GuardSpark(_particles, pos, dir, charged: false);
             Vfx?.Spawn("guard_break", pos, dir, 0.9f + 0.3f * c.LastBlockLeak);
         }
@@ -230,13 +327,13 @@ public sealed class HitFeelSystem
         var dir = c.LastArmorHitDir.LengthSquared() > 1e-4f
             ? Vector2.Normalize(c.LastArmorHitDir)
             : new Vector2(-p.Facing, 0f);
-        var contact = p.Body.Position - dir * (PlayerCharacter.Radius * 0.6f);
+        var contact = ImpactContactPoint(p.Body.Position, dir);
 
-        _camera.Shake(0.22f, dir);
+        ShakeCamera(0.22f, dir);
         Effects.HitSpark(_particles, contact, dir, count: 7,
                          startColor: new Color(230, 185, 115),
                          endColor:   new Color(140, 85, 35, 0));
-        Effects.Flash(_particles, contact, 16f, new Color(215, 165, 95), 0.06f);
+        EmitContactFlash(contact, 16f, new Color(215, 165, 95), 0.06f);
         Vfx?.Spawn("armor_hit", contact, dir, 1.0f);
         if (c.HitstopActive)
             StartFreezeShake(p.Id, dir, Simulation.FixedDt * 2f, ampOverride: 1.2f);
@@ -255,9 +352,17 @@ public sealed class HitFeelSystem
         _lastHandledGeneration[e.Id] = e.HitGeneration;
 
         float t = MathHelper.Min(e.LastHitImpulse / 675f, 1f);
+        _frameBodyHits.Add(e.Body.Position);
         React(e.Body.Position, e.LastHitDir, t, e.LastHitStopSeconds, wasSweet: false);
         if (e.LastHitStopSeconds > 0f)
             StartFreezeShake(e.Id, e.LastHitDir, e.LastHitStopSeconds);
+    }
+
+    private void EmitContactFlash(Vector2 pos, float size, Color color, float life)
+    {
+        float scaledSize = ReducedFlashes ? size * 0.65f : size;
+        float gain       = ReducedFlashes ? 0.45f : 1f;
+        Effects.Flash(_particles, pos, scaledSize, color, life, intensity: gain);
     }
 
     // Smooth 4-tier (+ sweet-spot) reaction scaling across the body-damage hitstop ladder:
@@ -279,67 +384,71 @@ public sealed class HitFeelSystem
 
         if (isSweet)
         {
-            _camera.Shake(0.85f, normDir);
-            _camera.ZoomPunch(0.05f);
+            ShakeCamera(0.85f, normDir);
+            ZoomPunchCamera(0.05f);
         }
         else if (isHeavy)
         {
-            _camera.Shake(0.68f, normDir);
-            _camera.ZoomPunch(0.035f);
+            ShakeCamera(0.68f, normDir);
+            ZoomPunchCamera(0.035f);
         }
         else if (isFinisher)
         {
-            _camera.Shake(0.50f, normDir);
-            _camera.ZoomPunch(0.02f);
+            ShakeCamera(0.50f, normDir);
+            ZoomPunchCamera(0.02f);
         }
         else if (isMid)
         {
-            _camera.Shake(0.32f, normDir);
+            ShakeCamera(0.32f, normDir);
         }
         else if (isPoke)
         {
-            _camera.Shake(0.18f + 0.07f * t, normDir);
+            ShakeCamera(0.18f + 0.07f * t, normDir);
         }
 
         if (hasDir)
         {
             Effects.KnockbackCue(_particles, pos, normDir, t);
             // Contact sits on the struck side of the body — `dir` points away from the
-            // attacker, so step back against it.
-            var contact = pos - normDir * (PlayerCharacter.Radius * 0.6f);
+            // attacker, so step back 0.9 player radii against it to keep the head clear (§5B.1).
+            var contact = ImpactContactPoint(pos, normDir);
+            float spriteScale = ImpactSpriteScale(t, hitstopSeconds, wasSweet);
             if (isSweet)
             {
-                Effects.HeavyHit(_particles, contact, normDir, MathF.Max(t, 0.90f));
-                Vfx?.Spawn("body_hit_sweet", contact, normDir, 1.15f + 0.15f * t);
+                Effects.HeavyHit(_particles, contact, normDir, MathF.Max(t, 0.90f), reducedFlashes: ReducedFlashes);
+                Vfx?.Spawn("body_hit_sweet", contact, normDir, spriteScale);
             }
             else if (isHeavy)
             {
-                Effects.HeavyHit(_particles, contact, normDir, MathF.Max(t, 0.70f));
-                Vfx?.Spawn("body_hit_heavy", contact, normDir, 1.00f + 0.20f * t);
+                Effects.HeavyHit(_particles, contact, normDir, MathF.Max(t, 0.70f), reducedFlashes: ReducedFlashes);
+                Vfx?.Spawn("body_hit_heavy", contact, normDir, spriteScale);
             }
             else if (isFinisher)
             {
-                Effects.HeavyHit(_particles, contact, normDir, MathF.Max(t * 0.65f, 0.40f));
-                Vfx?.Spawn("body_hit_heavy", contact, normDir, 0.90f + 0.15f * t);
+                Effects.HeavyHit(_particles, contact, normDir, MathF.Max(t * 0.65f, 0.40f), reducedFlashes: ReducedFlashes);
+                Vfx?.Spawn("body_hit_heavy", contact, normDir, spriteScale);
             }
             else if (isMid)
             {
-                Effects.HitSpark(_particles, contact, normDir, count: 6 + (int)(5f * t));
-                Effects.Flash(_particles, contact, 22f + 12f * t, new Color(255, 232, 180), 0.08f);
+                Effects.ContactChips(_particles, contact, normDir, new Color(255, 240, 200), new Color(56, 44, 36, 0), count: 3);
+                Effects.HitSpark(_particles, contact, normDir, count: 5 + (int)(4f * t));
+                EmitContactFlash(contact, 19f + 10f * t, new Color(255, 232, 180), 0.075f);
                 Effects.Embers(_particles, contact, normDir, new Color(255, 200, 110), 3);
-                Vfx?.Spawn("body_hit", contact, normDir, 0.95f + 0.20f * t);
+                Vfx?.Spawn("body_hit", contact, normDir, spriteScale);
             }
             else if (isPoke)
             {
-                Effects.HitSpark(_particles, contact, normDir, count: 4 + (int)(4f * t));
-                Effects.Flash(_particles, contact, 16f + 10f * t, new Color(255, 238, 195), 0.065f);
-                Vfx?.Spawn("body_hit", contact, normDir, 0.80f + 0.20f * t);
+                Effects.ContactChips(_particles, contact, normDir, new Color(255, 242, 208), new Color(56, 44, 36, 0), count: 2);
+                Effects.HitSpark(_particles, contact, normDir, count: 3 + (int)(3f * t));
+                EmitContactFlash(contact, 14f + 8f * t, new Color(255, 238, 195), 0.06f);
+                Vfx?.Spawn("body_hit", contact, normDir, spriteScale);
             }
             else
             {
-                Effects.HitSpark(_particles, contact, normDir, count: 3 + (int)(4f * t));
-                Effects.Flash(_particles, contact, 14f + 10f * t, new Color(255, 235, 190), 0.06f);
-                Vfx?.Spawn("body_hit", contact, normDir, 0.75f + 0.20f * t);
+                Effects.ContactChips(_particles, contact, normDir, new Color(255, 240, 204), new Color(56, 44, 36, 0), count: 2);
+                Effects.HitSpark(_particles, contact, normDir, count: 3 + (int)(3f * t));
+                EmitContactFlash(contact, 13f + 8f * t, new Color(255, 235, 190), 0.055f);
+                Vfx?.Spawn("body_hit", contact, normDir, spriteScale);
             }
         }
     }
