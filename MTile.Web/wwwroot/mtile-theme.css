@@ -1,6 +1,8 @@
 /* MTile website theme: loading screen, menu, and in-match overlays.
    Colours are Drawing/UiPalette.cs under the same names; use the variables, never a raw
-   hex below :root. Design: Plans/GAMEPLAY_VISUAL_POLISH.md section 7. */
+   hex below :root. The look is a 2002-2004 PC game: wooden window frame, bevelled buttons that
+   push in, sunken cream text boxes, small Verdana, hard one-pixel shadows, flat colours,
+   slightly rounded corners. No gradients, no blur, no fades on controls. Design: Plans/GAMEPLAY_VISUAL_POLISH.md section 7. */
 :root {
     --ink-900: #1B1512;      /* page; text on honey */
     --ink-800: #2A211B;      /* panels */
@@ -18,9 +20,23 @@
     --moss: #A9BF7A;
     --veil: rgba(27, 21, 18, 0.72);
     --glass: rgba(27, 21, 18, 0.78);   /* = UiPalette.Panel */
-    --r: 4px;
-    --font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    /* Bevels: light from the top left. Raised = hi then lo; sunken = the reverse. */
+    --bevel-hi: rgba(255, 236, 190, 0.34);
+    --bevel-lo: rgba(0, 0, 0, 0.48);
+    --raised: inset 1px 1px 0 var(--bevel-hi), inset -1px -1px 0 var(--bevel-lo);
+    --pushed: inset 2px 2px 0 var(--bevel-lo), inset -1px -1px 0 var(--bevel-hi);
+    --sunken: inset 1px 1px 0 var(--bevel-lo), 1px 1px 0 var(--bevel-hi);
+    --face: #453529;          /* buttons */
+    --face-hi: #574333;
+    --gold: var(--honey);          /* primary */
+    --gold-hi: var(--honey-hi);
+    --r: 5px;                /* controls */
+    --r-lg: 18px;            /* windows; minus the 12px frame = 6px on the inset */
+    --wood: url("Assets/Tiles/wood.png");
+    --paper: #F0E5C6;        /* text boxes; write on it in ink */
+    --font: Verdana, "DejaVu Sans", Geneva, Tahoma, sans-serif;
+    --title: "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+    --mono: "Courier New", Courier, monospace;
 }
 
 html, body {
@@ -29,18 +45,25 @@ html, body {
 }
 #canvasHolder { user-select: none; -webkit-user-select: none; }
 
+/* ── corners ── */
+.mtile-btn, .mtile-menu-item, .mtile-stage, .mtile-select, .mtile-textin, .mtile-codein, .mtile-blob, .mtile-rooms,
+.mtile-panel h2, .mtile-banner, .mtile-banner-btn, .mtile-hud-pill, .mtile-hud-btn, .mtile-warmup, .mtile-rank { border-radius: var(--r); }
+.mtile-rooms { overflow: hidden; }
+.mtile-tag, .mtile-ctrl-row kbd, .mtile-panel input[type=checkbox] { border-radius: 3px; }
+.mtile-dot { border-radius: 50%; }
+
 /* ── loading ── */
 #loading {
     position: fixed; inset: 0; display: flex; flex-direction: column;
     align-items: center; justify-content: center; gap: 0.75rem;
     background: var(--ink-900); color: var(--linen); font-family: var(--font);
 }
-.mtile-boot-title { font-size: 2.6rem; font-weight: 800; letter-spacing: 0.14em; }
-.mtile-boot-sub { font-size: 0.9rem; color: var(--linen-dim); }
+.mtile-boot-title { font: 700 48px/1 var(--title); letter-spacing: 3px; color: var(--honey-hi); text-shadow: 2px 2px 0 #000; }
+.mtile-boot-sub { font-size: 12px; color: var(--linen-dim); }
 #blazor-error-ui {
     display: none; position: fixed; bottom: 0; left: 0; right: 0; z-index: 100;
     background: var(--ink-800); color: var(--madder-hi); border-top: 2px solid var(--madder);
-    padding: 0.85rem 1.2rem; font: 0.9rem var(--font);
+    padding: 10px 16px; font: 12px var(--font);
 }
 #blazor-error-ui a { color: var(--honey); margin-left: 0.75rem; }
 
@@ -63,168 +86,219 @@ html, body {
     position: fixed; inset: 0; z-index: 10; box-sizing: border-box; overflow-y: auto;
     display: flex; align-items: flex-start; justify-content: flex-start;
     padding: 2rem clamp(1rem, 7vw, 7rem);
-    background: radial-gradient(circle at 24% 12%, #2F251E 0%, var(--ink-900) 62%);
-    color: var(--linen); font-family: var(--font);
+    color: var(--linen); font: 12px/1.5 var(--font);
 }
-/* A dim line of the game's own trees. Never behind text: the panel is opaque. */
+/* Behind the menu: a picture of the `menu` stage, with the rabbit's idle looping on top. The
+   numbers come from MTile.Web/smoke/menu_scene.py, which takes both images. The shot fills the
+   height, and the tree stays 76% across (over the middle on tall screens). */
+.mtile-lobby {
+    --scene-aspect: 2.3704; --scene-tree: 0.76; --tree-at: 76vw;
+    --rabbit-x: 0.83659; --rabbit-y: 0.47531; --rabbit-w: 0.03841; --rabbit-h: 0.20139;
+    --scene-w: max(100vw, 100vh * var(--scene-aspect));
+    --scene-h: calc(var(--scene-w) / var(--scene-aspect));
+    --scene-left: calc(var(--tree-at) - var(--scene-w) * var(--scene-tree));
+    --scene-top: calc((100vh - var(--scene-h)) / 2);
+    background: var(--ink-900);
+}
+@media (orientation: portrait) { .mtile-lobby { --tree-at: 50vw; } }
+.mtile-lobby::before, .mtile-lobby::after { content: ""; position: fixed; z-index: -1; pointer-events: none; background: 0 0 / 100% 100% no-repeat; }
 .mtile-lobby::before {
-    content: ""; position: fixed; left: 0; right: 0; bottom: 0; height: min(62vh, 560px); z-index: -1;
-    background: url("Assets/trees_small/tree.png") right 6vw bottom / auto 100% no-repeat;
-    filter: sepia(0.5) brightness(0.55); opacity: 0.5; pointer-events: none;
+    left: var(--scene-left); top: var(--scene-top); width: var(--scene-w); height: var(--scene-h);
+    background-image: url("menu-scene.webp");
 }
-@media (max-width: 820px) { .mtile-lobby::before { display: none; } }
-.mtile-panel { width: min(31rem, 100%); margin: auto 0; box-sizing: border-box; }
-.mtile-panel-wide { width: min(46rem, 100%); }
-.mtile-lobby > .mtile-panel {
-    background: var(--ink-800); border: 2px solid var(--ink-700); border-radius: var(--r); padding: 1.4rem 1.6rem 1.5rem;
+.mtile-lobby::after {
+    left: calc(var(--scene-left) + var(--scene-w) * var(--rabbit-x)); top: calc(var(--scene-top) + var(--scene-h) * var(--rabbit-y));
+    width: calc(var(--scene-w) * var(--rabbit-w)); height: calc(var(--scene-h) * var(--rabbit-h));
+    background-image: url("menu-rabbit.webp");
 }
-.mtile-panel h1 { margin: 0; font-size: 2.6rem; line-height: 1; font-weight: 800; letter-spacing: 0.14em; }
+@media (prefers-reduced-motion: reduce) { .mtile-lobby::after { display: none; } }
+.mtile-panel { width: min(400px, 100%); margin: auto 0; box-sizing: border-box; }
+.mtile-panel-wide { width: min(660px, 100%); }
+/* The window: a frame of the game's own wood around a dark inset. The linear-gradient is one
+   flat colour; CSS only lets an image layer stop at the inner edge. */
+.mtile-lobby > .mtile-panel, .mtile-overlay-panel {
+    border: 12px solid transparent; padding: 14px 16px 16px;
+    border-radius: var(--r-lg);
+    background: linear-gradient(var(--ink-800), var(--ink-800)) padding-box, var(--wood) 0 0 / 256px border-box;
+    box-shadow: inset 2px 2px 0 #000, inset -1px -1px 0 var(--line), 0 0 0 1px var(--line-strong), 0 0 0 3px #000, 7px 7px 0 rgba(0, 0, 0, 0.45);
+}
+.mtile-panel h1 {
+    margin: 0; font: 700 46px/1 var(--title); letter-spacing: 3px;
+    color: var(--honey-hi); text-shadow: 1px 1px 0 #000, 2px 2px 0 #000, 3px 3px 0 var(--madder);
+}
 /* Blazor focuses the heading on load for screen readers; it isn't a control. */
 .mtile-lobby h1:focus { outline: none; }
-.mtile-header { margin-bottom: 1.1rem; }
-.mtile-panel h2 { margin: 0 0 0.7rem; font-size: 1.3rem; font-weight: 700; }
-.mtile-panel h2::after { content: ""; display: block; width: 2.2rem; height: 2px; margin-top: 0.35rem; background: var(--honey); }
-.mtile-panel h3 { margin: 0 0 0.4rem; font-size: 0.95rem; font-weight: 700; }
-.mtile-page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
+.mtile-header { margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid #000; box-shadow: 0 1px 0 var(--line); }
+.mtile-panel h2 {
+    margin: 0 0 12px; padding: 4px 8px; font: 700 13px/1.4 var(--font); color: var(--honey-hi); text-shadow: 1px 1px 0 #000;
+    background: var(--ink-700); border: 1px solid #000; box-shadow: var(--raised);
+}
+.mtile-panel h3 { margin: 14px 0 6px; font-size: 12px; font-weight: 700; color: var(--honey-hi); }
+.mtile-page-head { display: flex; align-items: flex-start; gap: 8px; }
+.mtile-page-head h2 { flex: 1; }
 
-.mtile-menu { display: flex; flex-direction: column; gap: 0.45rem; }
+.mtile-menu { display: flex; flex-direction: column; gap: 5px; }
 .mtile-menu-item {
-    display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; width: 100%; box-sizing: border-box;
-    text-align: left; background: var(--ink-700); color: var(--linen);
-    border: 2px solid var(--line-strong); border-radius: var(--r);
-    padding: 0.75rem 1rem; font: 700 1.1rem/1.2 var(--font); cursor: pointer;
+    display: flex; align-items: baseline; justify-content: space-between; gap: 12px; width: 100%; box-sizing: border-box;
+    text-align: left; background: var(--face); color: var(--linen); border: 1px solid #000; box-shadow: var(--raised);
+    padding: 8px 12px; font: 700 13px/1.3 var(--font); text-shadow: 1px 1px 0 #000; cursor: pointer;
 }
-.mtile-menu-item small { font: 400 0.84rem var(--font); color: var(--linen-dim); }
-.mtile-menu-item:hover { border-color: var(--honey); }
-.mtile-menu-item-main { background: var(--honey); border-color: var(--honey); color: var(--ink-900); font-size: 1.3rem; padding: 0.95rem 1rem; }
+.mtile-menu-item small { font: 400 11px var(--font); color: var(--linen-dim); }
+.mtile-menu-item:hover { background: var(--face-hi); color: var(--honey-hi); }
+.mtile-menu-item-main { background: var(--gold); color: var(--ink-900); font-size: 16px; padding: 11px 12px; text-shadow: 1px 1px 0 var(--bevel-hi); }
 .mtile-menu-item-main small { color: var(--ink-900); }
-.mtile-menu-item-main:hover { background: var(--honey-hi); border-color: var(--honey-hi); }
-
-/* Focus: honey ring with an ink gap, so it shows on the honey button too. */
-.mtile-lobby :focus-visible, .mtile-overlay :focus-visible, .mtile-hud-btn:focus-visible {
-    outline: 2px solid var(--honey); outline-offset: 3px;
+.mtile-menu-item-main:hover { background: var(--gold-hi); color: var(--ink-900); }
+.mtile-menu-item:active, .mtile-btn:active:not(:disabled), .mtile-stage:active, .mtile-banner-btn:active, .mtile-hud-btn:active {
+    box-shadow: var(--pushed); transform: translate(1px, 1px);
 }
+
+/* Focus: the dotted inner box of the period, plus a honey edge so it can't be missed. */
+.mtile-lobby :focus-visible, .mtile-overlay :focus-visible, .mtile-hud-btn:focus-visible {
+    outline: 2px solid var(--honey-hi); outline-offset: 1px;
+}
+.mtile-menu-item:focus-visible { outline: 1px dotted currentColor; outline-offset: -5px; border-color: var(--honey-hi); box-shadow: 0 0 0 1px var(--honey-hi), var(--raised); }
 
 /* ── controls ── */
 .mtile-btn {
-    display: inline-flex; align-items: center; gap: 0.4rem; text-decoration: none; cursor: pointer;
-    background: var(--ink-700); color: var(--linen); border: 2px solid var(--line-strong); border-radius: var(--r);
-    padding: 0.5rem 1.05rem; font: 600 0.95rem/1.2 var(--font);
+    display: inline-flex; align-items: center; gap: 5px; text-decoration: none; cursor: pointer;
+    background: var(--face); color: var(--linen); border: 1px solid #000; box-shadow: var(--raised);
+    padding: 5px 13px; font: 700 12px/1.4 var(--font); text-shadow: 1px 1px 0 #000;
 }
-.mtile-btn:hover { border-color: var(--honey); }
-.mtile-btn:disabled { opacity: 0.55; cursor: default; border-color: var(--line); }
-.mtile-btn-primary { background: var(--honey); border-color: var(--honey); color: var(--ink-900); }
-.mtile-btn-primary:hover { background: var(--honey-hi); border-color: var(--honey-hi); }
-.mtile-btn-quiet { background: transparent; border-color: transparent; color: var(--linen-dim); }
-.mtile-btn-quiet:hover { border-color: transparent; color: var(--linen); text-decoration: underline; }
-.mtile-btn-danger { background: var(--ink-800); border-color: var(--madder); color: var(--madder-hi); }
-.mtile-btn-danger:hover { border-color: var(--madder-hi); }
-.mtile-btn-sm { padding: 0.32rem 0.75rem; font-size: 0.85rem; }
+.mtile-btn:hover { background: var(--face-hi); color: var(--honey-hi); }
+.mtile-btn:disabled { opacity: 0.55; cursor: default; background: var(--face); color: var(--linen-dim); }
+.mtile-btn-primary { background: var(--gold); color: var(--ink-900); text-shadow: 1px 1px 0 var(--bevel-hi); }
+.mtile-btn-primary:hover { background: var(--gold-hi); color: var(--ink-900); }
+.mtile-btn-primary:disabled { background: var(--gold); color: var(--ink-900); }
+/* Quiet buttons are plain underlined links. */
+.mtile-btn-quiet, .mtile-btn-quiet:hover, .mtile-btn-quiet:active:not(:disabled) { background: none; border-color: transparent; box-shadow: none; text-decoration: underline; font-weight: 400; }
+.mtile-btn-quiet { color: var(--honey-hi); }
+.mtile-btn-quiet:hover { color: var(--paper); }
+.mtile-btn-danger { color: var(--madder-hi); }
+.mtile-btn-danger:hover { color: var(--madder-hi); }
+.mtile-btn-sm { padding: 3px 9px; font-size: 11px; }
 
 .mtile-select, .mtile-textin, .mtile-codein, .mtile-blob {
-    background: var(--ink-900); color: var(--linen); border: 2px solid var(--line-strong); border-radius: var(--r);
-    padding: 0.4rem 0.6rem; font: inherit; box-sizing: border-box;
+    background: var(--paper); color: var(--ink-900); border: 1px solid #000; box-shadow: var(--sunken), inset 2px 2px 0 rgba(0, 0, 0, 0.16);
+    padding: 4px 6px; font: 12px var(--font); box-sizing: border-box;
 }
-.mtile-textin { width: 12rem; }
-.mtile-codein { width: min(13rem, 100%); text-transform: uppercase; font-family: var(--mono); font-size: 1.15rem; letter-spacing: 0.18em; }
-.mtile-codein::placeholder { color: var(--linen-dim); opacity: 0.7; }
-.mtile-blob { width: 100%; height: 6.5rem; resize: vertical; font-family: var(--mono); font-size: 0.75rem; word-break: break-all; }
-.mtile-lobby input[type=checkbox], .mtile-lobby input[type=range],
-.mtile-overlay input[type=checkbox], .mtile-overlay input[type=range] { accent-color: var(--honey); }
+.mtile-textin { width: 170px; }
+.mtile-codein { width: min(170px, 100%); text-transform: uppercase; font: 700 15px var(--mono); letter-spacing: 2px; }
+.mtile-codein::placeholder { color: var(--line); opacity: 1; text-transform: none; }
+.mtile-blob { width: 100%; height: 100px; resize: vertical; font: 11px var(--mono); word-break: break-all; }
 
-.mtile-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.55rem; margin: 0.8rem 0 0.2rem; }
-.mtile-row-tight { margin: 0.25rem 0 0; }
-.mtile-hint { margin: 0.5rem 0; font-size: 0.9rem; line-height: 1.45; color: var(--linen-dim); }
-.mtile-muted { font-size: 0.86rem; color: var(--linen-dim); }
+.mtile-panel input[type=checkbox] {
+    appearance: none; -webkit-appearance: none; flex: 0 0 auto; width: 15px; height: 15px; margin: 0; position: relative;
+    background: var(--paper); border: 1px solid #000; box-shadow: var(--sunken); cursor: pointer;
+}
+.mtile-panel input[type=checkbox]:checked::before {
+    content: ""; position: absolute; left: 4px; top: 0; width: 3px; height: 8px;
+    border: solid var(--ink-900); border-width: 0 2px 2px 0; transform: rotate(42deg);
+}
+.mtile-panel input[type=range] { appearance: none; -webkit-appearance: none; height: 20px; margin: 0; background: none; cursor: pointer; }
+.mtile-panel input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: #000; box-shadow: var(--sunken); }
+.mtile-panel input[type=range]::-moz-range-track { height: 6px; border-radius: 3px; background: #000; box-shadow: var(--sunken); }
+.mtile-panel input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 11px; height: 20px; margin-top: -7px; background: var(--gold); border: 1px solid #000; border-radius: 3px; box-shadow: var(--raised);
+}
+.mtile-panel input[type=range]::-moz-range-thumb {
+    width: 9px; height: 18px; background: var(--gold); border: 1px solid #000; border-radius: 3px; box-shadow: var(--raised);
+}
+
+.mtile-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0 2px; }
+.mtile-row-tight { margin: 3px 0 0; }
+.mtile-hint { margin: 8px 0; font-size: 12px; line-height: 1.5; color: var(--linen-dim); }
+.mtile-muted { font-size: 11px; color: var(--linen-dim); }
 .mtile-good { color: var(--moss); }
 .mtile-bad, .mtile-panel h2.mtile-bad { color: var(--madder-hi); }
-.mtile-option { display: flex; align-items: center; gap: 0.7rem; margin: 0.7rem 0; font-size: 0.95rem; }
-.mtile-option > span:first-child { min-width: 8.5rem; }
-.mtile-option input[type=range] { flex: 1 1 8rem; max-width: 16rem; }
-.mtile-sep { border: 0; border-top: 1px solid var(--line); margin: 1.1rem 0; }
-.mtile-panel details { margin-top: 1rem; border-top: 1px solid var(--line); padding-top: 0.8rem; }
-.mtile-panel summary { cursor: pointer; color: var(--linen-dim); font-size: 0.9rem; }
+.mtile-option { display: flex; align-items: center; gap: 10px; margin: 9px 0; font-size: 12px; }
+.mtile-option > span:first-child { min-width: 112px; }
+.mtile-option input[type=range] { flex: 1 1 100px; max-width: 200px; min-width: 0; }
+.mtile-sep { border: 0; border-top: 1px solid #000; box-shadow: 0 1px 0 var(--line); margin: 14px 0; }
+.mtile-panel details { margin-top: 14px; border-top: 1px solid #000; box-shadow: inset 0 1px 0 var(--line); padding-top: 10px; }
+.mtile-panel summary { cursor: pointer; color: var(--honey-hi); font-size: 11px; text-decoration: underline; }
+
+/* Scrollbars with square bevelled thumbs (WebKit/Chromium; others keep their own, recoloured). */
+@supports not selector(::-webkit-scrollbar) { .mtile-lobby, .mtile-overlay { scrollbar-color: var(--line-strong) var(--ink-900); } }
+.mtile-lobby::-webkit-scrollbar, .mtile-overlay::-webkit-scrollbar, .mtile-panel ::-webkit-scrollbar { width: 16px; background: var(--ink-900); }
+.mtile-lobby::-webkit-scrollbar-thumb, .mtile-overlay::-webkit-scrollbar-thumb, .mtile-panel ::-webkit-scrollbar-thumb { background: var(--line); border: 1px solid #000; box-shadow: var(--raised); }
 
 /* ── account line ── */
-.mtile-account { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.8rem; margin: 0 0 1rem; font-size: 0.95rem; }
-.mtile-account-more { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+.mtile-account { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0 0 12px; font-size: 12px; }
+.mtile-account-more { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .mtile-account-more .mtile-btn-danger { margin-left: auto; }
-.mtile-account-form { flex-basis: 100%; display: flex; flex-direction: column; gap: 0.25rem; }
+.mtile-account-form { flex-basis: 100%; display: flex; flex-direction: column; gap: 3px; }
 .mtile-account .mtile-error-inline { flex-basis: 100%; }
 
 /* ── stages and rooms ── */
-.mtile-stages { display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: 0.5rem; margin-top: 0.8rem; }
+.mtile-stages { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 5px; margin-top: 10px; }
 .mtile-stage {
-    text-align: left; background: var(--ink-700); color: var(--linen); cursor: pointer; font: inherit;
-    border: 2px solid var(--line-strong); border-radius: var(--r); padding: 0.6rem 0.75rem;
+    text-align: left; background: var(--ink-700); color: var(--linen); cursor: pointer; font: 12px/1.4 var(--font);
+    border: 1px solid #000; box-shadow: var(--raised); padding: 6px 9px;
 }
-.mtile-stage:hover, .mtile-stage-on { border-color: var(--honey); }
-.mtile-stage-top { display: flex; align-items: center; justify-content: space-between; gap: 0.4rem; }
-.mtile-stage-name { font-weight: 700; }
-.mtile-stage-desc { margin-top: 0.2rem; font-size: 0.82rem; color: var(--linen-dim); }
-.mtile-stageline { margin: 0 0 0.7rem; }
+.mtile-stage:hover { background: var(--face-hi); }
+.mtile-stage-on { border-color: var(--honey-hi); }
+.mtile-stage-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.mtile-stage-name { font-weight: 700; color: var(--honey-hi); text-shadow: 1px 1px 0 #000; }
+.mtile-stage-desc { margin-top: 2px; font-size: 11px; color: var(--linen); }
+.mtile-stageline { margin: 0 0 10px; }
 
-.mtile-tag {
-    font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; white-space: nowrap;
-    border: 1px solid currentColor; border-radius: var(--r); padding: 0.06rem 0.35rem; color: var(--linen);
-}
+.mtile-tag { font-size: 10px; font-weight: 700; white-space: nowrap; border: 1px solid currentColor; padding: 0 4px; color: var(--linen); }
 .mtile-tag-duel { color: var(--madder-hi); }
 .mtile-tag-coop { color: var(--moss); }
 
-.mtile-rooms { border: 2px solid var(--ink-700); border-radius: var(--r); margin: 0.9rem 0; min-height: 7.5rem; }
-.mtile-room { display: flex; align-items: center; gap: 0.8rem; padding: 0.55rem 0.8rem; border-bottom: 1px solid var(--ink-700); }
-.mtile-room:last-child { border-bottom: 0; }
+/* The room list is a sunken list box with striped rows. */
+.mtile-rooms { background: var(--ink-900); border: 1px solid #000; box-shadow: var(--sunken); margin: 12px 0; min-height: 120px; }
+.mtile-room { display: flex; align-items: center; gap: 10px; padding: 4px 8px; }
+.mtile-room:nth-child(even) { background: var(--ink-800); }
+.mtile-room:hover { background: var(--ink-700); }
 .mtile-room-name { font-weight: 700; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mtile-rooms-empty { display: flex; align-items: center; justify-content: center; min-height: 7.5rem; color: var(--linen-dim); }
+.mtile-rooms-empty { display: flex; align-items: center; justify-content: center; min-height: 120px; color: var(--linen-dim); }
 
 /* ── messages ── */
 .mtile-card-error { border-left: 3px solid var(--madder); padding-left: 1rem; }
 .mtile-error, .mtile-error-inline { color: var(--madder-hi); }
-.mtile-error { white-space: pre-wrap; word-break: break-word; max-height: 40vh; overflow: auto; font: 0.9rem/1.45 var(--font); margin: 0.5rem 0; }
-.mtile-error-inline { margin: 0.7rem 0 0; padding-left: 0.7rem; border-left: 3px solid var(--madder); font-size: 0.9rem; }
-.mtile-code { font: 700 2.6rem/1.15 var(--mono); letter-spacing: 0.32em; color: var(--honey); margin: 0.3rem 0 0.5rem; user-select: all; }
+.mtile-error { white-space: pre-wrap; word-break: break-word; max-height: 40vh; overflow: auto; font: 12px/1.45 var(--font); margin: 8px 0; }
+.mtile-error-inline { margin: 0.7rem 0 0; padding-left: 0.7rem; border-left: 3px solid var(--madder); font-size: 12px; }
+.mtile-code { font: 700 38px/1.15 var(--mono); letter-spacing: 8px; text-shadow: 2px 2px 0 #000; color: var(--honey); margin: 0.3rem 0 0.5rem; user-select: all; }
 .mtile-spinner-row { display: flex; align-items: center; gap: 0.6rem; margin: 0.6rem 0; }
-.mtile-qm-found { font-size: 1.1rem; margin: 0.4rem 0; }
-.mtile-qm-countdown { font-size: 1.7rem; font-weight: 800; color: var(--honey); margin: 0.2rem 0 0.4rem; }
+.mtile-qm-found { font-size: 13px; margin: 0.4rem 0; }
+.mtile-qm-countdown { font: 700 24px var(--title); text-shadow: 1px 1px 0 #000; color: var(--honey); margin: 0.2rem 0 0.4rem; }
 
 /* ── controls sheet ── */
-.mtile-controls-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 1.1rem 1.4rem; }
-.mtile-ctrl-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.35rem; font-size: 0.86rem; margin: 0.32rem 0; }
+.mtile-controls-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 4px 20px; }
+.mtile-ctrl-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px; font-size: 11px; margin: 5px 0; }
 .mtile-ctrl-row span { color: var(--linen-dim); }
 .mtile-ctrl-row kbd {
-    background: var(--ink-900); color: var(--linen); border: 1px solid var(--line-strong); border-bottom-width: 2px;
-    border-radius: 3px; padding: 0.05rem 0.36rem; font: 600 0.75rem var(--mono);
+    background: var(--face); color: var(--linen); border: 1px solid #000; box-shadow: var(--raised);
+    padding: 1px 6px; font: 700 11px var(--font);
 }
 
 /* ── over the game ── */
 .mtile-overlay {
     position: fixed; inset: 0; z-index: 25; box-sizing: border-box; padding: 1rem; overflow-y: auto;
-    display: flex; background: var(--veil); color: var(--linen); font-family: var(--font);
+    display: flex; background: var(--veil); color: var(--linen); font: 12px/1.5 var(--font);
 }
-.mtile-overlay-panel {
-    width: min(30rem, 100%); margin: auto; background: rgba(42, 33, 27, 0.94);
-    border: 2px solid var(--line-strong); border-radius: var(--r); padding: 1.3rem 1.5rem;
-}
-.mtile-overlay-panel.mtile-panel-wide { width: min(46rem, 100%); }
+.mtile-overlay-panel { width: min(400px, 100%); margin: auto; }
+.mtile-overlay-panel.mtile-panel-wide { width: min(660px, 100%); }
 .mtile-result-win { color: var(--honey); }
-#qm-result-headline { font-size: 1.9rem; }
-.mtile-faceoff { display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; margin: 0.6rem 0; font-weight: 700; }
+#qm-result-headline { font: 700 24px var(--title); text-align: center; }
+.mtile-faceoff { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 10px 0; font-size: 13px; font-weight: 700; }
 .mtile-faceoff > span { display: flex; align-items: center; gap: 0.6rem; min-width: 0; overflow-wrap: anywhere; }
 .mtile-faceoff img { height: 64px; width: auto; }
-.mtile-faceoff strong { font-size: 1.7rem; white-space: nowrap; }
+.mtile-faceoff strong { font: 700 28px var(--title); text-shadow: 2px 2px 0 #000; white-space: nowrap; }
 
 .mtile-banner {
     position: fixed; top: 5.2rem; left: 50%; transform: translateX(-50%); z-index: 20; max-width: 92vw;
     display: inline-flex; align-items: center; gap: 0.65rem; padding: 0.4rem 0.8rem;
-    background: var(--glass); color: var(--linen); border: 2px solid var(--honey); border-radius: var(--r); font: 500 0.88rem var(--font);
+    background: var(--glass); color: var(--linen); border: 1px solid var(--honey); box-shadow: 0 0 0 1px #000; font: 12px var(--font);
 }
 .mtile-banner-bad { color: var(--madder-hi); border-color: var(--madder); }
 .mtile-banner-info { border-color: var(--line-strong); }
 .mtile-banner-btn {
-    background: var(--ink-700); color: var(--linen); border: 1px solid var(--line-strong); border-radius: var(--r);
-    padding: 0.18rem 0.6rem; font: 600 0.8rem var(--font); cursor: pointer; white-space: nowrap;
+    background: var(--face); color: var(--linen); border: 1px solid #000; box-shadow: var(--raised);
+    padding: 2px 8px; font: 700 11px var(--font); text-shadow: 1px 1px 0 #000; cursor: pointer; white-space: nowrap;
 }
-.mtile-banner-btn:hover { border-color: var(--honey); }
+.mtile-banner-btn:hover { background: var(--face-hi); color: var(--honey-hi); }
 
 .mtile-hudbar {
     position: fixed; right: 12px; bottom: 12px; z-index: 15; display: inline-flex; align-items: center; gap: 0.4rem;
@@ -232,22 +306,22 @@ html, body {
 }
 .mtile-hud-pill, .mtile-hud-btn {
     display: inline-flex; align-items: center; gap: 0.4rem; background: var(--glass); color: var(--linen);
-    border: 1px solid transparent; border-radius: var(--r); padding: 0.32rem 0.65rem; font: 500 0.82rem/1.2 var(--font);
+    border: 1px solid #000; box-shadow: var(--raised); padding: 4px 9px; font: 11px/1.3 var(--font);
 }
 .mtile-hud-btn { cursor: pointer; }
-.mtile-hud-btn:hover { border-color: var(--honey); }
-.mtile-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--moss); }
+.mtile-hud-btn:hover { color: var(--honey-hi); }
+.mtile-dot { width: 8px; height: 8px; border: 1px solid #000; background: var(--moss); }
 .mtile-dot-mid, .mtile-dot-warn { background: var(--honey); }
 .mtile-dot-bad { background: var(--madder-hi); }
 
 .mtile-warmup {
     position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 16; max-width: 60vw;
     display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.5rem;
-    background: var(--glass); color: var(--linen); border-radius: var(--r); padding: 0.35rem 0.7rem; font: 500 0.84rem/1.2 var(--font);
+    background: var(--glass); color: var(--linen); border: 1px solid #000; box-shadow: var(--raised); padding: 5px 10px; font: 11px/1.3 var(--font);
 }
 /* The canvas draws the score; this copy is for screen readers and the browser tests. */
 .mtile-score { position: fixed; top: 0; left: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .mtile-rank {
     position: fixed; top: 46px; left: 50%; transform: translateX(-50%); z-index: 14; text-align: center; pointer-events: none;
-    font: 500 0.78rem var(--font); color: var(--linen); background: var(--glass); padding: 0.15rem 0.5rem; border-radius: var(--r);
+    font: 11px var(--font); color: var(--linen); background: var(--glass); padding: 0.15rem 0.5rem;
 }

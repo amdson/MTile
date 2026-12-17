@@ -78,6 +78,8 @@ public partial class Index
     // ── settings (localStorage; never sent anywhere, never read by the sim) ─────
     private const int DefaultVolume = 70;
     private int _volume = DefaultVolume;
+    private int _shake = 100;
+    private bool _softFlashes;
 
     private async Task LoadSettingsAsync()
     {
@@ -86,14 +88,20 @@ public partial class Index
             if (int.TryParse(await JsRuntime.InvokeAsync<string>("mtileMenu.get", "mtileVolume"), out int v))
                 _volume = Math.Clamp(v, 0, 100);
             _audioMuted = await JsRuntime.InvokeAsync<string>("mtileMenu.get", "mtileMuted") == "1";
+            if (int.TryParse(await JsRuntime.InvokeAsync<string>("mtileMenu.get", "mtileShake"), out int k))
+                _shake = Math.Clamp(k, 0, 100);
+            string soft = await JsRuntime.InvokeAsync<string>("mtileMenu.get", "mtileSoftFlashes");
+            _softFlashes = soft != null ? soft == "1" : await JsRuntime.InvokeAsync<bool>("mtileMenu.reducedMotion");
         }
         catch { /* storage blocked: defaults */ }
     }
 
-    private void ApplyAudioSettings()
+    private void ApplySettings()
     {
         if (_game == null) return;
         _game.SetAudioVolume(_volume / 100f);
+        _game.ScreenShakeScale = _shake / 100f;
+        _game.ReducedFlashes = _softFlashes;
         if (_game.AudioMuted != _audioMuted) _game.SetAudioMuted(_audioMuted);
     }
 
@@ -101,8 +109,23 @@ public partial class Index
     {
         if (!int.TryParse(e.Value?.ToString(), out int v)) return;
         _volume = Math.Clamp(v, 0, 100);
-        ApplyAudioSettings();
+        ApplySettings();
         _ = SafeVoid("mtileMenu.set", "mtileVolume", _volume);
+    }
+
+    private void OnShakeChanged(ChangeEventArgs e)
+    {
+        if (!int.TryParse(e.Value?.ToString(), out int v)) return;
+        _shake = Math.Clamp(v, 0, 100);
+        ApplySettings();
+        _ = SafeVoid("mtileMenu.set", "mtileShake", _shake);
+    }
+
+    private void OnFlashesChanged(ChangeEventArgs e)
+    {
+        _softFlashes = e.Value is true;
+        ApplySettings();
+        _ = SafeVoid("mtileMenu.set", "mtileSoftFlashes", _softFlashes ? "1" : "0");
     }
 
     private void OnMutedChanged(ChangeEventArgs e) => SetMuted(e.Value is true);
@@ -110,7 +133,7 @@ public partial class Index
     private void SetMuted(bool muted)
     {
         _audioMuted = muted;
-        ApplyAudioSettings();
+        ApplySettings();
         _ = SafeVoid("mtileMenu.set", "mtileMuted", muted ? "1" : "0");
     }
 

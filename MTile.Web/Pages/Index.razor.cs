@@ -166,6 +166,8 @@ public partial class Index : IDisposable
     // constructing Game1. _paintedOnce skips the first rAF tick so the overlay paints.
     private bool _paintedOnce;
     private bool _bootDone;
+    private bool _shot;
+    private bool _gameBroken;   // Game1 threw: it cannot be reused, only reloaded
 
     private bool IsModalOpen =>
         _gameMenu
@@ -227,6 +229,8 @@ public partial class Index : IDisposable
                 _stageFromUrl = true;
                 _page = MenuPage.Explore;
             }
+            // ?shot=menu runs the menu picture's stage, for MTile.Web/smoke/menu_scene.py.
+            if (kv.Length == 2 && kv[0] == "shot" && kv[1] == MTile.Stages.MenuStageName) { _stage = kv[1]; _shot = true; }
             if (kv.Length == 2 && kv[0] == "sharp") { _sharp = kv[1] != "0"; _sharpFromUrl = true; }
         }
     }
@@ -238,6 +242,7 @@ public partial class Index : IDisposable
         await LoadSettingsAsync();
         try { _signalReady = await JsRuntime.InvokeAsync<bool>("mtileSignal.isConfigured"); }
         catch { _signalReady = false; }
+        if (_shot) { StartTicking(); return; }
         if (_signalReady) _ = InitAccountAsync();
         if (!_sharpFromUrl)
         {
@@ -529,9 +534,37 @@ public partial class Index : IDisposable
         _ = JsRuntime.InvokeVoidAsync("mtileRtc.close");
     }
 
-    // Full clean exit back to the lobby (strips ?room= / ?stage= query params and tears down
-    // WebRTC + the WASM game instance cleanly).
+    // Leave a running game for the menu: drop the connection and queue, forget the match, and
+    // park the booted Game1 for the next one. Reloads only if the game itself died.
     private void ReturnToLobby()
+    {
+        if (_phase != Phase.Playing || _game == null || _gameBroken) { ReloadPage(); return; }
+        QmTearDownPending(leaveQueue: _qm is not (Qm.Off or Qm.InMatch));
+        _qm = Qm.Off;
+        _qmWarmup = false;
+        _qmNotice = "";
+        _qmOpen = null;
+        _matchSerial++;        // a ranked check still in flight belongs to the old match
+        _round = 0;
+        _gameMenu = _confirmLeave = _tabUnfocused = false;
+        _bot = _botLabel = "";
+        _stage = QmStage;
+        _stageFromUrl = false;
+        _page = MenuPage.Root;
+        _ticking = false;
+        ResetPerMatchState();
+        BackToMenu();          // connection state, phase = Menu
+        _game.PlayerNames = default;
+        // A small empty stage: drops the old connection and world, and stops every sound.
+        _game.BeginMatch(null, MTile.Stages.MenuStageName, MTile.MatchRules.None, "");
+        SyncModalState();
+        _ = SafeVoid("mtileMenu.clearLink");
+        _ = SafeVoid("mtileStopRenderJS");
+        if (_signalReady) _ = SafeVoid("mtileRecords.settlePending");
+        StateHasChanged();
+    }
+
+    private void ReloadPage()
     {
         _connectEpoch++;
         _ticking = false;
@@ -601,7 +634,7 @@ public partial class Index : IDisposable
         bool open = IsModalOpen;
         if (_game != null)
         {
-            _game.SuppressInput = open;
+            _game.SuppressInput = open || _phase != Phase.Playing;
             _game.Paused = _gameMenu && !IsOnline;   // an online match never stops for a menu
         }
         _ = JsRuntime.InvokeVoidAsync("mtileSetPlayState", _phase == Phase.Playing, open);
@@ -855,7 +888,7 @@ public partial class Index : IDisposable
                 g.OnMenuRequested     += OpenGameMenu;
                 _game = g;
                 _game.Run();
-                ApplyAudioSettings();
+                ApplySettings();
                 _bootDone = true;
                 SyncModalState();
                 StateHasChanged();
@@ -884,6 +917,7 @@ public partial class Index : IDisposable
         }
         catch (Exception ex)
         {
+            _gameBroken = true;
             _ticking = false;
             _ = JsRuntime.InvokeVoidAsync("mtileStopRenderJS");
             Fail(ex.ToString());
@@ -898,6 +932,14 @@ public partial class Index : IDisposable
         _ticking = true;
 
         _phase = Phase.Playing;
+        if (_game != null)
+        {
+            // Back from an earlier game: swap the match in, no second boot.
+            _game.BeginMatch(_net, _stage, BootRules, _bot);
+            SyncModalState();
+            if (_net != null) _ = PollNetStatsAsync(_connectEpoch);
+        }
+        else _paintedOnce = false;
         StateHasChanged();
 
         _ = JsRuntime.InvokeVoidAsync("initRenderJS", SelfRef(), _sharp);

@@ -58,6 +58,8 @@ public sealed class Stage
     // parallax damping, ray attenuation, atmospheric wash, and floating-stage void mist).
     // Null keeps the default underground tree-parallax behavior.
     public StageBackdrop      Backdrop;
+    // Render-only fixed shot (the website's menu picture). Null = a normal stage.
+    public StageScene         Scene;
 }
 
 // Render-only per-stage backdrop tuning consumed by Drawing/TreeParallaxBackground.
@@ -245,6 +247,7 @@ public static partial class Stages
         RegisterTutorialSurface();   // tutorial final duel (Stages/TutorialSurfaceStage.cs)
         RegisterPlantShow();   // debug: plant visual QA (Stages/PlantShowStage.cs)
         RegisterMarkerShow();
+        RegisterMenu();        // website menu background (Stages/MenuStage.cs)
 
         // ─── weights ──────────────────────────────────────────────────────────
         // Knockback-by-mass testbed: a flat walled hall with a row of passive balls

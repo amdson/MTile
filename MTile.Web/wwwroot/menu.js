@@ -5,6 +5,15 @@
     window.mtileMenu = {
         get: function (key) { try { return localStorage.getItem(key); } catch (e) { return null; } },
         set: function (key, value) { try { localStorage.setItem(key, String(value)); } catch (e) { } },
+        reducedMotion: function () {
+            return !!window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        },
+        // Drop ?room= / ?stage= once they are used up, without reloading the page.
+        clearLink: function () {
+            var u = new URL(window.location.href);
+            u.searchParams.delete('room'); u.searchParams.delete('stage');
+            history.replaceState(history.state, '', u);
+        },
         focus: function (selector) {
             var el = document.querySelector(selector);
             if (el) el.focus();

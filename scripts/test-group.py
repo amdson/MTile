@@ -46,7 +46,7 @@ GROUPS = {
                "SpriteBinding","Smoothing","MotionProbe","ParkourGrip","TerrainNoPen","NoPenetration",
                "Attachment","SlashCombo","SpriteSheet","VfxCatalog","SheetAnimator","EntityArt","CurtainSim"],
  "bot":       ["BotManeuver","TwoPlayerStep"],
- "simcore": ["Snapshot","Rollback","InputCodec","Simulation","TwoPlayerStep","ConfigLayout","Audio",
+ "simcore": ["NetSoak","Snapshot","Rollback","InputCodec","Simulation","TwoPlayerStep","ConfigLayout","Audio",
              "TraceExport","StageSaver","Rtc","PracticeBall","TrainingStage","GauntletStage","CoopMode","CoopLegacy","DepthsStage","DepthsLayout","DepthsDeterminism","Lobby","DuelStage","IslandStage","WallDummyStage","HoverTargetStage"],
 }
 

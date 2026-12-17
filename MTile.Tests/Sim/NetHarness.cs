@@ -85,7 +85,9 @@ internal sealed class NetPath(int seed, NetConditions c)
         if (_rng.NextDouble() < _c.Loss) { Dropped++; return; }
 
         int lat = Math.Max(0, _c.Latency + _rng.Next(-_c.Jitter, _c.Jitter + 1));
-        _q.Add(new Pending { DeliverTick = now + lat, Packet = p });
+        // Through the real wire format, so a field the codec drops shows up as a desync.
+        if (!InputCodec.TryDecode(InputCodec.Encode(p), out var wire)) throw new InvalidOperationException("codec rejected its own packet");
+        _q.Add(new Pending { DeliverTick = now + lat, Packet = wire });
     }
 
     public void DeliverDue(long now, List<InputPacket> outList)

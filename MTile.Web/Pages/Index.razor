@@ -383,12 +383,12 @@
                         <h2 class="mtile-bad">@_failTitle</h2>
                         <pre class="mtile-error">@_error</pre>
                         <div class="mtile-row">
-                            @if (_game == null && !_versionMismatch)
+                            @if (!_gameBroken && !_versionMismatch)
                             {
                                 <button class="mtile-btn mtile-btn-primary" data-back @onclick="BackToMenu">Back to menu</button>
                             }
-                            <button class="mtile-btn @(_versionMismatch || _game != null ? "mtile-btn-primary" : "mtile-btn-quiet")"
-                                    @onclick="ReturnToLobby">Reload</button>
+                            <button class="mtile-btn @(_versionMismatch || _gameBroken ? "mtile-btn-primary" : "mtile-btn-quiet")"
+                                    @onclick="ReloadPage">Reload</button>
                         </div>
                     </div>
                     break;
@@ -586,6 +586,15 @@
         <label class="mtile-option" for="set-mute">
             <span>Mute</span>
             <input id="set-mute" type="checkbox" checked="@_audioMuted" @onchange="OnMutedChanged" />
+        </label>
+        <label class="mtile-option" for="set-shake">
+            <span>Screen shake</span>
+            <input id="set-shake" type="range" min="0" max="100" step="1" value="@_shake" @oninput="OnShakeChanged" />
+            <span class="mtile-muted">@_shake%</span>
+        </label>
+        <label class="mtile-option" for="set-flashes">
+            <span>Reduced flashes</span>
+            <input id="set-flashes" type="checkbox" checked="@_softFlashes" @onchange="OnFlashesChanged" />
         </label>
         <label class="mtile-option" for="mtile-sharp">
             <span>Sharp rendering</span>
@@ -810,7 +819,7 @@
                 <h3>Utility</h3>
                 <div class="mtile-ctrl-row"><kbd>M</kbd><span>Mute / unmute audio</span></div>
                 <div class="mtile-ctrl-row"><kbd>`</kbd><span>Toggle debug stats</span></div>
-                <div class="mtile-ctrl-row"><kbd>Esc</kbd><span>Return to lobby</span></div>
+                <div class="mtile-ctrl-row"><kbd>Esc</kbd><span>Menu</span></div>
             </div>
         </div>
     };

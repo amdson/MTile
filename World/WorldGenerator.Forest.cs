@@ -88,6 +88,16 @@ public sealed partial class WorldGenerator
         }
     }
 
+    private void ApplyLoneTree(Chunk chunk, int baseX, int baseY)
+    {
+        int x = _cfg.LoneTreeX;
+        var oak = new ForestSlot(ForestSlotKind.Oak, x, SurfaceY(x), height: 13, width: 2, lean: 1,
+                                 crownRadius: 8, crownHeight: 7, hasDeck: false, deckSide: 1, deckY: 0,
+                                 SlotHash(_cfg.Seed, x, 0x9C0D1E2Fu));
+        StampCanopy(chunk, baseX, baseY, in oak);
+        StampTrunk(chunk, baseX, baseY, in oak);
+    }
+
     private ForestSlot EvalSlot(int slotIndex, int spacing)
     {
         uint h0 = SlotHash(_cfg.Seed, slotIndex, 0xA1B2C3D4u);

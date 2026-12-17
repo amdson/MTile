@@ -39,7 +39,7 @@ Claude and Gemini work in the same folder at the same time (agreed 16 December 2
 - Do not stash, revert or reformat files you did not change.
 - Everything in sections 2 to 6 is visual only: no change to hit timing, damage, movement speed or inputs.
 - Gestures read `PlayerInput.MouseGesturePosition` and do not depend on zoom. Do not retune swipe distances to suit a camera change. The two-player camera must not move that position either: anchor it to a camera that follows only the local player.
-- The screen shake and flash settings (7F) wait for section 5. The Garden menu background (7D) waits for section 3.
+- The screen shake and flash settings (7F) and the Garden menu background (7D) are built.
 
 ## Before editing
 
@@ -320,14 +320,17 @@ Ink, linen, madder and honey are the section 6 swatches. The others are lighter 
 
 ### 7C. Shape, art and type
 
-1. Use a 4-point corner radius everywhere instead of the current mix of 4 to 10, and replace blurred blue shadows with a plain 2-point ink edge. The result should look cut out and inked, like the characters.
-2. Put a dim strip of the game's own trees along the bottom of the lobby, behind the panel. Use the small tree images the game already downloads, at about 20% strength and tinted toward ink. Hide the strip on narrow screens. Text always sits on a solid panel, never directly on the art.
-3. Show the rabbit and badger heads beside the two names on the result panel and the "Opponent found" card. Derive them from the actual skins, as in 6B.
-4. Keep the system font for now. If a display face is added later, use it only for the title and headings, with a license that allows web and game use, and use the same one for the canvas HUD.
+**Changed 16 December 2026.** The site should look like a PC game menu from about 2002 to 2004, not a modern web app. All of it is in `MTile.Web/wwwroot/mtile-theme.css`.
+
+1. Panels are windows framed in the game's own wood tile. Text always sits on the solid inset, never directly on the art.
+2. Buttons are flat colours with a thin bevel, and push in when pressed. No gradients. Text boxes and checkboxes are sunken and cream, with dark text. Quiet buttons are underlined links.
+3. Corners are slightly rounded: 5 points on controls, 18 on windows. Shadows are hard and offset by a point or two. No blur, and no fades on controls.
+4. Verdana at 11 to 13 points for everything, Palatino for the title and big results. No downloaded fonts.
+5. Show the rabbit and badger heads beside the two names on the result panel.
 
 ### 7D. The game menu
 
-**Built 16 December 2026**, except the Garden background, which waits for section 3. Until then one dim tree stands at the right. Markup is in `MTile.Web/Pages/Index.razor`, logic in `Index.Menu.cs`.
+**Built 16 December 2026.** Markup is in `MTile.Web/Pages/Index.razor`, logic in `Index.Menu.cs`, styles in `wwwroot/mtile-theme.css`.
 
 **Agreed 16 December 2026.** Aim: a stranger who opens the link is in a fight within about 30 seconds. The page should feel like a game's title screen, not a launcher.
 
@@ -347,13 +350,11 @@ Ink, linen, madder and honey are the section 6 swatches. The others are lighter 
 3. The manual copy/paste connection is folded away at the bottom of Play a Friend, the full bot list is the Opponent choice in Explore, and the build number is in Settings. `?stage=` and `?room=` links keep working and skip the menu.
 4. **Keyboard.** Up / Down moves, Enter selects, Esc goes back. Use real buttons so this and screen readers share one path.
 
-**Background.** The live Garden stage with a tree in it, fairly zoomed in, behind the menu.
+**Background.** A picture of the Garden with a tree in it, fairly zoomed in, plus a small looping image of the rabbit. Running the real game there froze the page for over a second, so the game now loads only when someone starts a match.
 
-- Garden has no tree today, so add one to a menu-only variant. Do not change the Garden that people fight on.
-- The menu must appear before the game has finished loading. Start on `--ink-900` and fade the stage in when it is ready. Never block a button on it.
-- Keep the menu on a solid panel at the left and the tree in the right half. Hide the HUD, cursor and combat sounds. Suppress input to the stage.
-- Draw a still frame when reduced motion is on, and drop to one if the menu cannot hold its frame rate.
-- `Game1.BeginMatch` already swaps stages in place, so starting a game from the menu does not need a page reload. Returning to the menu should use the same path.
+- The picture is of the `menu` stage. To change it, edit `StageScene` in `Stages/MenuStage.cs` (centre column, height, zoom), then run `MTile.Web/smoke/menu_scene.py`. The tree is `LoneTree` / `LoneTreeX` in `Levels/menu.json`. The Garden that people fight on is untouched.
+- Keep the menu on a solid panel at the left and the tree in the right half. Reduced motion hides the moving rabbit.
+- Returning to the menu does not reload the page, and later games reuse the loaded game through `Game1.BeginMatch`.
 
 ### 7E. Rooms
 
@@ -377,7 +378,7 @@ Play a Friend opens a room list.
 
 ### 7F. Esc, pause and settings
 
-**Built 16 December 2026**, except screen shake and reduced flashes, which wait for section 5.
+**Built 16 December 2026.**
 
 | Where | Esc does |
 |---|---|

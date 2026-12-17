@@ -109,6 +109,9 @@ public class WorldGenConfig
     public float BridgeChance   { get; set; } = 0.38f;  // chance adjacent tall trees share a plank bridge
     public float RuinChance     { get; set; } = 0.18f;  // chance a tree-free slot holds a cobblestone ruin
     public int   MudLevel       { get; set; } = 1;      // surfaceY >= GroundLevel + MudLevel → muddy valley floor
+    // One oak at a fixed column, with or without the rest of the forest (Levels/menu.json).
+    public bool  LoneTree       { get; set; } = false;
+    public int   LoneTreeX      { get; set; } = 0;
     public float GravelLevel    { get; set; } = 0.42f;  // deep pocket noise threshold for gravel beds
     public float OrePocketLevel { get; set; } = 0.62f;  // deep pocket noise threshold for gold ore veins
 
@@ -240,6 +243,8 @@ public sealed partial class WorldGenerator : IChunkGenerator
 
         if (_cfg.ForestFeatures)
             ApplyForestFeatures(chunk, baseX, baseY);
+        if (_cfg.LoneTree)
+            ApplyLoneTree(chunk, baseX, baseY);
         if (_cfg.LakeFeature)
             ApplyLakeFeature(chunk, baseX, baseY);
     }

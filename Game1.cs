@@ -379,6 +379,33 @@ public class Game1 : Game
         }
     }
 
+    // A stage with a Scene is a picture, not a game: fixed camera, no HUD.
+    private StageScene Scene => _sim == null || string.IsNullOrEmpty(_activeStage) ? null : Stages.Get(_activeStage).Scene;
+
+    // Last word on the camera each Draw, over whatever tracking did.
+    private void ApplySceneCamera()
+    {
+        if (Scene is not { } scene) return;
+        var vp = GraphicsDevice.Viewport;
+        float ts = Chunk.TileSize;
+        if (_sceneGroundY is null)
+        {
+            int y = -64;   // above every hill; the first solid that is not the tree is the ground
+            while (y < 64 && !IsGround(scene.TileX, y)) y++;
+            if (y == 64) return;   // not streamed in yet
+            _sceneGroundY = y * ts;
+        }
+        _camera.Zoom = vp.Height / scene.ViewHeight;
+        _camera.Position = new Vector2(
+            scene.TileX * ts - (scene.ScreenX - 0.5f) * vp.Width / _camera.Zoom,
+            _sceneGroundY.Value - scene.AboveGround);
+
+        bool IsGround(int x, int gy)
+            => _sim.Chunks.GetCellState(x, gy) == TileState.Solid
+            && _sim.Chunks.GetCellType(x, gy) is not (TileType.Wood or TileType.Leaves);
+    }
+    private float? _sceneGroundY;
+
     private void ResetCamerasForStage()
     {
         if (_sim == null) return;
@@ -883,6 +910,7 @@ public class Game1 : Game
         _sim.Rules = _matchRules;   // before any Step (ApplyFreezeFrame below steps)
         _match = new MatchTracker(_sim);   // replaced by a session-backed one when networked
         _activeStage = stage.Name;
+        _sceneGroundY = null;
         _creative.ResetHistory();
         _simAccum = 0f;
         // Fight / duel replay viewer: record from frame 0 so the bout is scrubbable (Ctrl+P).
@@ -1930,6 +1958,7 @@ public class Game1 : Game
         // save is immune to window focus/occlusion. Null when nothing is being captured.
         SyncHighDpi();
         SyncCameraZoom();
+        ApplySceneCamera();
         RenderTarget2D shotTarget = _screenshots.BeginCapture(GraphicsDevice);
 
         GraphicsDevice.Clear(Color.Black);
@@ -2343,7 +2372,7 @@ public class Game1 : Game
                            null, null, null, hudTransform);
 
         var entities = _sim.Entities;
-        _hud.Draw(hudVp, LocalPlayer, LocalAnimator, _mouseScreen, OtherPlayers(), _config.ShowDebugText,
+        if (Scene == null) _hud.Draw(hudVp, LocalPlayer, LocalAnimator, _mouseScreen, OtherPlayers(), _config.ShowDebugText,
                   duel: DuelHud(), drawCursor: !IsMouseVisible && !OperatingSystem.IsBrowser());
         _bossBars.Draw(_spriteBatch, _debugFont, _pixel, hudVp, entities,
                        (float)gameTime.ElapsedGameTime.TotalSeconds);
@@ -2385,7 +2414,7 @@ public class Game1 : Game
             _spriteBatch.DrawString(_debugFont, counts, probePos + new Vector2(0, 16), Color.Gray);
         }
 
-        if (_toastTtl > 0f && _toast != null)
+        if (_toastTtl > 0f && _toast != null && Scene == null)
         {
             var toastPos = new Vector2(8, 136);
             _spriteBatch.DrawString(_debugFont, _toast, toastPos + new Vector2(1, 1), Color.Black);

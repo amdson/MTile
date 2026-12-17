@@ -419,7 +419,7 @@ public partial class Index
         _qmOpen = null;
         _ = QmOpenMatchAsync(_matchSerial, 0);
 
-        if (_game != null)
+        if (_game != null && _phase == Phase.Playing)   // straight from the warm-up
         {
             _game.BeginMatch(_net, QmStage, MTile.MatchRules.Duel, null);
             SyncModalState();
@@ -428,7 +428,7 @@ public partial class Index
         }
         else if (!_ticking)
         {
-            StartTicking();   // normal boot; TickDotNet builds Game1 with _net + BootRules (Duel)
+            StartTicking();   // from the menu (boots Game1 if the menu scene hasn't yet)
         }
         // else: the warm-up is mid-boot (_game not built yet) — TickDotNet will build it online.
         StateHasChanged();

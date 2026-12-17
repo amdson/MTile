@@ -1,0 +1,25 @@
+{
+  "//": "Website menu background: garden.json plus one oak (LoneTree). Not a playable stage; see Stages/MenuStage.cs.",
+  "WorldGen": {
+    "Seed": 2024,
+    "GroundLevel": 0,
+    "BaseScale": 0.012,
+    "BaseOctaves": 3,
+    "BaseAmplitude": 9,
+    "HillAmplitude": 0,
+    "SpireAmplitude": 0,
+    "MaxHeight": 64,
+    "SandMin": 0,
+    "SandRange": 0,
+    "DirtMin": 10,
+    "DirtRange": 0,
+    "DirtPocketLevel": 9,
+    "SandPocketLevel": 9,
+    "BoundaryHalfWidth": 90,
+    "BoundaryHeadroom": 200,
+    "StreamRadiusX": 3,
+    "StreamRadiusY": 2,
+    "LoneTree": true,
+    "LoneTreeX": 41
+  }
+}
