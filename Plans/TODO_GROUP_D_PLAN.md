@@ -573,14 +573,18 @@ Integration branch: `todo-group-d` (worktree `.claude/worktrees/group-d`). Each 
 
 - [x] Phase 5 — swimming physics @1385d1d plus the water-entry fix in `JumpStates.cs`; feel awaits the user's playtest
 - [x] Phase 6 — biped swim clips and `SwimDriver` @47bf6e1 and the same clips on `biped_rabbit` (the live rig; user approved)
-- [~] Phase 1 — z-layer data model, rollback, serialization (`gd-zdata`)
+- [x] Phase 1 — z-layer data model, rollback, serialization @4c9e9d7
 - [x] Phase 3a — translucent leaf texture and atlas alpha @e1c777c
-- [ ] Phase 2 — layer combat, peeling, building, worldgen (after Phase 1)
-- [ ] Phase 3b — layer rendering and lighting (after Phase 1)
-- [ ] Phase 4 — z-friction and trunk states (after Phases 1 and 5)
+- [~] Phase 2a — layer damage, reach, peeling, clods (`gd-combat`)
+- [~] Phase 2b — worldgen, building, CreativeMode (`gd-trees`)
+- [~] Phase 3b — layer rendering and lighting (`gd-draw`)
+- [~] Phase 4 — z-friction and trunk states (`gd-trunks`)
 
 ## Campaign log
 
+- Phase 1 merged (4c9e9d7). Terrain group: same 29 failures as the base, by name. Snapshot, rollback, net soak and swimming tests: 249 passed. Not covered yet: a full `Simulation` rollback and a net soak with non-mid blocks present (Phase 2a adds them).
+- Phase 1 decisions beyond the plan: `AllowedOn` limits Wood to -1, Leaves to +1 and Spike to 0; a same-cell anchor is used only when there is no same-layer face, and moves to another solid layer before the sprout is cancelled; a `DamageCellStack` hit that reaches a mid spike knocks it off and continues; `EditorSetCell(Empty)` without a layer still means mid.
+- Test class names must match a term in `scripts/test-group.py`: use `Terrain...` for layer tests and add a term for trunk movement. The `TileZLayerTests` style names in section 5 match nothing.
 - Phase 5 merged (1385d1d). Movement group: same 48 failures as the base. Beyond the plan: idle damping at the surface (without it the swimmer settled head-under at ~0.81 submersion), and wall jumps yield to the bank hop at a 1-tile bank. Added on review: a dry double jump can't fire on the water-entry frame, and a dry jump's coast ends when it rises into water.
 - Measured: float at 0.70 submersion (head out by ~1 px); swim 33 / up 39 / dive 32 px/s; held bank hop lands, a tap does not; water double jump 12–15 px; floor push 16–21 px; water dash ~39 px.
 - Phase 3a merged (e1c777c). Terrain group: 29 failures with and without it. Preview images checked for seams and for a figure reading through the canopy.
