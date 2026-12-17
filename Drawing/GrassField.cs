@@ -259,8 +259,10 @@ public sealed class GrassField
             if (count == 0) continue;
 
             float g = kv.Value;
-            // Lit like the air they stand in.
+            // Lit like the air they stand in, including soft overhead canopy shade so tufts
+            // match the shaded turf underneath trees.
             float b = TerrainLightField.Brightness(light.LightAt(gtx, gty - 1))
+                    * light.CanopyAt(gtx, gty - 1)
                     * TileVariation.Brightness(TileType.Dirt, gtx, gty);
             // Pulled toward the turf wash's green, so tufts and band read as one plant.
             var tint = new Color(baseTint.X * b, baseTint.Y * b, baseTint.Z * b, 1f);

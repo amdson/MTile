@@ -108,19 +108,28 @@ public class NewClipsIntegrationTests(ITestOutputHelper output)
             }
         }
 
-        // Near rest in water (speed = 2 < StrokeEnterSpeed = 18) -> SwimTread.
+        float midSpeed = 0.5f * (SwimDriver.StrokeExitSpeed + SwimDriver.StrokeEnterSpeed);
+        Assert.True(midSpeed > SwimDriver.StrokeExitSpeed && midSpeed < SwimDriver.StrokeEnterSpeed);
+
+        // Near rest in water (speed < StrokeEnterSpeed) -> SwimTread.
         StepSwim(new Vector2(0f, 2f));
         Assert.Equal(AnimClip.SwimTread, anim.State.Clip);
 
-        // Active swimming stroke (speed ~ 46.1 > StrokeEnterSpeed = 18) -> SwimStroke.
-        StepSwim(new Vector2(45f, -10f));
+        // Gentle drift strictly inside hysteresis band (StrokeExitSpeed < midSpeed < StrokeEnterSpeed)
+        // from SwimTread -> stays on SwimTread until StrokeEnterSpeed is exceeded.
+        StepSwim(new Vector2(midSpeed, 0f));
+        Assert.Equal(AnimClip.SwimTread, anim.State.Clip);
+
+        // Active swimming stroke (speed ~ 31 > StrokeEnterSpeed) -> SwimStroke.
+        StepSwim(new Vector2(30f, -8f));
         Assert.Equal(AnimClip.SwimStroke, anim.State.Clip);
 
-        // Coasting inside hysteresis band (StrokeExitSpeed = 12 < 15 < 18) -> holds SwimStroke.
-        StepSwim(new Vector2(15f, 0f));
+        // Coasting strictly inside hysteresis band (StrokeExitSpeed < midSpeed < StrokeEnterSpeed)
+        // from SwimStroke -> holds SwimStroke.
+        StepSwim(new Vector2(midSpeed, 0f));
         Assert.Equal(AnimClip.SwimStroke, anim.State.Clip);
 
-        // Drops below StrokeExitSpeed (4 < 12) -> returns cleanly to SwimTread.
+        // Drops below StrokeExitSpeed -> returns cleanly to SwimTread.
         StepSwim(new Vector2(4f, 0f));
         Assert.Equal(AnimClip.SwimTread, anim.State.Clip);
     }

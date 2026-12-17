@@ -247,6 +247,7 @@ public static partial class Stages
         RegisterTutorialSurface();   // tutorial final duel (Stages/TutorialSurfaceStage.cs)
         RegisterPlantShow();   // debug: plant visual QA (Stages/PlantShowStage.cs)
         RegisterMarkerShow();
+        RegisterGroupDShow();  // debug: TODO Group D QA showcase (Stages/GroupDShowStage.cs)
         RegisterMenu();        // website menu background (Stages/MenuStage.cs)
 
         // ─── weights ──────────────────────────────────────────────────────────

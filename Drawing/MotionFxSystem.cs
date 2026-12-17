@@ -199,7 +199,8 @@ public sealed class MotionFxSystem
                 case WaterJumpState:
                     // Pushes kick from the feet; the water double jump from the body.
                     bool fromBody = p.CurrentMoveVars.WaterJumpKind == WaterJumpKind.DoubleJump;
-                    Effects.WaterKickBurst(_particles, fromBody ? pos : feet, vel);
+                    var kickPos = fromBody ? pos : new Vector2(pos.X, p.Body.Bounds.Bottom);
+                    Effects.WaterKickBurst(_particles, kickPos, vel);
                     break;
                 case DashState when sim?.Chunks != null
                         && FluidForces.Sample(p.Body, sim.Chunks).Submersion >= SwimmingState.ExitSubmersion:
@@ -215,7 +216,8 @@ public sealed class MotionFxSystem
         {
             t.AirTime += dt;
             bool launching = state is JumpingState or RunningJumpState or DoubleJumpingState
-                                   or WallJumpingState or LedgeJumpState or ZTrunkJumpState;
+                                   or WallJumpingState or LedgeJumpState or ZTrunkJumpState
+                                   or WaterJumpState;
             if (launching)
             {
                 t.PeakFallSpeed = 0f;
@@ -284,7 +286,7 @@ public sealed class MotionFxSystem
         }
 
         // ── Trunk slide bark dust, leaf rustle ────────────────────────────────
-        if (state is ZTrunkSlideState && vel.Y > 40f)
+        if (state is ZTrunkSlideState && vel.Y > 25f)
         {
             int n = Tick(ref t.WallAcc, 12f + vel.Y * 0.1f, dt);
             for (int i = 0; i < n; i++) Effects.TrunkSlideDust(_particles, pos, vel.Y);

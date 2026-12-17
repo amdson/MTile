@@ -641,7 +641,7 @@ public class MovementConfig
     public float WaterCurrentAccel          { get; set; } = 160f;
     public float WaterSwimAccel             { get; set; } = 230f;
     public float WaterMaxSwimSpeed          { get; set; } = 42f;
-    public float WaterSwimUpAccel           { get; set; } = 250f;
+    public float WaterSwimUpAccel           { get; set; } = 285f;
     public float WaterMaxSwimUpSpeed        { get; set; } = 46f;
     public float WaterDiveAccel             { get; set; } = 220f;
     public float WaterMaxDiveSpeed          { get; set; } = 46f;

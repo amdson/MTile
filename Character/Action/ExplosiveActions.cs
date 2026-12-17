@@ -228,18 +228,23 @@ public class TntSummonAction : ActionState
         }
     }
 
+    // Render-only helper shared by Telegraph and CosmeticUpdateSystem (charging spores).
+    internal static Vector2 HeldExplosivePos(PhysicsBody body, in ActionVars vars)
+    {
+        var aim = vars.AttackDir.LengthSquared() > 1e-6f
+            ? vars.AttackDir
+            : new Vector2(vars.Facing == 0 ? 1f : vars.Facing, 0f);
+        float pushFrac = vars.TntReleased
+            ? MathHelper.Clamp(vars.TntReleaseTime / MathF.Max(ReleaseSpawnTime, 1e-4f), 0f, 1f)
+            : 0f;
+        return HandWorldPos(body.Position, aim, pushFrac);
+    }
+
     public override void Telegraph(TelegraphList t, PhysicsBody body, in ActionVars vars)
     {
         if (vars.TntSpawned) return;
 
-        var aim = vars.AttackDir.LengthSquared() > 1e-6f
-            ? vars.AttackDir
-            : new Vector2(vars.Facing == 0 ? 1f : vars.Facing, 0f);
-
-        float pushFrac = vars.TntReleased
-            ? MathHelper.Clamp(vars.TntReleaseTime / MathF.Max(ReleaseSpawnTime, 1e-4f), 0f, 1f)
-            : 0f;
-        var handPos = HandWorldPos(body.Position, aim, pushFrac);
+        var handPos = HeldExplosivePos(body, in vars);
 
         float startupFrac = MathHelper.Clamp(vars.TimeInState / MathF.Max(StartupSeconds, 1e-4f), 0f, 1f);
         float charge      = MathHelper.Clamp(vars.ChargeTime, 0f, 1f);
@@ -257,22 +262,22 @@ public class TntSummonAction : ActionState
             ? (1f - startupFrac) * 0.75f
             : pulseWave * (0.18f + 0.48f * charge);
 
-        // Subtle formation flash ring during startup.
+        // Subtle pollen-gold formation flash ring during startup.
         if (startupFrac < 1f)
         {
             float ringR = MathHelper.Lerp(18f, 9f, startupFrac);
-            t.Ring(handPos, ringR, new Color(255, 225, 160) * (0.75f * (1f - startupFrac)), segments: 14, thickness: 1.6f);
+            t.Ring(handPos, ringR, new Color(246, 224, 134) * (0.75f * (1f - startupFrac)), segments: 14, thickness: 1.6f);
         }
 
-        // Charge arc around the held TNT so charge level reads at a glance.
+        // Charge arc around the held pinecone so charge level reads at a glance.
         if (startupFrac >= 1f && !vars.TntReleased)
         {
             float arcR = size * 0.85f;
-            t.Ring(handPos, arcR, new Color(40, 20, 15) * 0.45f, segments: 16, thickness: 2.0f);
+            t.Ring(handPos, arcR, new Color(46, 30, 22) * 0.48f, segments: 16, thickness: 2.0f);
             if (charge > 0.01f)
             {
                 float half = MathHelper.Pi * charge;
-                var arcCol = Color.Lerp(new Color(255, 195, 70), Color.White, charge * 0.65f);
+                var arcCol = Color.Lerp(new Color(238, 208, 86), new Color(255, 252, 232), charge * 0.65f);
                 t.Arc(handPos, arcR, -MathHelper.PiOver2 + half, half, arcCol * 0.92f,
                       Math.Max(3, (int)(20f * charge)), 2.2f);
             }
@@ -280,8 +285,8 @@ public class TntSummonAction : ActionState
             // Subtle directional toss aim cue toward mouse position.
             var vel = ComputeReleaseVelocity(body.Position, Vector2.Zero, vars.PrevCursor, vars.Facing);
             var tip = handPos + vel * 0.14f;
-            t.Line(handPos, tip, new Color(255, 220, 140) * 0.45f, 1.5f);
-            t.Rect(tip, 3.2f, Color.White * 0.75f);
+            t.Line(handPos, tip, new Color(248, 226, 132) * 0.48f, 1.5f);
+            t.RotatedRect(tip, new Vector2(3.0f, 3.0f), MathHelper.PiOver4, new Color(255, 250, 222) * 0.80f);
         }
 
         TntExplosive.DrawTntBlock(t, handPos, size, whitePulse, charge, vars.TimeInState);

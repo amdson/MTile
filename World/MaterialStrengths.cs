@@ -124,7 +124,7 @@ public static class MaterialStrengths
         [TileType.Root]     = new() { MaxHP = 20.0f, Restitution = 0.90f, BuildCost = 1e6f, ZFriction = 0.50f, ZClimbable = true },
         // Natural & built painted materials (Assets/Tiles/*.png).
         [TileType.Wood]        = new() { MaxHP = 1.5f,  Restitution = 0.55f, BuildCost = 3.0f,  ZFriction = 0.35f, ZClimbable = true },
-        [TileType.Leaves]      = new() { MaxHP = 0.35f, Restitution = 0.10f, BuildCost = 0.8f,  ZFriction = 3.20f },
+        [TileType.Leaves]      = new() { MaxHP = 0.35f, Restitution = 0.10f, BuildCost = 0.8f,  ZFriction = 1.50f },
         [TileType.Planks]      = new() { MaxHP = 1.3f,  Restitution = 0.50f, BuildCost = 2.5f,  ZFriction = 0.40f, ZClimbable = true },
         [TileType.Cobblestone] = new() { MaxHP = 2.3f,  Restitution = 0.75f, BuildCost = 4.5f,  ZFriction = 0.50f, ZClimbable = true },
         [TileType.Mud]         = new() { MaxHP = 0.75f, Restitution = 0.15f, BuildCost = 1.5f,  ZFriction = 1.40f },

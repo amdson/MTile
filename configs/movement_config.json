@@ -184,7 +184,7 @@
   "WaterCurrentAccel": 160,
   "WaterSwimAccel": 230,
   "WaterMaxSwimSpeed": 42,
-  "WaterSwimUpAccel": 250,
+  "WaterSwimUpAccel": 285,
   "WaterMaxSwimUpSpeed": 46,
   "WaterDiveAccel": 220,
   "WaterMaxDiveSpeed": 46,

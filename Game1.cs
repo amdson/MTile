@@ -971,17 +971,19 @@ public class Game1 : Game
         };
         _sim.OnPlayerRespawn += (playerIndex, pos) =>
             _events.Emit(_sim.Frame, new PresentationId(PresentationKind.PlayerRespawn, playerIndex), pos);
-        _sim.Chunks.OnTileBrokenImpact += (pos, type, dir, intensity) =>
+        _sim.Chunks.OnTileBrokenImpact += (pos, type, dir, intensity, layer) =>
             _events.Emit(_sim.Frame,
                          new PresentationId(PresentationKind.TileBreak,
                                             (int)MathF.Floor(pos.X / Chunk.TileSize),
-                                            (int)MathF.Floor(pos.Y / Chunk.TileSize)),
+                                            (int)MathF.Floor(pos.Y / Chunk.TileSize),
+                                            (int)layer),
                          pos, (int)type, dir, intensity);
-        _sim.Chunks.OnTilePlaced += (pos, type) =>
+        _sim.Chunks.OnTilePlacedLayer += (pos, type, layer) =>
             _events.Emit(_sim.Frame,
                          new PresentationId(PresentationKind.TilePlace,
                                             (int)MathF.Floor(pos.X / Chunk.TileSize),
-                                            (int)MathF.Floor(pos.Y / Chunk.TileSize)),
+                                            (int)MathF.Floor(pos.Y / Chunk.TileSize),
+                                            (int)layer),
                          pos, (int)type);
         _sim.Chunks.OnThornGrow += (pos, kind) =>
             _events.Emit(_sim.Frame,
@@ -1014,9 +1016,21 @@ public class Game1 : Game
                          new PresentationId(PresentationKind.ShotBurst, id.Index, id.Generation),
                          pos, team);
         _sim.OnChargedBlast += (id, pos, radius) =>
+        {
+            bool isPineconeTnt = false;
+            var entities = _sim.Entities;
+            for (int i = 0; i < entities.Count; i++)
+            {
+                if (entities[i].Id == id)
+                {
+                    isPineconeTnt = entities[i] is TntExplosive;
+                    break;
+                }
+            }
             _events.Emit(_sim.Frame,
                          new PresentationId(PresentationKind.ChargedBlast, id.Index, id.Generation),
-                         pos, (int)radius);
+                         pos, (int)radius, Vector2.Zero, isPineconeTnt ? 1f : 0f);
+        };
         // Stage exit (TutorialExit): offline only, deferred to the next Update's start.
         _pendingStageExit = null;
         if (_net == null && stage.NextStage != null)
@@ -1112,7 +1126,10 @@ public class Game1 : Game
                                           life: 0.28f + 0.08f * blastScale, thickness: 2.8f + 1.4f * blastScale);
                         Effects.Shockwave(_particles, e.Position, e.Payload * 0.45f,
                                           Color.White * (reducedFlashes ? 0.65f : 1f), life: 0.18f, thickness: 2.0f);
-                        Effects.Embers(_particles, e.Position, -Vector2.UnitY, new Color(255, 165, 65), count: 14 + (int)(12 * blastScale));
+                        if (e.Intensity > 0.5f)
+                            Effects.PineconeSporeBurst(_particles, e.Position, e.Payload, blastScale, reducedFlashes);
+                        else
+                            Effects.Embers(_particles, e.Position, -Vector2.UnitY, new Color(255, 165, 65), count: 14 + (int)(12 * blastScale));
                         _hitFeel.ShakeCamera(0.45f + 0.45f * blastScale, -Vector2.UnitY);
                     }
                     break;

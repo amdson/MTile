@@ -270,13 +270,14 @@ public class BlockGrabAction : ActionState
         return !CursorOnBody(ctx);
     }
 
-    // Is the cursor over a block on any layer? A trunk or a leaf can be grabbed (D8) as
-    // well as the ground. Not the build helper's IsCursorInSolid: that one asks about
-    // the layer the selected build material goes on.
+    // Is the cursor over a mid-plane (z = 0) solid block? Leaves (+1) and trunks (-1)
+    // are ignored so Shift+LMB under trees/shrubs cleanly grabs opponents instead of peeling
+    // foliage. Not the build helper's IsCursorInSolid: that one asks about the layer the
+    // selected build material goes on.
     private static bool IsCursorOnBlock(EnvironmentContext ctx)
     {
         var (gtx, gty) = BlockEruptionHelpers.CursorCell(ctx);
-        return ctx.Chunks.HasAnySolid(gtx, gty);
+        return ctx.Chunks.GetCellState(gtx, gty) == TileState.Solid;
     }
 
     // A few px of slop around the cursor point, so a cursor resting on the edge of a

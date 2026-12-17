@@ -781,6 +781,162 @@ public static class Effects
         }
     }
 
+    // Drifting botanical spores emitted continuously from a charging or ticking pinecone
+    // explosive. Rate and drift energy scale smoothly with `intensity` (0..1): sleepy lazy
+    // pollen wisps early -> dense luminous spore cloud right before detonation.
+    public static void PineconeSporeStream(ParticleSystem ps, Vector2 pos, float radius,
+                                           float intensity, Vector2 inheritVel, float dt)
+    {
+        if (dt <= 0f) return;
+        float s        = MathHelper.Clamp(intensity, 0f, 1f);
+        float rate     = MathHelper.Lerp(6f, 28f, s * s);
+        float expected = rate * dt;
+        int   count    = (int)expected;
+        if (R() < expected - count) count++;
+        if (count > 4) count = 4;
+        for (int i = 0; i < count; i++)
+            PineconeSpore(ps, pos, radius, s, inheritVel);
+    }
+
+    // One buoyant glowing spore mote (warm pollen-gold / chartreuse-cream) curling gently
+    // upward from a pinecone's scale crevices. Semi-luminous alpha keeps spores legible
+    // over both bright forest sky and dark underground wood.
+    public static void PineconeSpore(ParticleSystem ps, Vector2 pos, float radius,
+                                     float intensity, Vector2 inheritVel = default)
+    {
+        float s   = MathHelper.Clamp(intensity, 0f, 1f);
+        float ang = R() * MathHelper.TwoPi;
+        float r   = radius * (0.30f + R() * 0.55f);
+        var spawnPos = pos + new Vector2(MathF.Cos(ang) * r * 0.85f, MathF.Sin(ang) * r - radius * 0.12f);
+
+        var outDir = new Vector2(MathF.Cos(ang), MathF.Sin(ang));
+        var vel = inheritVel * 0.15f
+                + outDir * (10f + 20f * s) * (0.6f + R() * 0.7f)
+                + new Vector2(Rs() * (10f + 12f * s), -(12f + 22f * s + R() * 14f));
+        var acc = -vel * 1.45f + new Vector2(Rs() * 16f, -15f); // gentle drag + lateral curl + upward buoyancy
+
+        // Botanical spore palette: warm pollen-gold, soft chartreuse-pollen, radiant cream-amber.
+        float roll = R();
+        Color baseHue = roll < 0.45f ? new Color(246, 212, 82)
+                      : roll < 0.78f ? new Color(224, 232, 102)
+                                     : new Color(255, 240, 156);
+        var haloCol = Color.Lerp(baseHue, new Color(255, 250, 212), s * 0.45f);
+        float life  = 0.55f + R() * 0.48f;
+
+        ref var p = ref ps.Spawn();
+        p.Position     = spawnPos;
+        p.Velocity     = vel;
+        p.Acceleration = acc;
+        p.MaxLife      = p.Life = life;
+        p.StartColor   = new Color(haloCol.R, haloCol.G, haloCol.B, (byte)135);
+        p.EndColor     = Color.Transparent;
+        p.StartSize    = 2.8f + R() * 1.6f + 0.9f * s;
+        p.EndSize      = 1.2f;
+        p.Kind         = ParticleKind.Glow;
+
+        // Crisp pinpoint pollen core paired with ~55%+ of spores so they sparkle over light skies.
+        if (R() < 0.52f + 0.30f * s)
+        {
+            ref var c = ref ps.Spawn();
+            c.Position     = spawnPos;
+            c.Velocity     = vel;
+            c.Acceleration = acc;
+            c.MaxLife      = c.Life = life * 0.85f;
+            c.StartColor   = new Color(255, 250, 214, 225);
+            c.EndColor     = Color.Transparent;
+            c.StartSize    = 1.15f + R() * 0.45f;
+            c.EndSize      = 0.5f;
+            c.Kind         = ParticleKind.Disc;
+        }
+    }
+
+    // Detonation cloud for a pinecone explosive: an expanding, lingering cloud of luminous
+    // buoyant spores + sparkly pollen flecks + chunky tumbling bark-brown scale fragments.
+    public static void PineconeSporeBurst(ParticleSystem ps, Vector2 pos, float radius,
+                                          float blastScale, bool reducedFlashes = false)
+    {
+        float bs   = MathHelper.Clamp(blastScale, 0f, 1f);
+        float gain = reducedFlashes ? 0.65f : 1f;
+
+        // 1. Expanding lingering glowing spore cloud (fast initial puff, brakes into slow upward drift).
+        int sporeCount = 22 + (int)(16f * bs);
+        for (int i = 0; i < sporeCount; i++)
+        {
+            ref var p = ref ps.Spawn();
+            float ang = (i / (float)sporeCount) * MathHelper.TwoPi + Rs() * 0.28f;
+            var   dir = new Vector2(MathF.Cos(ang), MathF.Sin(ang));
+            float spd = radius * (1.25f + R() * 1.45f);
+            var   v   = dir * spd + new Vector2(0f, -14f);
+
+            float roll = R();
+            Color hue = roll < 0.42f ? new Color(248, 214, 82)
+                      : roll < 0.74f ? new Color(224, 234, 104)
+                                     : new Color(255, 244, 174);
+            byte alpha = (byte)(145 * gain);
+
+            p.Position     = pos + dir * (3f + R() * 8f);
+            p.Velocity     = v;
+            p.Acceleration = -v * 2.55f + new Vector2(Rs() * 20f, -20f);
+            p.MaxLife      = p.Life = 0.65f + R() * 0.70f;
+            p.StartColor   = new Color((byte)(hue.R * gain), (byte)(hue.G * gain), (byte)(hue.B * gain), alpha);
+            p.EndColor     = Color.Transparent;
+            p.StartSize    = 3.2f + R() * 2.6f;
+            p.EndSize      = 5.4f + R() * 2.4f;
+            p.Kind         = ParticleKind.Glow;
+        }
+
+        // 2. Crisp floating pollen pinpoint motes hanging inside the opened crater.
+        int speckCount = 12 + (int)(8f * bs);
+        for (int i = 0; i < speckCount; i++)
+        {
+            ref var p = ref ps.Spawn();
+            float ang = R() * MathHelper.TwoPi;
+            var   dir = new Vector2(MathF.Cos(ang), MathF.Sin(ang));
+            float spd = radius * (0.55f + R() * 1.15f);
+            var   v   = dir * spd + new Vector2(0f, -18f);
+
+            p.Position     = pos + dir * (2f + R() * 6f);
+            p.Velocity     = v;
+            p.Acceleration = -v * 2.40f + new Vector2(Rs() * 16f, -18f);
+            p.MaxLife      = p.Life = 0.55f + R() * 0.65f;
+            p.StartColor   = new Color((byte)(255f * gain), (byte)(250f * gain), (byte)(216f * gain), (byte)(225f * gain));
+            p.EndColor     = Color.Transparent;
+            p.StartSize    = 1.3f + R() * 0.7f;
+            p.EndSize      = 0.5f;
+            p.Kind         = ParticleKind.Disc;
+        }
+
+        // 3. Tumbling chunky bark-brown pinecone scale fragments arcing out under gravity.
+        int barkCount = 10 + (int)(6f * bs);
+        for (int i = 0; i < barkCount; i++)
+        {
+            ref var p = ref ps.Spawn();
+            float ang = (i / (float)barkCount) * MathHelper.TwoPi + Rs() * 0.35f;
+            var   dir = new Vector2(MathF.Cos(ang), MathF.Sin(ang));
+            float spd = (85f + R() * 155f) * (0.80f + 0.40f * bs);
+            var   v   = dir * spd + new Vector2(0f, -45f - R() * 40f);
+
+            Color barkCol = (i % 3) switch
+            {
+                0 => new Color(148,  94, 54), // warm cedar
+                1 => new Color(106,  64, 38), // deep bark
+                _ => new Color(188, 138, 86), // sunlit scale tip
+            };
+
+            p.Position        = pos + dir * (2f + R() * 5f);
+            p.Velocity        = v;
+            p.Acceleration    = -v * 0.45f + new Vector2(0f, 265f);
+            p.MaxLife         = p.Life = 0.42f + R() * 0.36f;
+            p.StartColor      = barkCol;
+            p.EndColor        = barkCol * 0f;
+            p.StartSize       = 2.6f + R() * 1.8f;
+            p.EndSize         = 1.1f;
+            p.Rotation        = R() * MathHelper.TwoPi;
+            p.AngularVelocity = Rs() * 15f;
+            p.Kind            = ParticleKind.Square;
+        }
+    }
+
     // ── Movement ────────────────────────────────────────────────────────────────
     // Soft-cloud presets use ParticleKind.Glow (ParticleSystem.SoftDot); opaque colors
     // read as dust, alpha-0 colors add light. Movement presets are fired by

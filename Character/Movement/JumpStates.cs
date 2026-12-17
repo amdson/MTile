@@ -83,7 +83,8 @@ public class JumpingState : MovementState
         && (vars.JumpHoldFrames > 0
             // The coast ends in water: neutral buoyancy never turns the rise around.
             || (ctx.Body.Velocity.Y < vars.JumpSourceVy
-                && ctx.Fluid.Submersion < SwimmingState.EntrySubmersion));
+                && ctx.Fluid.Submersion < SwimmingState.EntrySubmersion
+                && !ctx.Fluid.HeadSubmerged));
 
     public override void Enter(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)
     {
@@ -168,7 +169,7 @@ public class DoubleJumpingState : MovementState
         // Shift+Space in the air is the dash chord (DashState), never a double jump.
         if (ctx.Input.Shift) return false;
         // In the water the press is WaterJumpState's, even on the frame of entry.
-        if (ctx.Fluid.Submersion >= SwimmingState.EntrySubmersion) return false;
+        if (ctx.Fluid.Submersion >= SwimmingState.EntrySubmersion || ctx.Fluid.HeadSubmerged) return false;
         return ctx.Intents.Peek(IntentType.Jump, ctx.CurrentFrame, out _, ctx.JumpBufferFrames)
             && !abilities.HasDoubleJumped && !JumpingState.HasLaunchSource(ctx, abilities);
     }

@@ -68,10 +68,11 @@ public sealed class CombatSystem
     // ordering when the hitbox is occluded (see TileReach).
     private readonly List<(float key, int gtx, int gty)> _scratchCells = new();
 
-    // Cosmetic: a player-owned hitbox with an origin touched terrain this frame —
-    // (HitId, contact point on the nearest reachable cell, unit direction into the
-    // surface). Raised every frame of overlap and before damage, so it also fires
-    // for a cell the hit breaks. Subscribers dedupe by HitId; nothing sim-side reads it.
+    // Cosmetic: a player-owned hitbox with an origin struck non-leaf terrain this frame —
+    // (HitId, contact point on the nearest struck cell, unit direction into the surface).
+    // Raised every frame of overlap on the actual DamageCellStack result, so it also fires
+    // for a cell the hit breaks while skipping soft +1 foliage. Subscribers dedupe by
+    // HitId; nothing sim-side reads it.
     public event Action<int, Vector2, Vector2> OnTerrainStrike;
 
     // Cosmetic: two attacks clanked this frame — (HitId a, HitId b, contact point,
@@ -212,14 +213,6 @@ public sealed class CombatSystem
                     bool midReachable = true;
                     if (hit.Occluded && !TileReach.IsStackReachable(chunks, hit.Origin, gtx, gty, out midReachable))
                         continue;
-                    if (wantStrike)
-                    {
-                        float ts = Chunk.TileSize;
-                        var p = new Vector2(Math.Clamp(aim.X, gtx * ts, (gtx + 1) * ts),
-                                            Math.Clamp(aim.Y, gty * ts, (gty + 1) * ts));
-                        float d = Vector2.DistanceSquared(p, aim);
-                        if (d < bestStrike) { bestStrike = d; strikeAt = p; }
-                    }
                     // Top block first (+1, 0, -1), leftover damage carrying on (D2).
                     // A mid spike is left to HitSpikes below, which wears it per attack
                     // instead of knocking it off outright. Capped layers below the top
@@ -230,16 +223,27 @@ public sealed class CombatSystem
                     var breakDir = ResolveTileBreakDir(in hit, gtx, gty, aim);
                     chunks.DamageCellStack(gtx, gty, hit.Damage, out var sum, breakDir, breakIntensity,
                                            hit.TileMaxMaterialHP, midHit);
-                    if (hit.RecoilScale > 0f)
+                    bool hasHitLayer = RecoilLayer(in sum, out var hitLayer);
+                    var hitTypeBefore = hasHitLayer ? stackBefore.Type(hitLayer) : default;
+                    if (wantStrike && hasHitLayer && hitTypeBefore != TileType.Leaves)
+                    {
+                        float ts = Chunk.TileSize;
+                        var p = new Vector2(Math.Clamp(aim.X, gtx * ts, (gtx + 1) * ts),
+                                            Math.Clamp(aim.Y, gty * ts, (gty + 1) * ts));
+                        float d = Vector2.DistanceSquared(p, aim);
+                        if (d < bestStrike) { bestStrike = d; strikeAt = p; }
+                    }
+                    if (hit.RecoilScale > 0f && hasHitLayer && hitTypeBefore != TileType.Leaves)
                     {
                         // Recoil comes off the deepest block the hit actually met
                         // (D6): the one that stopped it, else the last one it broke.
                         // Material and MaxHP are as they were before the hit, since a
                         // break clears the cell (and any ThornRot entry).
-                        if (!RecoilLayer(in sum, out var recoilLayer)) continue;
-                        bool broke = sum.Broke(recoilLayer);
-                        var typeBefore = stackBefore.Type(recoilLayer);
-                        float maxHpBefore = stackBefore.MaxHp(recoilLayer);
+                        // Leaves are soft foliage — skipped above so they never bounce
+                        // weapons or latch `alreadyHit` before stone behind them; -1 Wood
+                        // trunks still bounce normally.
+                        bool broke = sum.Broke(hitLayer);
+                        float maxHpBefore = stackBefore.MaxHp(hitLayer);
                         // Two gates, both must allow before crediting recoil:
                         //   BreakProtected ⇒ skip cells that this hit destroyed.
                         //   MinMaterialHP  ⇒ skip cells whose effective durability is below
@@ -249,7 +253,7 @@ public sealed class CombatSystem
                         if (!breakAllows || !hardEnough) continue;
                         if (hit.Mode == KnockbackMode.Collision)
                         {
-                            float e = MaterialStrengths.RestitutionFor(typeBefore);
+                            float e = MaterialStrengths.RestitutionFor(hitTypeBefore);
                             if (e > surfaceRestitution) surfaceRestitution = e;
                         }
                         else

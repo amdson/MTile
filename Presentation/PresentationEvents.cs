@@ -37,19 +37,20 @@ public enum PresentationKind : byte
 }
 
 // Identity of a presentation event. Must be derivable from sim state alone — never a
-// counter, never allocation order. A and B are kind-specific: tile coords for
-// TileBreak, player index for PlayerRespawn.
+// counter, never allocation order. A, B and C are kind-specific: tile coords (A, B)
+// plus z-layer (C) for TileBreak/TilePlace, player index for PlayerRespawn.
 public readonly struct PresentationId : IEquatable<PresentationId>
 {
     public readonly PresentationKind Kind;
     public readonly int A;
     public readonly int B;
+    public readonly int C;
 
-    public PresentationId(PresentationKind kind, int a = 0, int b = 0) { Kind = kind; A = a; B = b; }
+    public PresentationId(PresentationKind kind, int a = 0, int b = 0, int c = 0) { Kind = kind; A = a; B = b; C = c; }
 
-    public bool Equals(PresentationId o) => Kind == o.Kind && A == o.A && B == o.B;
+    public bool Equals(PresentationId o) => Kind == o.Kind && A == o.A && B == o.B && C == o.C;
     public override bool Equals(object o) => o is PresentationId p && Equals(p);
-    public override int GetHashCode() => ((int)Kind * 397 ^ A) * 397 ^ B;
+    public override int GetHashCode() => (((int)Kind * 397 ^ A) * 397 ^ B) * 397 ^ C;
 }
 
 public readonly struct PresentationEvent

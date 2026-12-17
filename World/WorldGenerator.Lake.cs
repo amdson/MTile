@@ -97,8 +97,10 @@ public sealed partial class WorldGenerator
                 }
                 else if (wy >= cliffTop + (wx - cliff1))
                 {
-                    // Steps: only ever raise the ground, never cut it.
+                    // Steps: only ever raise the ground, never cut it. Clear foreground leaves
+                    // so hillside shrubs or canopy overhangs never stay pasted onto stone steps.
                     Fill(ref t, TileType.Stone, force: false);
+                    chunk.FrontTiles[tx, ty] = default;
                 }
             }
         }

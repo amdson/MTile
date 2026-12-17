@@ -516,6 +516,7 @@ public sealed partial class WorldGenerator
         int bx = slotIndex * spacing + (int)((h >> 8) % (uint)spacing);
         if ((bx >= -2 && bx <= 2) || (bx >= 7 && bx <= 11)) return;   // keep spawn feet tidy
         if (_cfg.BoundaryHalfWidth > 0 && Math.Abs(bx) > _cfg.BoundaryHalfWidth - 4) return;
+        if (InLakeCarve(bx)) return;
 
         float slope = MathF.Abs(HeightAt(bx + 1) - HeightAt(bx - 1)) * 0.5f;
         if (slope > 1.1f) return;

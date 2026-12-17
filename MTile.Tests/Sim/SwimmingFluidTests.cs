@@ -372,4 +372,142 @@ public class SwimmingFluidTests
                $"{BitConverter.SingleToInt32Bits(p.Body.Velocity.X)},{BitConverter.SingleToInt32Bits(p.Body.Velocity.Y)}," +
                $"{p.CurrentStateName},{p.Abilities.WaterDoubleJumpReadyFrame},{p.Abilities.WaterDashReadyFrame},{p.Abilities.HasDashed}";
     }
+
+    [Fact]
+    public void FloorPush_DoesNotChainInMidWater_AndShallowSurfaceUsesDoubleJump()
+    {
+        // Part 1: pushing off the lakebed and pressing Space again 1+ tile off the bed
+        // (still inside TryGetGround's ~22 px reach) must use cooldown-gated DoubleJump,
+        // never chain a second free FloorPush.
+        var s = new Swimmer(Pool(6), new Vector2(20 * T + 8f, 10 * T));
+        s.Step(new PlayerInput { Down = true }, 90).Step(Idle, 5);
+        s.Step(Space, 1);
+        Assert.Equal(nameof(WaterJumpState), s.State);
+        Assert.Equal(WaterJumpKind.FloorPush, s.P.CurrentMoveVars.WaterJumpKind);
+
+        s.Step(Space, 4).Step(Idle, 7);
+        Assert.Equal(nameof(SwimmingState), s.State);
+        float bedGap = 12 * T - s.P.Body.Bounds.Bottom;
+        Assert.True(bedGap > T, $"expected body 1+ tile off bed before retry, gap={bedGap}");
+
+        s.Step(Space, 1);
+        Assert.Equal(nameof(WaterJumpState), s.State);
+        Assert.Equal(WaterJumpKind.DoubleJump, s.P.CurrentMoveVars.WaterJumpKind);
+        Assert.True(s.P.Abilities.WaterDoubleJumpReadyFrame > s.P.Frame);
+
+        s.Step(Idle, 10).Step(Space, 1);
+        Assert.NotEqual(nameof(WaterJumpState), s.State);
+
+        // Part 2: floating at the surface of a 3-tile pool (bed within TryGetGround reach
+        // but well over 5 px below feet) must fire WaterDoubleJump with cooldown, not FloorPush.
+        var shallow = new Swimmer(Pool(3), new Vector2(20 * T + 8f, 7 * T));
+        shallow.Step(new PlayerInput { Up = true }, 120).Step(Idle, 120);
+        Assert.Equal(nameof(SwimmingState), shallow.State);
+        Assert.False(shallow.Fluid.HeadSubmerged);
+
+        shallow.Step(Space, 1);
+        Assert.Equal(nameof(WaterJumpState), shallow.State);
+        Assert.Equal(WaterJumpKind.DoubleJump, shallow.P.CurrentMoveVars.WaterJumpKind);
+        Assert.True(shallow.P.Abilities.WaterDoubleJumpReadyFrame > shallow.P.Frame);
+
+        shallow.Step(Idle, 15).Step(Space, 1);
+        Assert.NotEqual(nameof(WaterJumpState), shallow.State);
+    }
+
+    [Fact]
+    public void SurfaceJumpTap_IsNotSlammedDownByIdleSurfaceDamping()
+    {
+        var s = new Swimmer(Pool(6), new Vector2(20 * T + 8f, 8 * T));
+        s.Step(new PlayerInput { Up = true }, 180).Step(Idle, 180);
+        Assert.Equal(nameof(SwimmingState), s.State);
+        Assert.False(s.Fluid.HeadSubmerged);
+        float y0 = s.P.Body.Position.Y;
+
+        // 1-frame Space tap launches upward; on frame 2 SwimmingState resumes while still rising.
+        s.Step(Space, 1);
+        Assert.Equal(nameof(WaterJumpState), s.State);
+        s.Step(Idle, 1);
+        float vyBefore = s.P.Body.Velocity.Y;
+        Assert.True(vyBefore < -50f, $"expected upward launch after tap, vy={vyBefore}");
+
+        s.Step(Idle, 1);
+        Assert.Equal(nameof(SwimmingState), s.State);
+        float vyAfter = s.P.Body.Velocity.Y;
+        Assert.True(vyAfter <= vyBefore * 0.80f,
+            $"idle surface damping must not slam upward coast (vyBefore={vyBefore}, vyAfter={vyAfter})");
+
+        float minY = s.P.Body.Position.Y;
+        for (int i = 0; i < 20; i++)
+        {
+            s.Step(Idle, 1);
+            if (s.P.Body.Position.Y < minY) minY = s.P.Body.Position.Y;
+        }
+        Assert.True(y0 - minY > 6.5f, $"surface tap should coast cleanly upward (rise={y0 - minY})");
+
+        // Downward settling back onto the neutral waterline still damps cleanly.
+        s.Step(Idle, 150);
+        Assert.Equal(nameof(SwimmingState), s.State);
+        Assert.False(s.Fluid.HeadSubmerged);
+        Assert.True(MathF.Abs(s.P.Body.Velocity.Y) < 1f, $"expected settled idle float, vy={s.P.Body.Velocity.Y}");
+    }
+
+    [Fact]
+    public void UnderwaterSteps_StaySwimming_NeverMantleOrStairClimb()
+    {
+        // 3-tile pool stepping up to 2 tiles deep (x=16..18) and 1 tile deep (x=19..25):
+        // two consecutive 1-tile underwater risers with water directly above every tread.
+        var sb = new StringBuilder();
+        for (int y = 0; y < 6; y++) sb.Append(new string('.', 40)).Append('\n');
+        sb.Append(new string('X', 10)).Append(new string('~', 22)).Append(new string('X', 8)).Append('\n');
+        sb.Append(new string('X', 10)).Append(new string('~', 9)).Append(new string('X', 7)).Append(new string('~', 6)).Append(new string('X', 8)).Append('\n');
+        sb.Append(new string('X', 10)).Append(new string('~', 6)).Append(new string('X', 10)).Append(new string('~', 6)).Append(new string('X', 8)).Append('\n');
+        sb.Append(new string('X', 40)).Append('\n');
+        var c = AsciiTerrain.FromAscii(sb.ToString());
+        for (int i = 0; i < 40; i++) c.TickSprouts(Simulation.FixedDt);
+
+        var s = new Swimmer(c, new Vector2(13 * T, 6.7f * T));
+        s.Step(new PlayerInput { Right = true }, 150);
+
+        Assert.All(s.States, st => Assert.Equal(nameof(SwimmingState), st));
+        Assert.DoesNotContain(nameof(MantleState), s.States);
+        Assert.DoesNotContain(nameof(StairClimbState), s.States);
+        Assert.True(s.P.Body.Position.X > 16 * T, $"expected to swim across underwater step 1 into step 2, x={s.P.Body.Position.X}");
+    }
+
+    [Fact]
+    public void SwimmingIntoDryBank_FromDeepWater_AutoMantlesOutOntoShore()
+    {
+        // 6-tile-deep pool with a 1-tile dry bank rising above the waterline (row 5 dry bank,
+        // rows 6..11 water, row 12 deep lakebed — no ground underfoot at the surface).
+        var sb = new StringBuilder();
+        for (int y = 0; y < 5; y++) sb.Append(new string('.', 40)).Append('\n');
+        sb.Append(new string('X', 14)).Append(new string('.', 12)).Append(new string('X', 14)).Append('\n');
+        for (int y = 6; y < 12; y++)
+            sb.Append(new string('X', 14)).Append(new string('~', 12)).Append(new string('X', 14)).Append('\n');
+        sb.Append(new string('X', 40)).Append('\n');
+        var raised = AsciiTerrain.FromAscii(sb.ToString());
+        for (int i = 0; i < 40; i++) raised.TickSprouts(Simulation.FixedDt);
+
+        var s = new Swimmer(raised, new Vector2(23 * T, 8 * T));
+        s.Step(new PlayerInput { Up = true }, 120).Step(Idle, 120);
+        Assert.Equal(nameof(SwimmingState), s.State);
+        Assert.False(s.Fluid.HeadSubmerged);
+        Assert.False(GroundChecker.TryFind(s.P.Body, s.C, PlayerCharacter.Radius, PlayerCharacter.Radius,
+            GroundChecker.StandingProbeSlack, out _), "deep pool must have no ground underfoot");
+
+        s.Step(new PlayerInput { Right = true }, 120).Step(Idle, 15);
+        Assert.Contains(nameof(MantleState), s.States);
+        Assert.Equal(nameof(StandingState), s.State);
+        Assert.True(s.P.Body.Position.X > 26 * T, $"expected swimmer on raised dry bank, x={s.P.Body.Position.X}");
+        Assert.True(s.P.Body.Bounds.Bottom <= 5 * T + 1f, $"expected feet atop bank row 5, bottom={s.P.Body.Bounds.Bottom}");
+
+        // Flush-rim 6-tile-deep pool (bank top on water surface row 6) also auto-mantles cleanly.
+        var flush = new Swimmer(Pool(6), new Vector2(23 * T, 8 * T));
+        flush.Step(new PlayerInput { Up = true }, 120).Step(Idle, 120);
+        flush.Step(new PlayerInput { Right = true }, 120).Step(Idle, 15);
+        Assert.Contains(nameof(MantleState), flush.States);
+        Assert.Equal(nameof(StandingState), flush.State);
+        Assert.True(flush.P.Body.Position.X > 26 * T, $"expected swimmer on flush dry bank, x={flush.P.Body.Position.X}");
+        Assert.True(flush.P.Body.Bounds.Bottom <= 6 * T + 1f, $"expected feet atop bank row 6, bottom={flush.P.Body.Bounds.Bottom}");
+    }
 }

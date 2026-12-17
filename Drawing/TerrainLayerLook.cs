@@ -37,10 +37,11 @@ public static class TerrainLayerLook
     public const float FrontFlatAlpha    = 0.62f;
     public const float FrontPaintedAlpha = 0.85f;
     // Ink on the canopy, as a share of the z = 0 alpha: seams, pooled pigment, contour
-    // strokes and corner arcs. Soft, so a crown never rings a player in heavy ink.
-    public const float FrontSeamScale = 0.35f;
-    public const float FrontPoolScale = 0.45f;
-    public const float FrontLineScale = 0.40f;
+    // strokes and corner arcs. Interior grid seams are skipped on +1 foliage (players
+    // pass behind leaves and don't need tile-grid lines drawn across canopies).
+    public const float FrontSeamScale = 0f;
+    public const float FrontPoolScale = 0.38f;
+    public const float FrontLineScale = 0.35f;
 
     // ---- light ---------------------------------------------------------------------
     // Sky light kept per foreground (leaf) cell above a cell: a crown casts soft shade.

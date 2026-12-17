@@ -180,16 +180,6 @@ public sealed partial class CharacterAnimator
     // delaying movement response or uncoiling the weapon arm.
     private const float  ChargeReversalUprightWeight = 0.70f;
     private readonly int _chestBone, _headBone, _shoulderLBone, _shoulderRBone;
-    // Swim pitch (Plans/TODO_GROUP_D_PLAN.md §3.6): a small velocity-guided chest nudge on
-    // the swim clips — swimming up tilts the chest back toward upright, diving tips it
-    // forward — with the head counter-rotating so the gaze stays level. Applied post-emit
-    // to the drawn pose only (never _thetaEmitted, the solve, or anything the sim reads),
-    // eased so clip switches and water exits fade it rather than pop it.
-    private const float SwimPitchMax       = 0.16f;  // rad, cap on the chest nudge
-    private const float SwimPitchFullSpeed = 30f;    // px/s vertical speed that reaches the cap
-    private const float SwimPitchHeadShare = 0.6f;   // fraction the head counter-rotates
-    private const float SwimPitchRate      = 8f;     // 1/s ease toward the target
-    private float _swimPitch;
     private readonly SkeletonPose _stabBridgeFrom;
     private bool  _stabBridgeActive;
     private float _stabBridgeElapsed;
@@ -1043,7 +1033,6 @@ public sealed partial class CharacterAnimator
         //    fast path (the retired BlendToward is the closed form of that objective), so a
         //    constrained tip (pin, planted foot) is satisfied on the RENDERED skeleton.
         _pose.CopyFrom(_target);
-        ApplySwimPitch(in s, dt);
         // Declarative driven bones (e.g. aim_pivot with Driver="aim" or "upright"): evaluated
         // post-emit so they track runtime parameters without smoothing lag and never leak into
         // _thetaEmitted or solver priors.
@@ -1265,23 +1254,6 @@ public sealed partial class CharacterAnimator
         if (_shoulderLBone >= 0) pose.Local[_shoulderLBone].Rotation -= deltaChest;
         if (_shoulderRBone >= 0) pose.Local[_shoulderRBone].Rotation -= deltaChest;
         if (_headBone >= 0) pose.Local[_headBone].Rotation -= deltaChest * 0.45f;
-    }
-
-    // Render-only: eases _swimPitch toward a vertical-velocity target while a swim clip plays
-    // (zero otherwise) and adds it to the emitted chest, counter-rotating the head.
-    private void ApplySwimPitch(in CharacterAnimSample s, float dt)
-    {
-        bool swimming = s.Tag == AnimTag.Swimming
-            && _state.Clip is (AnimClip.SwimTread or AnimClip.SwimStroke);
-        float target = swimming
-            ? SwimPitchMax * Math.Clamp(s.Velocity.Y / SwimPitchFullSpeed, -1f, 1f)
-            : 0f;
-        _swimPitch += (target - _swimPitch) * (1f - MathF.Exp(-SwimPitchRate * MathF.Max(dt, 0f)));
-        if (MathF.Abs(_swimPitch) < 1e-4f) { if (!swimming) _swimPitch = 0f; return; }
-        if (_chestBone < 0) return;
-        // Y-down: +rotation tips the chest toward +X (forward), so diving (Vy > 0) leans in.
-        _pose.Local[_chestBone].Rotation += _swimPitch;
-        if (_headBone >= 0) _pose.Local[_headBone].Rotation -= _swimPitch * SwimPitchHeadShare;
     }
 
     private void ResolveSupportBones(Skeleton rig)

@@ -187,7 +187,8 @@ public sealed class CosmeticUpdateSystem
                 _localAirTime += simDt;
                 float vy = localPlayer.Body.Velocity.Y;
                 bool launching = localPlayer.CurrentState is JumpingState or RunningJumpState
-                                 or DoubleJumpingState or WallJumpingState or LedgeJumpState;
+                                 or DoubleJumpingState or WallJumpingState or LedgeJumpState
+                                 or ZTrunkJumpState or WaterJumpState;
                 if (launching)
                 {
                     _localPeakFallSpeed = 0f;
@@ -226,7 +227,11 @@ public sealed class CosmeticUpdateSystem
             }
         }
 
-        if (simDt > 0f) EmitWaterSplashes(sim, simDt);
+        if (simDt > 0f)
+        {
+            EmitWaterSplashes(sim, simDt);
+            EmitPineconeSpores(sim, simDt);
+        }
 
         _particles.Update(dt);
 
@@ -264,10 +269,50 @@ public sealed class CosmeticUpdateSystem
             Effects.WaterSplash(_particles, new Vector2(p.Body.Position.X, p.Body.Bounds.Bottom),
                                 MathF.Abs(p.Body.Velocity.Y), entering: false);
         }
-        else if (emitBubble && sample.Submersion >= 0.35f && speed > 28f)
+        else if (emitBubble && sample.Submersion >= 0.35f && speed > 12f)
         {
             Effects.SwimBubble(_particles, p.Body.Position, p.Body.Velocity);
         }
+    }
+
+    // Render-only drifting spore particles emitted from live pinecone explosives and
+    // from players currently conjuring/charging one in TntSummonAction. Reads live sim
+    // state without mutating it, so rollback stays unaffected.
+    private void EmitPineconeSpores(Simulation sim, float simDt)
+    {
+        var entities = sim.Entities;
+        for (int i = 0; i < entities.Count; i++)
+        {
+            if (entities[i] is not TntExplosive tnt || tnt.IsDead || tnt.Detonated) continue;
+            float u           = tnt.FuseFraction;
+            float chargeScale = MathHelper.Lerp(0.90f, 1.12f, tnt.Charge);
+            float swell       = u > 0.80f ? 1f + 0.30f * MathF.Pow((u - 0.80f) / 0.20f, 1.6f) : 1f;
+            float radius      = TntExplosive.HalfSize * chargeScale * swell;
+            float intensity   = MathHelper.Clamp(0.20f + 0.78f * u + 0.14f * tnt.Charge, 0f, 1f);
+            Effects.PineconeSporeStream(_particles, tnt.Body.Position, radius, intensity, tnt.Body.Velocity, simDt);
+        }
+
+        EmitHeldPineconeSpores(sim.Player, simDt);
+        var secondaries = sim.SecondaryPlayers;
+        for (int i = 0; i < secondaries.Count; i++)
+            EmitHeldPineconeSpores(secondaries[i].Player, simDt);
+    }
+
+    private void EmitHeldPineconeSpores(PlayerCharacter p, float simDt)
+    {
+        if (p == null || p.CurrentAction is not TntSummonAction) return;
+        var vars = p.CurrentActionVars;
+        if (vars.TntSpawned) return;
+
+        var   handPos     = TntSummonAction.HeldExplosivePos(p.Body, in vars);
+        float startupFrac = MathHelper.Clamp(vars.TimeInState / MathF.Max(TntSummonAction.StartupSeconds, 1e-4f), 0f, 1f);
+        float charge      = MathHelper.Clamp(vars.ChargeTime, 0f, 1f);
+        float sizeScale   = startupFrac < 1f
+            ? MathHelper.Lerp(0.45f, 0.90f, startupFrac)
+            : MathHelper.Lerp(0.90f, 1.15f, charge);
+        float radius      = TntExplosive.HalfSize * sizeScale;
+        float intensity   = MathHelper.Clamp(0.15f + 0.45f * charge, 0f, 1f);
+        Effects.PineconeSporeStream(_particles, handPos, radius, intensity, p.Body.Velocity, simDt);
     }
 
     // Optional camera subject. Null (the default) follows the local player; the fight

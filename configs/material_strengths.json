@@ -38,7 +38,7 @@
 
   // Natural & built painted block materials (Assets/Tiles/*.png).
   "Wood":        { "MaxHP": 9.0,  "BuildCost": 3.0, "ZFriction": 0.35, "ZClimbable": true },
-  "Leaves":      { "MaxHP": 1.2,  "BuildCost": 0.8, "ZFriction": 3.20, "ZClimbable": false },
+  "Leaves":      { "MaxHP": 1.2,  "BuildCost": 0.8, "ZFriction": 1.50, "ZClimbable": false },
   "Planks":      { "MaxHP": 8.0,  "BuildCost": 2.5, "ZFriction": 0.40, "ZClimbable": true },
   "Cobblestone": { "MaxHP": 14.0, "BuildCost": 4.5, "ZFriction": 0.50, "ZClimbable": true },
   "Mud":         { "MaxHP": 4.0,  "BuildCost": 1.5, "ZFriction": 1.40, "ZClimbable": false },

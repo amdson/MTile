@@ -36,6 +36,14 @@ public abstract class ClimbManeuverBase : MovementState
     protected abstract string ClipName { get; }
     // Per-maneuver off switch (MovementConfig), checked with CorrectorClimbEnabled.
     protected virtual bool Enabled => true;
+    // Only MantleState may climb out of surface swimming onto a dry 1-tile shoreline bank.
+    protected virtual bool AllowWaterExit => false;
+
+    protected bool IsWaterExitContext(EnvironmentContext ctx)
+        => AllowWaterExit
+        && ctx.PreviousState(0) is SwimmingState
+        && ctx.Fluid.Submersion >= SwimmingState.ExitSubmersion
+        && !ctx.Fluid.HeadSubmerged;
 
     // Each subclass names its own clip family. They shared AnimTag.Parkour (and so one clip)
     // until 2026-08-04 — a speed vault, a flush climb and a two-block arc all reading as the
@@ -60,7 +68,7 @@ public abstract class ClimbManeuverBase : MovementState
     {
         var cfg = MovementConfig.Current;
         if (!cfg.CorrectorClimbEnabled || !Enabled) return false;
-        if (ctx.Intent.HeldHorizontal != _dir || !ctx.TryGetGround(out _)) return false;
+        if (ctx.Intent.HeldHorizontal != _dir) return false;
         // Launch gate (StandingState's entry rule): a body rising faster than
         // support could ever push it is ballistic — the ground probe merely
         // SEEING a floor doesn't make it standable. Without this the vault
@@ -71,11 +79,96 @@ public abstract class ClimbManeuverBase : MovementState
         // MantleState; the taller band has no mantle partner and fires at any speed.
         if (RequiresRunningEntry && _dir * ctx.Body.Velocity.X <= cfg.MantleMaxEntrySpeed) return false;
 
+        if (!TryResolveClimbTarget(ctx, out var corner, out float targetY, out float gateY,
+                                   out float ceilY, out bool waterExit))
+            return false;
+        // Bid only on a lip that has not just beaten a climb with this direction held.
+        if (abilities.FailedLipDir == _dir && abilities.FailedLip == corner) return false;
+
+        // Trigger-by-feasibility aligned with PathTracker execution: test the exact
+        // authored Hermite clip in C-space first (24 point queries, zero solver cost
+        // on open steps); only when an obstacle clips the authored crest, ask
+        // LatticePathPlanner.Solve — the same fallback Update will follow — whether
+        // a clear C-space route delivers past the lip at gate height.
+        var s = ctx.Corrector;
+        if (s == null) return true;   // hand-built test contexts: cheap gates only
+        var clip = ReferenceClipRegistry.Get(ClipName);
+        if (clip == null) return true;
+
+        var refEntry  = ctx.Body.Position;
+        var refGate   = new Vector2(corner.X + _dir * (0.5f * PlayerCharacter.Radius + 2f),
+                                    gateY);
+        var frame     = new ReferenceFrame(clip, refEntry, refGate);
+        int clipNv    = PathTracker.BuildClipPolyline(s, refEntry, clip, frame, out _);
+        if (PathTracker.IsPolylineClear(ctx.Chunks, ctx.Body.Polygon, s.BeadVerts, clipNv))
+            return true;
+
+        float vy0 = LaunchHopVy(ctx, targetY, ceilY, waterExit);
+        var postHopVel  = new Vector2(ctx.Body.Velocity.X, MathF.Min(ctx.Body.Velocity.Y, -vy0));
+        var toGate      = refGate - refEntry;
+        var fallbackDir = toGate.LengthSquared() > 1e-6f
+            ? Vector2.Normalize(toGate)
+            : Vector2.Normalize(new Vector2(_dir, -0.5f));
+        float lookahead = MathF.Max(CorrectorChannels.GripReach,
+                                    toGate.Length() + Chunk.TileSize);
+        int latticeCount = s.Lattice.Solve(ctx.Chunks, ctx.Body.Polygon, refEntry, postHopVel,
+            fallbackDir, hover: false, 0f, riseCost: 0f, recoverCost: 0f,
+            s.LatticePath, out _, out _, lookahead);
+        if (latticeCount < 2) return false;
+
+        for (int k = 0; k < latticeCount; k++)
+        {
+            var pt = s.LatticePath[k].Pos;
+            if (pt.Y <= targetY + cfg.CorrectorRefusalResidual
+                && _dir * (pt.X - corner.X) > 0f)
+                return true;
+        }
+        return false;
+    }
+
+    // Resolves the climb lip, landing target Y, clip gate Y, and overhead ceiling.
+    // On dry land this reads CorridorProbe (rejecting underwater landings so submerged
+    // steps stay pure swimming). For MantleState swimming head-out at the surface, it
+    // reads the dry shoreline bank directly so deep-water banks auto-mantle cleanly.
+    private bool TryResolveClimbTarget(EnvironmentContext ctx, out Vector2 corner,
+        out float targetY, out float gateY, out float ceilY, out bool waterExit)
+    {
+        corner = default; targetY = 0f; gateY = 0f; ceilY = float.NegativeInfinity; waterExit = false;
+        var cfg = MovementConfig.Current;
+
+        if (IsWaterExitContext(ctx))
+        {
+            if (!SwimmingState.TryFindShorelineBank(ctx, _dir, out corner, out ceilY))
+                return false;
+            if (ctx.TryGetCeiling(out var overhead) && overhead.Position.Y > ceilY)
+                ceilY = overhead.Position.Y;
+            // Water-exit climb lands just above the dry bank top (inside StandingState's
+            // leg-reach window) so the arc clears the lip cleanly within MaxLipManeuverTime
+            // and StandingState smoothly lifts the body the remaining px to hover.
+            float maxGateY = corner.Y - MovementLadder.HullBottom - 0.5f;
+            targetY = corner.Y - MovementLadder.HullBottom - 8f;
+            if (!float.IsNegativeInfinity(ceilY))
+                targetY = MathF.Max(targetY, ceilY + PlayerCharacter.Radius + 1f);
+            targetY = MathF.Min(targetY, maxGateY - 1f);
+            gateY   = MathF.Min(targetY + 2f, maxGateY);
+            waterExit = true;
+            return true;
+        }
+
+        if (!ctx.TryGetGround(out _)) return false;
+
         var corridor = ctx.GetCorridor(_dir);
         if (!corridor.TryFirstRise(out var rise)) return false;
         if (rise.Delta < RiseBandMin || rise.Delta > RiseBandMax) return false;
-        // Bid only on a lip that has not just beaten a climb with this direction held.
-        if (abilities.FailedLipDir == _dir && abilities.FailedLip == rise.Pos) return false;
+
+        // Never climb onto an underwater landing: submerged steps stay pure swimming.
+        if (ctx.Chunks != null)
+        {
+            int landGx = (int)MathF.Floor((rise.Pos.X + _dir * 2f) / Chunk.TileSize);
+            int landGy = (int)MathF.Floor((rise.Pos.Y - 2f) / Chunk.TileSize);
+            if (ctx.Chunks.GetCellFluid(landGx, landGy) != Fluid.None)
+                return false;
+        }
 
         // A climb lands to STAY. A landing under a low ceiling is fine when it
         // is a PLATEAU (the corridor's crouch-raised gate exists for exactly
@@ -98,47 +191,14 @@ public abstract class ClimbManeuverBase : MovementState
         float dist = _dir * (rise.Pos.X - ctx.Body.Bounds.Side(_dir));
         if (dist > cfg.CorrectorClimbTriggerDistance) return false;
 
-        // Trigger-by-feasibility aligned with PathTracker execution: test the exact
-        // authored Hermite clip in C-space first (24 point queries, zero solver cost
-        // on open steps); only when an obstacle clips the authored crest, ask
-        // LatticePathPlanner.Solve — the same fallback Update will follow — whether
-        // a clear C-space route delivers past the lip at gate height.
-        var s = ctx.Corrector;
-        if (s == null) return true;   // hand-built test contexts: cheap gates only
-        var clip = ReferenceClipRegistry.Get(ClipName);
-        if (clip == null) return true;
-
-        float targetY = corridor.ClimbTargetY(rise.Column);
-        var refEntry  = ctx.Body.Position;
-        var refGate   = new Vector2(rise.Pos.X + _dir * (0.5f * PlayerCharacter.Radius + 2f),
-                                    targetY + 2f);
-        var frame     = new ReferenceFrame(clip, refEntry, refGate);
-        int clipNv    = PathTracker.BuildClipPolyline(s, refEntry, clip, frame, out _);
-        if (PathTracker.IsPolylineClear(ctx.Chunks, ctx.Body.Polygon, s.BeadVerts, clipNv))
-            return true;
-
-        float vy0 = MathF.Min(ApexHopVy(ctx, targetY), CeilingCapVy(ctx, rise));
-        vy0 = MathF.Min(vy0, cfg.MaxAssistRiseSpeed);
-        var postHopVel  = new Vector2(ctx.Body.Velocity.X, MathF.Min(ctx.Body.Velocity.Y, -vy0));
-        var toGate      = refGate - refEntry;
-        var fallbackDir = toGate.LengthSquared() > 1e-6f
-            ? Vector2.Normalize(toGate)
-            : Vector2.Normalize(new Vector2(_dir, -0.5f));
-        float lookahead = MathF.Max(CorrectorChannels.GripReach,
-                                    toGate.Length() + Chunk.TileSize);
-        int latticeCount = s.Lattice.Solve(ctx.Chunks, ctx.Body.Polygon, refEntry, postHopVel,
-            fallbackDir, hover: false, 0f, riseCost: 0f, recoverCost: 0f,
-            s.LatticePath, out _, out _, lookahead);
-        if (latticeCount < 2) return false;
-
-        for (int k = 0; k < latticeCount; k++)
-        {
-            var pt = s.LatticePath[k].Pos;
-            if (pt.Y <= targetY + cfg.CorrectorRefusalResidual
-                && _dir * (pt.X - rise.Pos.X) > 0f)
-                return true;
-        }
-        return false;
+        corner  = rise.Pos;
+        targetY = corridor.ClimbTargetY(rise.Column);
+        gateY   = targetY + 2f;
+        int lastCol = Math.Min(rise.Column + 2, corridor.ColumnCount - 1);
+        for (int i = 0; i <= lastCol; i++)
+            if (!float.IsNegativeInfinity(corridor.CeilY[i]) && corridor.CeilY[i] > ceilY)
+                ceilY = corridor.CeilY[i];
+        return true;
     }
 
     public override bool CheckConditions(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)
@@ -165,10 +225,10 @@ public abstract class ClimbManeuverBase : MovementState
     {
         var cfg = MovementConfig.Current;
         vars.TimeInState = 0f;
-        var corridor = ctx.GetCorridor(_dir);
-        corridor.TryFirstRise(out var rise);   // precondition just verified it exists
-        vars.MantleCorner    = rise.Pos;
-        vars.MantleTargetY   = corridor.ClimbTargetY(rise.Column);
+        TryResolveClimbTarget(ctx, out var corner, out float targetY, out float gateY,
+                              out float ceilY, out bool waterExit);   // precondition just verified it exists
+        vars.MantleCorner    = corner;
+        vars.MantleTargetY   = targetY;
         vars.MantleEntryY    = ctx.Body.Position.Y;
         vars.EntrySpeed      = MathF.Max(_dir * ctx.Body.Velocity.X, cfg.MaxWalkSpeed);
         // The climb's clip, retargeted: Entry = where the climb starts; Gate = just
@@ -178,13 +238,13 @@ public abstract class ClimbManeuverBase : MovementState
         // Standing's legs lift it the last px to hover. An arc ending above the
         // window held the body hovering just out of the hand-off's reach.
         vars.RefEntry = ctx.Body.Position;
-        vars.RefGate  = new Vector2(rise.Pos.X + _dir * (0.5f * PlayerCharacter.Radius + 2f),
-                                    vars.MantleTargetY + 2f);
+        vars.RefGate  = new Vector2(corner.X + _dir * (0.5f * PlayerCharacter.Radius + 2f),
+                                    gateY);
         abilities.Facing = _dir;
         abilities.HasDoubleJumped = false;
         // The lip the hands go for, as sim state: JumpingState.TryCornerLaunch reads
         // it (a jump mid-climb pushes off the lip) — never the animation's grip.
-        abilities.GrabbedCorner = rise.Pos;
+        abilities.GrabbedCorner = corner;
 
         // One-shot entry hop — the launch, a velocity write (jumps are hybrid):
         // the honest ballistic hop to the gate height + ArcJumpApexMargin, no more.
@@ -193,8 +253,7 @@ public abstract class ClimbManeuverBase : MovementState
         // the old feedforward's uncapped envelope brake — is not used; the grip
         // channels carry the arc over the lip. Capped by the deliberate-jump
         // ceiling and by head clearance under any ceiling over the arc.
-        float vy0 = MathF.Min(ApexHopVy(ctx, vars.MantleTargetY), CeilingCapVy(ctx, rise));
-        vy0 = MathF.Min(vy0, cfg.MaxAssistRiseSpeed);
+        float vy0 = LaunchHopVy(ctx, vars.MantleTargetY, ceilY, waterExit);
         ctx.Body.Velocity.Y = MathF.Min(ctx.Body.Velocity.Y, -vy0);
 
         // Reference capture (render-only): the authored arc as planned from the
@@ -229,6 +288,27 @@ public abstract class ClimbManeuverBase : MovementState
         => BallisticPredictor.BallisticVy(MathF.Max(0f, ctx.Body.Position.Y - targetY)
                                           + MovementConfig.Current.ArcJumpApexMargin);
 
+    // Entry hop velocity shared by CheckPreConditions (lattice fallback) and Enter.
+    // Water-exit mantles compensate for viscous water drag while clearing the waterline,
+    // still capped by overhead ceiling clearance and MaxAssistRiseSpeed.
+    private static float LaunchHopVy(EnvironmentContext ctx, float targetY, float ceilY, bool waterExit)
+    {
+        var cfg = MovementConfig.Current;
+        float ceilCap = CeilingCapVyForCeil(ctx, ceilY);
+        float vy0 = ApexHopVy(ctx, targetY);
+        if (waterExit)
+            vy0 = MathF.Max(vy0 * 1.25f, cfg.WaterSurfaceHopSpeed);
+        return MathF.Min(MathF.Min(vy0, ceilCap), cfg.MaxAssistRiseSpeed);
+    }
+
+    private static float CeilingCapVyForCeil(EnvironmentContext ctx, float ceil)
+    {
+        if (float.IsNegativeInfinity(ceil)) return float.PositiveInfinity;
+        float halfHeight = (PlayerCharacter.StandingHeight - PlayerCharacter.Radius) * 0.5f;
+        float apexCenterMin = ceil + halfHeight + CeilingClearMargin;
+        return BallisticPredictor.BallisticVy(MathF.Max(0f, ctx.Body.Position.Y - apexCenterMin));
+    }
+
     // Head-clearance cap on a hop: the apex keeps the head under the LOWEST
     // ceiling across the arc's columns (see HopVy).
     private float CeilingCapVy(EnvironmentContext ctx, in CorridorCorner rise)
@@ -239,10 +319,7 @@ public abstract class ClimbManeuverBase : MovementState
         for (int i = 0; i <= lastCol; i++)
             if (!float.IsNegativeInfinity(corridor.CeilY[i]) && corridor.CeilY[i] > ceil)
                 ceil = corridor.CeilY[i];
-        if (float.IsNegativeInfinity(ceil)) return float.PositiveInfinity;
-        float halfHeight = (PlayerCharacter.StandingHeight - PlayerCharacter.Radius) * 0.5f;
-        float apexCenterMin = ceil + halfHeight + CeilingClearMargin;
-        return BallisticPredictor.BallisticVy(MathF.Max(0f, ctx.Body.Position.Y - apexCenterMin));
+        return CeilingCapVyForCeil(ctx, ceil);
     }
 
     // Hop sizing: vy so the arc clears the gate + margin BOTH at apex (the
@@ -287,6 +364,21 @@ public abstract class ClimbManeuverBase : MovementState
     }
 
     private const float CeilingClearMargin = 2f;   // px of head clearance the hop must keep
+    // Vertical haul pace while pulling out of water below the bank top (well under
+    // MaxAssistRiseSpeed; reverts to MaxWalkSpeed once the body clears the lip).
+    private const float WaterExitHaulPace  = 125f;
+
+    // Pure snapshot-safe check: did this mantle start from water (so Update keeps
+    // vertical haul pace until the feet clear the bank top)?
+    private bool IsWaterExitArc(EnvironmentContext ctx, in MovementVars vars)
+    {
+        if (!AllowWaterExit || ctx.Chunks == null) return false;
+        if (ctx.Fluid.InWater) return true;
+        int gx = (int)MathF.Floor(vars.RefEntry.X / Chunk.TileSize);
+        int gy = (int)MathF.Floor(vars.RefEntry.Y / Chunk.TileSize);
+        return ctx.Chunks.GetCellFluid(gx, gy) != Fluid.None
+            || ctx.Chunks.GetCellFluid(gx, gy + 1) != Fluid.None;
+    }
 
     public override void Update(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)
     {
@@ -322,7 +414,10 @@ public abstract class ClimbManeuverBase : MovementState
                 ctx.Body.Position, ctx.Body.Velocity, clip, frame,
                 fallbackDir, hover: false, 0f, riseCost: 2.5f, recoverCost: 0f,
                 out _, out _, out _, CorrectorChannels.GripReach);
-            float pace = MovementConfig.Current.MaxWalkSpeed;
+            bool waterExit = IsWaterExitArc(ctx, in vars);
+            float pace = waterExit && ctx.Body.Position.Y >= vars.MantleCorner.Y - MovementLadder.HullBottom
+                ? WaterExitHaulPace
+                : cfg.MaxWalkSpeed;
             var grip = new GripPathPolicy(vars.MantleCorner, _dir, pace);
             PathTracker.FollowPolyline(ctx, s, nv, ref grip);
         }
@@ -359,10 +454,13 @@ public class MantleState : ClimbManeuverBase
     protected override float RiseBandMin => MovementConfig.Current.MantleMinRise;
     protected override float RiseBandMax => MovementConfig.Current.MantleMaxRise;
     protected override bool  RequiresRunningEntry => false;
+    protected override bool  AllowWaterExit => true;
 
-    // Complement of the Parkour gate so exactly one of the pair bids per frame.
+    // Complement of the Parkour gate on dry land so exactly one of the pair bids per frame.
+    // In water ParkourState is suppressed, so a surface swimmer mantles at any swim speed.
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState abilities)
-        => _dir * ctx.Body.Velocity.X <= MovementConfig.Current.MantleMaxEntrySpeed
+        => (_dir * ctx.Body.Velocity.X <= MovementConfig.Current.MantleMaxEntrySpeed
+            || IsWaterExitContext(ctx))
            && base.CheckPreConditions(ctx, abilities);
 }
 

@@ -328,11 +328,12 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // particle system) react to feedback events without ChunkMap knowing about them.
     public System.Action<Microsoft.Xna.Framework.Vector2, TileType> OnTileBroken;
 
-    // Directional companion to OnTileBroken: (worldCenter, materialType, breakDir, intensity).
+    // Directional companion to OnTileBroken: (worldCenter, materialType, breakDir, intensity, layer).
     // breakDir is unit-length along the destroying attack/blast/impact or Vector2.Zero for
     // non-directional breaks (decay, rot, harvest); intensity is 0 for default/gentle breaks
-    // and scales up (~0.3 light slash, >=0.68 heavy/burst/big-hit shockwave). Purely cosmetic.
-    public System.Action<Microsoft.Xna.Framework.Vector2, TileType, Microsoft.Xna.Framework.Vector2, float> OnTileBrokenImpact;
+    // and scales up (~0.3 light slash, >=0.68 heavy/burst/big-hit shockwave); layer is the
+    // TileZLayer broken so stacked multi-layer breaks keep distinct PresentationIds. Purely cosmetic.
+    public System.Action<Microsoft.Xna.Framework.Vector2, TileType, Microsoft.Xna.Framework.Vector2, float, TileZLayer> OnTileBrokenImpact;
 
     // Charged cells destroyed since the last drain, in world-space centers. Written by
     // BreakCell, drained once per Step by Simulation, which turns each into a
@@ -356,6 +357,11 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // like it, purely a feedback channel: ChunkMap knows nothing about its subscribers.
     // Not fired for Pending nodes, which are invisible to the world.
     public System.Action<Microsoft.Xna.Framework.Vector2, TileType> OnTilePlaced;
+
+    // Layer-aware companion to OnTilePlaced: (worldCenter, materialType, layer).
+    // Fired alongside OnTilePlaced so stacked multi-layer placements on the same cell
+    // and frame keep distinct PresentationIds. Purely cosmetic.
+    public System.Action<Microsoft.Xna.Framework.Vector2, TileType, TileZLayer> OnTilePlacedLayer;
 
     // Cosmetic: a thorn sprouted on a face, rooted into a block, or spread rot to a neighbour.
     // Payload byte is ThornRot.GrowKind* (Spread = 0, Root = 1, Spike = 2).
@@ -830,7 +836,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             WriteSproutCell(chunk, node);
             StampPlaced(node);
             if (mid) Waves.MarkCell(wave, gtx, gty);
-            OnTilePlaced?.Invoke(CellCenter(gtx, gty), type);
+            NotifyTilePlaced(CellCenter(gtx, gty), type, z);
             return node;
         }
 
@@ -945,11 +951,13 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     }
 
     // True iff TryRequestTile would create a node here: the cell is free AND has
-    // something (Solid face or existing sprout) to build from. Pure query.
+    // something (Solid face, same-cell anchor, or existing sprout) to build from. Pure query.
     public bool CanRequestTile(int gtx, int gty)
         => GetCellState(gtx, gty).IsOpen()
         && !Graph.TryGet(gtx, gty, out _)
-        && (SolidFaces(gtx, gty) != SproutFaces.None || HasSproutNeighbour(gtx, gty));
+        && (SolidFaces(gtx, gty) != SproutFaces.None
+            || AnchorFor(gtx, gty, TileZLayer.Mid) != null
+            || HasSproutNeighbour(gtx, gty));
 
     // Sprout a cell with NO support — the one path that skips the "must touch solid or
     // an existing sprout" rule. Conjuring matter out of nothing is a deliberate ability
@@ -979,8 +987,14 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         node.PlaceOrder = ++_nextSproutOrder;
         WriteTile(chunk, tx, ty, TileState.Sprouting, type, node);
         StampPlaced(node);
-        OnTilePlaced?.Invoke(CellCenter(gtx, gty), type);
+        NotifyTilePlaced(CellCenter(gtx, gty), type, TileZLayer.Mid);
         return node;
+    }
+
+    private void NotifyTilePlaced(Vector2 center, TileType type, TileZLayer layer)
+    {
+        OnTilePlaced?.Invoke(center, type);
+        OnTilePlacedLayer?.Invoke(center, type, layer);
     }
 
     // Grow time per cell for a sprout of this provenance (todo #2): avalanche < paint <
@@ -1334,6 +1348,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // OnTileBrokenImpact when this call breaks the tile. Does not affect sim state.
     public bool DamageCell(int gtx, int gty, float amount, Vector2 impactDir, float impactIntensity = 0f)
     {
+        if (amount <= 0f) return false;
         var state = GetCellState(gtx, gty);
         // Raw tile damage (explosions, the siege lance, impacts — everything that is not an
         // attack with a body number) knocks a spike tile off outright, armed or still
@@ -1362,6 +1377,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     public bool DamageCellAtLayer(int gtx, int gty, TileZLayer z, float amount,
                                   Vector2 impactDir = default, float impactIntensity = 0f)
     {
+        if (amount <= 0f) return false;
         if (z == TileZLayer.Mid) return DamageCell(gtx, gty, amount, impactDir, impactIntensity);
         if (GetCellState(gtx, gty, z) != TileState.Solid) return false;
         var type = GetCellType(gtx, gty, z);
@@ -1387,6 +1403,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     {
         hit = default;
         float remaining = amount;
+        if (remaining <= 0f) return false;
         foreach (var z in StackOrder)
         {
             var state = GetCellState(gtx, gty, z);
@@ -1458,7 +1475,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         Ownership.Clear(gtx, gty, z);
         Foam.Clear(gtx, gty, z);
         DropSupportFor(gtx, gty, z);
-        NotifyTileBroken(CellCenter(gtx, gty), cell.Type, impactDir, impactIntensity);
+        NotifyTileBroken(CellCenter(gtx, gty), cell.Type, impactDir, impactIntensity, z);
         return true;
     }
 
@@ -1494,7 +1511,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         if (chunk.Tiles[tx, ty].State == TileState.Sprouting)
         {
             var sproutType = CancelSproutCell(chunk, tx, ty, gtx, gty);
-            NotifyTileBroken(CellCenter(gtx, gty), sproutType, impactDir, impactIntensity);
+            NotifyTileBroken(CellCenter(gtx, gty), sproutType, impactDir, impactIntensity, TileZLayer.Mid);
             return true;
         }
         if (!chunk.Tiles[tx, ty].IsSolid) return false;
@@ -1519,18 +1536,19 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         // Sprouts growing out of this cell just lost that face (and are cancelled
         // if it was their last one); ghosts get swept next tick.
         DropSupportFor(gtx, gty);
-        NotifyTileBroken(CellCenter(gtx, gty), brokenType, impactDir, impactIntensity);
+        NotifyTileBroken(CellCenter(gtx, gty), brokenType, impactDir, impactIntensity, TileZLayer.Mid);
         return true;
     }
 
-    private void NotifyTileBroken(Vector2 center, TileType type, Vector2 impactDir, float impactIntensity)
+    private void NotifyTileBroken(Vector2 center, TileType type, Vector2 impactDir, float impactIntensity,
+                                  TileZLayer layer = TileZLayer.Mid)
     {
         OnTileBroken?.Invoke(center, type);
         if (OnTileBrokenImpact == null) return;
         float lenSq = impactDir.LengthSquared();
         var dir = float.IsFinite(lenSq) && lenSq > 1e-6f ? impactDir / MathF.Sqrt(lenSq) : Vector2.Zero;
         float intensity = float.IsFinite(impactIntensity) && impactIntensity > 0f ? impactIntensity : 0f;
-        OnTileBrokenImpact.Invoke(center, type, dir, intensity);
+        OnTileBrokenImpact.Invoke(center, type, dir, intensity, layer);
     }
 
     // The Sprouting half of BreakCell minus the OnTileBroken event: cancel the node, empty

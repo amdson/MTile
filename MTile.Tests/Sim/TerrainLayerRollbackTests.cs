@@ -24,10 +24,13 @@ public class TerrainLayerRollbackTests(ITestOutputHelper output)
         for (int y = 0; y < Surface; y++) rows.Add(new string('O', 48));
         for (int y = 0; y < 5; y++) rows.Add(new string('X', 48));
         var map = SimTerrain.FromAscii(string.Join("\n", rows), originTileX: 0, originTileY: 0);
-        // Leaves in front of the ground, a trunk with a canopy, and a stacked cell
+        // Dirt topsoil with leaves in front of it, a trunk with a canopy, and a stacked cell
         // (leaf over stone over trunk) hanging in the air.
         for (int x = 14; x <= 26; x++)
+        {
+            map.EditorSetCell(x, Surface, TileState.Solid, TileType.Dirt);
             for (int y = Surface; y <= Surface + 1; y++) map.EditorSetCell(x, y, TileState.Solid, TileType.Leaves);
+        }
         for (int y = 5; y < Surface; y++) map.EditorSetCell(21, y, TileState.Solid, TileType.Wood);
         for (int x = 18; x <= 24; x++)
             for (int y = 3; y <= 6; y++) map.EditorSetCell(x, y, TileState.Solid, TileType.Leaves);
@@ -102,10 +105,11 @@ public class TerrainLayerRollbackTests(ITestOutputHelper output)
             }
             int front1 = Count(reference.Chunks, TileZLayer.Foreground), back1 = Count(reference.Chunks, TileZLayer.Background);
             output.WriteLine($"front {front0}->{front1}, back {back0}->{back1}, clods [{string.Join(' ', clods)}], layer damage seen {layerDamaged}");
-            Assert.True(front1 < front0, "the fight should break or peel leaves");
+            Assert.True(front1 < front0, "the fight should break leaves");
             Assert.True(back1 < back0 || layerDamaged, "the fight should reach the trunk");
-            Assert.Contains(TileType.Leaves, clods);
-            Assert.Contains(TileType.Wood, clods);
+            Assert.Contains(TileType.Dirt, clods);
+            Assert.DoesNotContain(TileType.Leaves, clods);
+            Assert.DoesNotContain(TileType.Wood, clods);
 
             var sim = Build();
             var rng = new Random(7);

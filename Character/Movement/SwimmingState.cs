@@ -46,16 +46,19 @@ public class SwimmingState : MovementState
         if (f.Submersion < ExitSubmersion && !f.HeadSubmerged) return false;
 
         // WaterJumpState owns every jump while swimming; floors don't walk, walls and
-        // edges don't hijack swimming into WallSlide or Dropdown.
+        // edges don't hijack swimming into WallSlide or Dropdown, and underwater terrain
+        // never triggers dry-land stair climbs, vaults, or 2-block arcs.
         if (candidate is StandingState or CrouchedState or DropdownState or WallSlidingState
                 or JumpingState or CoveredJumpState or DoubleJumpingState
-                or ZTrunkSlideState or ZTrunkJumpState)
+                or ZTrunkSlideState or ZTrunkJumpState
+                or StairClimbState or (ClimbManeuverBase and not MantleState))
             return true;
 
-        // Head under: no wall jumps or climbs. Head out, they stay available for
-        // getting onto a bank, except that a 1-tile bank's Space is the bank hop's.
+        // Head under: no wall jumps, ledge grabs, or mantles. Head out, they stay
+        // available for exiting onto a dry bank, except that a 1-tile bank's Space is
+        // the bank hop's.
         if (f.HeadSubmerged
-            && candidate is WallJumpingState or LedgeGrabState or ClimbManeuverBase or StairClimbState)
+            && candidate is WallJumpingState or LedgeGrabState or MantleState)
             return true;
         if (candidate is WallJumpingState && WaterJumpState.CanBankHop(ctx))
             return true;
@@ -109,11 +112,12 @@ public class SwimmingState : MovementState
                 force.Y = MathF.Min(cfg.WaterDiveAccel * diag, need);
             }
         }
-        else if (!fluid.HeadSubmerged)
+        else if (!fluid.HeadSubmerged && ctx.Body.Velocity.Y > 0f)
         {
-            // Idle at the surface: extra vertical damping so the buoyancy ramp settles the
-            // body onto the neutral line (head out) instead of coasting past it. Head-under
-            // (deep water, waterfalls) is left to drag and currents.
+            // Idle at the surface: extra vertical damping on downward motion so the buoyancy
+            // ramp settles the body onto the neutral line (head out) instead of coasting past
+            // it, without braking upward surface hops, water double jumps, or floor push-offs.
+            // Head-under (deep water, waterfalls) is left to drag and currents.
             force.Y = -ctx.Body.Velocity.Y * IdleSurfaceDamping;
         }
 
@@ -137,25 +141,63 @@ public class SwimmingState : MovementState
             drag: 0f);
     }
 
-    // True when a solid bank sits right beside the swimmer in `dir` (-1 or +1) at body/waterline
-    // height, with open headroom above it so hopping out lands on top of the bank.
-    internal static bool HasShorelineBank(EnvironmentContext ctx, int dir)
+    // Locates a dry 1-tile shoreline bank lip right beside the swimmer in `dir` (-1 or +1)
+    // at or within MantleMaxRise above the waterline, with dry open headroom on top so
+    // hopping or auto-mantling out lands standing on the bank (never an underwater step).
+    internal static bool TryFindShorelineBank(EnvironmentContext ctx, int dir, out Vector2 corner, out float ceilY)
     {
-        if (ctx.Chunks == null) return false;
+        corner = default;
+        ceilY = float.NegativeInfinity;
+        if (ctx.Chunks == null || (dir != 1 && dir != -1)) return false;
+        var f = ctx.Fluid;
+        if (!f.InWater) return false;
+
         const int T = Chunk.TileSize;
+        var cfg = MovementConfig.Current;
         var b = ctx.Body.Bounds;
         float probeX = dir > 0 ? b.Right + 4f : b.Left - 4f;
         int gx = (int)MathF.Floor(probeX / T);
-        int gyMid  = (int)MathF.Floor(ctx.Body.Position.Y / T);
+        float waterY = float.IsFinite(f.SurfaceY) ? f.SurfaceY : b.Top;
+        int gyTop  = (int)MathF.Floor((waterY - cfg.MantleMaxRise) / T);
         int gyFeet = (int)MathF.Floor((b.Bottom - 1f) / T);
 
-        for (int gy = gyMid; gy <= gyFeet; gy++)
+        for (int gy = gyTop; gy <= gyFeet; gy++)
         {
-            if (ctx.Chunks.IsSolidCell(gx, gy) && !ctx.Chunks.IsSolidCell(gx, gy - 1))
-                return true;
+            if (!ctx.Chunks.IsSolidCell(gx, gy)) continue;
+            if (ctx.Chunks.IsSolidCell(gx, gy - 1)) continue;
+            if (ctx.Chunks.GetCellFluid(gx, gy - 1) != Fluid.None) continue;
+            if (ctx.Chunks.IsSolidCell(gx - dir, gy) || ctx.Chunks.IsSolidCell(gx - dir, gy - 1)) continue;
+
+            float bankTopY = gy * (float)T;
+            float riseAboveWater = waterY - bankTopY;
+            if (riseAboveWater < -1f || riseAboveWater > cfg.MantleMaxRise) continue;
+
+            float edgeX = dir > 0 ? gx * (float)T : (gx + 1) * (float)T;
+            var lip = new Vector2(edgeX, bankTopY);
+            if (!CorrectorChannels.InGripReach(ctx.Body.Position, lip)) continue;
+            if (!Affordances.Standable(ctx.Chunks, lip, dir)) continue;
+
+            float ceil = float.NegativeInfinity;
+            int scanTop = gy - 1 - (int)MathF.Ceiling(cfg.CorridorWindowUp / T);
+            for (int cy = gy - 1; cy >= scanTop; cy--)
+            {
+                if (ctx.Chunks.IsSolidCell(gx, cy))
+                {
+                    ceil = (cy + 1) * (float)T;
+                    break;
+                }
+            }
+            corner = lip;
+            ceilY = ceil;
+            return true;
         }
         return false;
     }
+
+    // True when a dry solid bank sits right beside the swimmer in `dir` (-1 or +1) at
+    // waterline height, with dry open headroom above it so hopping/mantling out lands on top.
+    internal static bool HasShorelineBank(EnvironmentContext ctx, int dir)
+        => TryFindShorelineBank(ctx, dir, out _, out _);
 }
 
 // Space while swimming (D7): the jump the water allows, picked once at Enter.
@@ -217,7 +259,9 @@ public class WaterJumpState : MovementState
     }
 
     private static bool HasUnderwaterFloor(EnvironmentContext ctx)
-        => ctx.Legs || ctx.TryGetGround(out _);
+        => ctx.TryGetGround(out var g)
+        && (g.Position.Y - ctx.Body.Bounds.Bottom) <= 5f
+        && ctx.Body.Velocity.Y >= -30f;
 
     private static float MaxHoldTime(WaterJumpKind kind)
     {

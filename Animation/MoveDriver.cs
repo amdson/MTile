@@ -417,11 +417,12 @@ public sealed class StairsDownDriver : IMoveDriver
 // swimming in 2D (horizontal, upward waterfall climb, or dive), with speed hysteresis.
 public sealed class SwimDriver : IMoveDriver
 {
-    // Tuned to the drag-limited swim (Plans/TODO_GROUP_D_PLAN.md §3.3/§3.6): a held direction
-    // settles near ~30 px/s, so the stroke engages well below that and the tread returns only
-    // once the body has nearly coasted to a hover.
-    public const float StrokeEnterSpeed = 14f;
-    public const float StrokeExitSpeed  = 9f;
+    // Tuned to the drag-limited swim (Plans/TODO_GROUP_D_PLAN.md §3.3): held directional
+    // swimming settles near ~30 px/s, so 16 px/s engages stroke promptly while keeping an idle
+    // swimmer hovering in gentle streams on SwimTread; exiting at 10 px/s holds SwimStroke
+    // through slower waterfall climbs (~13 px/s) and returns cleanly to tread on coast-down.
+    public const float StrokeEnterSpeed = 16f;
+    public const float StrokeExitSpeed  = 10f;
 
     public bool Matches(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
         => s.Tag == AnimTag.Swimming;

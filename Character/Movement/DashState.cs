@@ -81,7 +81,9 @@ public class DashState : MovementState
         // Touching down after the launch ends it — a down-dash into the floor shouldn't
         // keep pressing the body into it.
         // Not in water: a swimmer dashing along the lakebed keeps going.
-        if (vars.TimeInState > 2f * ctx.Dt && ctx.Fluid.Submersion < SwimmingState.EntrySubmersion
+        var f = ctx.Fluid;
+        bool inWaterEntry = f.Submersion >= SwimmingState.EntrySubmersion || f.HeadSubmerged;
+        if (vars.TimeInState > 2f * ctx.Dt && !inWaterEntry
             && ctx.TryGetGround(out _) && ctx.Body.Velocity.Y >= 0f)
             return false;
         return true;
@@ -98,14 +100,15 @@ public class DashState : MovementState
         ctx.Intents.Consume(IntentType.Jump, ctx.CurrentFrame, ctx.JumpBufferFrames);
         abilities.HasDashed = true;
         var cfg = MovementConfig.Current;
-        bool submerged = ctx.Fluid.Submersion >= SwimmingState.ExitSubmersion;
+        var f = ctx.Fluid;
+        bool submerged = f.Submersion >= SwimmingState.ExitSubmersion || f.HeadSubmerged;
         if (submerged)
             abilities.WaterDashReadyFrame = ctx.CurrentFrame + SimFrames.FromSeconds(cfg.WaterDashCooldown, ctx.Dt);
 
         int facing = abilities.Facing == 0 ? 1 : abilities.Facing;
         Vector2 raw = ctx.Input.MouseWorldPosition - ctx.Body.Position;
         Vector2 dir = raw.LengthSquared() > 1e-6f ? Vector2.Normalize(raw) : new Vector2(facing, 0f);
-        if (ctx.Fluid.Submersion < SwimmingState.EntrySubmersion
+        if (f.Submersion < SwimmingState.EntrySubmersion && !f.HeadSubmerged
             && ctx.TryGetGround(out _) && dir.Y > -MinTakeoffRise)
         {
             float x = MathF.Sqrt(1f - MinTakeoffRise * MinTakeoffRise);
@@ -115,9 +118,9 @@ public class DashState : MovementState
         vars.DashDir = dir;
     }
 
-    private static Vector2 ExitVelocity(Vector2 dir)
+    private static Vector2 ExitVelocity(Vector2 dir, float speedScale = 1f)
     {
-        var v = dir * (BurstSpeed * ExitCarry);
+        var v = dir * (BurstSpeed * speedScale * ExitCarry);
         if (v.Y < -MaxExitRise) v.Y = -MaxExitRise;
         return v;
     }
@@ -128,23 +131,32 @@ public class DashState : MovementState
         // Hitstop freezes the dash with the body (PreStep parks it); the clock waits too.
         if (!abilities.Combat.HitstopActive) vars.TimeInState += ctx.Dt;
 
+        var cfg = MovementConfig.Current;
+        var f = ctx.Fluid;
+        bool inWater = f.Submersion >= SwimmingState.ExitSubmersion || f.HeadSubmerged;
+
         if (t < BurstSeconds)
         {
             // Hold the dash velocity outright and cancel gravity: nothing else steers
             // the body during the burst, the corrector included.
-            float speed = ctx.Fluid.Submersion >= SwimmingState.ExitSubmersion
-                ? BurstSpeed * MovementConfig.Current.WaterDashSpeedScale
-                : BurstSpeed;
+            float speed = inWater ? BurstSpeed * cfg.WaterDashSpeedScale : BurstSpeed;
             ctx.Body.Velocity     = vars.DashDir * speed;
             ctx.Body.AppliedForce = -ctx.Gravity;
             ApplyAmbient(ctx, ref vars, FoldProfile.None);
             return;
         }
-        if (t - BurstSeconds < ctx.Dt) ctx.Body.Velocity = ExitVelocity(vars.DashDir);
+        if (t - BurstSeconds < ctx.Dt)
+            ctx.Body.Velocity = ExitVelocity(vars.DashDir, inWater ? cfg.WaterDashSpeedScale : 1f);
+
+        if (inWater)
+        {
+            ctx.Body.AppliedForce = new Vector2(SwimmingState.SwimHorizontal(ctx), 0f);
+            ApplyAmbient(ctx, ref vars, FoldProfile.None);
+            return;
+        }
 
         // Tail: Falling's air control, with the cap raised to the carry so it isn't
         // braked away in a frame.
-        var cfg = MovementConfig.Current;
         var m   = ctx.Modifiers;
         float cap = MathF.Max(cfg.MaxAirSpeed * m.MaxAirSpeed, MathF.Abs(ctx.Body.Velocity.X));
         ctx.Body.AppliedForce = new Vector2(

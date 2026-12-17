@@ -102,7 +102,7 @@ public sealed partial class ChunkRenderer
                 // its tint is brightness only; a flat one is the neutral wash tinted.
                 Color lit = painted ? Scale(Color.White, back ? bright * TerrainLayerLook.BackBrightness : bright)
                                     : LayerFlatColor(type, gtx, gty, z, shade);
-                var color = TerrainLayerLook.Fill(lit, dmg, DamageDarkness, z, ownAlpha: painted);
+                var color = TerrainLayerLook.Fill(lit, dmg, DamageDarkness, z, ownAlpha: painted && type == TileType.Leaves);
 
                 var src  = Skin != null ? Skin.Source(type, gtx, gty) : TerrainInk.WashSource(gtx, gty);
                 float x = gtx * Chunk.TileSize, y = gty * Chunk.TileSize;
@@ -158,14 +158,17 @@ public sealed partial class ChunkRenderer
                 uint h = LayerHash(gtx, gty, z);
                 var centre = new Vector2(gtx * T + T * 0.5f, gty * T + T * 0.5f);
 
-                var seam = Color.Lerp(color, Color.Black, SeamDarkness) * seamA;
-                var seamOrigin = new Vector2(K * 0.5f, TerrainInk.SeamRow);
-                if ((flags & EdgeBottom) == 0)
-                    _spriteBatch.Draw(Ink.Texture, new Vector2(centre.X, gty * T + T), TerrainInk.Seam((int)(h & 3)), seam,
-                        0f, seamOrigin, InkScale, (h & 4) != 0 ? SpriteEffects.FlipHorizontally : SpriteEffects.None, 0f);
-                if ((flags & EdgeRight) == 0)
-                    _spriteBatch.Draw(Ink.Texture, new Vector2(gtx * T + T, centre.Y), TerrainInk.Seam((int)((h >> 3) & 3)), seam,
-                        MathHelper.PiOver2, seamOrigin, InkScale, (h & 64) != 0 ? SpriteEffects.FlipHorizontally : SpriteEffects.None, 0f);
+                if (seamA > 0f)
+                {
+                    var seam = Color.Lerp(color, Color.Black, SeamDarkness) * seamA;
+                    var seamOrigin = new Vector2(K * 0.5f, TerrainInk.SeamRow);
+                    if ((flags & EdgeBottom) == 0)
+                        _spriteBatch.Draw(Ink.Texture, new Vector2(centre.X, gty * T + T), TerrainInk.Seam((int)(h & 3)), seam,
+                            0f, seamOrigin, InkScale, (h & 4) != 0 ? SpriteEffects.FlipHorizontally : SpriteEffects.None, 0f);
+                    if ((flags & EdgeRight) == 0)
+                        _spriteBatch.Draw(Ink.Texture, new Vector2(gtx * T + T, centre.Y), TerrainInk.Seam((int)((h >> 3) & 3)), seam,
+                            MathHelper.PiOver2, seamOrigin, InkScale, (h & 64) != 0 ? SpriteEffects.FlipHorizontally : SpriteEffects.None, 0f);
+                }
                 if ((flags & (EdgeLeft | EdgeTop | EdgeRight | EdgeBottom)) == 0) continue;
 
                 var inkC = Scale(Color.Lerp(Scale(TilePalette.BaseColor(type), 0.4f), InkSepia, InkSepiaAmount), shade);

@@ -141,9 +141,11 @@ public sealed class ThornRenderer
         float r2 = ((h >> 16) & 0xFF) / 255f;
         float rot = MathF.Atan2(n.X, -n.Y);
 
-        // Air-cell lighting matching GrassField.DrawTufts, with a readability floor so
-        // hazards remain legible in deep caves.
-        float airLight = light != null ? TerrainLightField.Brightness(light.LightAt(gtx, gty)) : 1f;
+        // Air-cell lighting matching GrassField.DrawTufts (including overhead canopy shade),
+        // with a readability floor so hazards remain legible in deep caves.
+        float airLight = light != null
+            ? TerrainLightField.Brightness(light.LightAt(gtx, gty)) * light.CanopyAt(gtx, gty)
+            : 1f;
         float baseLight = 0.52f + 0.48f * airLight;
         float accLight  = 0.72f + 0.28f * airLight;
 

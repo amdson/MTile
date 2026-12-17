@@ -132,7 +132,8 @@ public static class ZLayerForces
         if (chunks == null || dt <= 0f) return;
         foreach (var b in bodies)
         {
-            if (b.Frozen || b.IgnoreTiles || b.FluidResponse == FluidResponse.None) continue;
+            if (b.Frozen || b.FluidResponse == FluidResponse.None) continue;
+            if (b.IgnoreTiles && b.FluidResponse == FluidResponse.Standard) continue;
             float drag = FrictionDrag(b, chunks);
             if (drag <= 0f) continue;
             if (b.FluidResponse == FluidResponse.Projectile) drag *= ProjectileScale;

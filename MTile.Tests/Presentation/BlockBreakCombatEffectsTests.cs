@@ -33,7 +33,7 @@ public class BlockBreakCombatEffectsTests
         int legacyCount = 0;
         var impacts = new List<(Vector2 pos, TileType type, Vector2 dir, float intensity)>();
         chunks.OnTileBroken += (_, _) => legacyCount++;
-        chunks.OnTileBrokenImpact += (p, t, d, s) => impacts.Add((p, t, d, s));
+        chunks.OnTileBrokenImpact += (p, t, d, s, _) => impacts.Add((p, t, d, s));
 
         Assert.True(chunks.BreakCell(2, 2));
         Assert.True(chunks.DamageCell(3, 2, 100f));
@@ -57,7 +57,7 @@ public class BlockBreakCombatEffectsTests
         var hurtboxes = new HurtboxWorld();
 
         var impacts = new List<(Vector2 pos, TileType type, Vector2 dir, float intensity)>();
-        chunks.OnTileBrokenImpact += (p, t, d, s) => impacts.Add((p, t, d, s));
+        chunks.OnTileBrokenImpact += (p, t, d, s, _) => impacts.Add((p, t, d, s));
 
         // 1. Light directional slash to the right (+X) on cell (2, 4).
         var c1 = CellCenter(2, 4);
@@ -116,7 +116,7 @@ public class BlockBreakCombatEffectsTests
                     if (chunk.Tiles[x, y].IsSolid) chunk.Tiles[x, y].Type = TileType.Sand;
 
         var impacts = new List<(Vector2 pos, TileType type, Vector2 dir, float intensity)>();
-        chunks.OnTileBrokenImpact += (p, t, d, s) => impacts.Add((p, t, d, s));
+        chunks.OnTileBrokenImpact += (p, t, d, s, _) => impacts.Add((p, t, d, s));
 
         var combat = new CombatSystem();
         var hitboxes = new HitboxWorld();
@@ -150,7 +150,7 @@ public class BlockBreakCombatEffectsTests
     {
         var chunks = MakeWall(16, 16, TileType.Dirt);
         var impacts = new List<(Vector2 pos, TileType type, Vector2 dir, float intensity)>();
-        chunks.OnTileBrokenImpact += (p, t, d, s) => impacts.Add((p, t, d, s));
+        chunks.OnTileBrokenImpact += (p, t, d, s, _) => impacts.Add((p, t, d, s));
 
         var strikeDir = Vector2.UnitY; // straight down into floor
         var seeds = new List<(int gtx, int gty)> { (8, 8) };
@@ -188,7 +188,7 @@ public class BlockBreakCombatEffectsTests
         chunks.BreakCell(14, 6);
 
         var impacts = new List<(Vector2 pos, TileType type, Vector2 dir, float intensity)>();
-        chunks.OnTileBrokenImpact += (p, t, d, s) => impacts.Add((p, t, d, s));
+        chunks.OnTileBrokenImpact += (p, t, d, s, _) => impacts.Add((p, t, d, s));
 
         for (int f = 0; f < 20; f++) sim.Step(new PlayerInput());
 
@@ -218,7 +218,7 @@ public class BlockBreakCombatEffectsTests
                     if (chunk.Tiles[x, y].IsSolid) chunk.Tiles[x, y].Type = TileType.Dirt;
 
         var impacts = new List<(Vector2 pos, TileType type, Vector2 dir, float intensity)>();
-        chunks.OnTileBrokenImpact += (p, t, d, s) => impacts.Add((p, t, d, s));
+        chunks.OnTileBrokenImpact += (p, t, d, s, _) => impacts.Add((p, t, d, s));
 
         var muzzle = CellCenter(2, 7);
         var aim = Vector2.UnitX;
@@ -410,6 +410,81 @@ public class BlockBreakCombatEffectsTests
         log.Clear();
         // Rollback replay of the same frame & cell must still dedupe.
         log.Emit(30, id, CellCenter(7, 9), (int)TileType.Stone, dir, 0.92f);
+        Assert.Empty(log.Pending);
+    }
+
+    [Fact]
+    public void StackedMultiLayerBreakAndPlace_EmitDistinctLayerEventsAndPresentationIds()
+    {
+        var chunks = new ChunkMap();
+        chunks.EditorSetCell(4, 4, TileState.Solid, TileType.Wood);
+        chunks.EditorSetCell(4, 4, TileState.Solid, TileType.Dirt);
+        chunks.EditorSetCell(4, 4, TileState.Solid, TileType.Leaves);
+
+        var log = new PresentationEventLog();
+        var brokenLayers = new List<(TileZLayer layer, TileType type)>();
+        int frame = 10;
+        chunks.OnTileBrokenImpact += (pos, type, dir, intensity, layer) =>
+        {
+            brokenLayers.Add((layer, type));
+            log.Emit(frame,
+                     new PresentationId(PresentationKind.TileBreak,
+                                        (int)MathF.Floor(pos.X / Chunk.TileSize),
+                                        (int)MathF.Floor(pos.Y / Chunk.TileSize),
+                                        (int)layer),
+                     pos, (int)type, dir, intensity);
+        };
+        chunks.OnTilePlacedLayer += (pos, type, layer) =>
+            log.Emit(frame,
+                     new PresentationId(PresentationKind.TilePlace,
+                                        (int)MathF.Floor(pos.X / Chunk.TileSize),
+                                        (int)MathF.Floor(pos.Y / Chunk.TileSize),
+                                        (int)layer),
+                     pos, (int)type);
+
+        // One strong hit breaks +1 Leaves, 0 Dirt, and -1 Wood in the same cell on the same frame.
+        Assert.True(chunks.DamageCellStack(4, 4, 1000f, out var sum, Vector2.UnitX, 1.0f));
+        Assert.True(sum.Broke(TileZLayer.Foreground));
+        Assert.True(sum.Broke(TileZLayer.Mid));
+        Assert.True(sum.Broke(TileZLayer.Background));
+
+        Assert.Equal(3, brokenLayers.Count);
+        Assert.Equal((TileZLayer.Foreground, TileType.Leaves), brokenLayers[0]);
+        Assert.Equal((TileZLayer.Mid,        TileType.Dirt),   brokenLayers[1]);
+        Assert.Equal((TileZLayer.Background, TileType.Wood),   brokenLayers[2]);
+
+        // All 3 layers must survive PresentationEventLog deduplication as distinct PresentationIds.
+        Assert.Equal(3, log.Pending.Count);
+        Assert.Equal((int)TileZLayer.Foreground, log.Pending[0].Id.C);
+        Assert.Equal((int)TileType.Leaves,       log.Pending[0].Payload);
+        Assert.Equal((int)TileZLayer.Mid,        log.Pending[1].Id.C);
+        Assert.Equal((int)TileType.Dirt,         log.Pending[1].Payload);
+        Assert.Equal((int)TileZLayer.Background, log.Pending[2].Id.C);
+        Assert.Equal((int)TileType.Wood,         log.Pending[2].Payload);
+
+        // Rollback replay of the same frame & cell+layer still dedupes every layer.
+        log.Clear();
+        foreach (var (layer, type) in brokenLayers)
+            log.Emit(frame, new PresentationId(PresentationKind.TileBreak, 4, 4, (int)layer),
+                     CellCenter(4, 4), (int)type, Vector2.UnitX, 1.0f);
+        Assert.Empty(log.Pending);
+
+        // Same-frame multi-layer placement on one cell also produces distinct PresentationIds.
+        frame = 20;
+        chunks.EditorSetCell(6, 6, TileState.Solid, TileType.Stone);
+        Assert.NotNull(chunks.TryRequestTile(6, 6, TileType.Leaves));
+        Assert.NotNull(chunks.TryRequestTile(6, 6, TileType.Stone, layer: TileZLayer.Background));
+        Assert.Equal(2, log.Pending.Count);
+        Assert.Equal(PresentationKind.TilePlace, log.Pending[0].Id.Kind);
+        Assert.Equal((int)TileZLayer.Foreground, log.Pending[0].Id.C);
+        Assert.Equal(PresentationKind.TilePlace, log.Pending[1].Id.Kind);
+        Assert.Equal((int)TileZLayer.Background, log.Pending[1].Id.C);
+
+        log.Clear();
+        log.Emit(frame, new PresentationId(PresentationKind.TilePlace, 6, 6, (int)TileZLayer.Foreground),
+                 CellCenter(6, 6), (int)TileType.Leaves);
+        log.Emit(frame, new PresentationId(PresentationKind.TilePlace, 6, 6, (int)TileZLayer.Background),
+                 CellCenter(6, 6), (int)TileType.Stone);
         Assert.Empty(log.Pending);
     }
 }

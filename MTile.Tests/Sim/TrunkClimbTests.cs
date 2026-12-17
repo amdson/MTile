@@ -122,6 +122,32 @@ public class TrunkClimbTests
     }
 
     [Fact]
+    public void ProjectileWithIgnoreTiles_ExperiencesScaledLeafDrag()
+    {
+        var c = Room();
+        c.EditorSetCell(20, 20, TileState.Solid, TileType.Leaves, TileZLayer.Foreground);
+        var pos = new Vector2(20 * T + 5f, 20 * T + 5f);
+        var v0  = new Vector2(100f, -40f);
+        var standard = new PhysicsBody(PlayerCharacter.CreateBodyPolygon(), pos)
+            { Velocity = v0, FluidResponse = FluidResponse.Standard, IgnoreTiles = false };
+        // Thrown clods / projectiles set IgnoreTiles = true and FluidResponse = Projectile.
+        var clod = new PhysicsBody(PlayerCharacter.CreateBodyPolygon(), pos)
+            { Velocity = v0, FluidResponse = FluidResponse.Projectile, IgnoreTiles = true };
+        var ignoredStandard = new PhysicsBody(PlayerCharacter.CreateBodyPolygon(), pos)
+            { Velocity = v0, FluidResponse = FluidResponse.Standard, IgnoreTiles = true };
+        var immune = new PhysicsBody(PlayerCharacter.CreateBodyPolygon(), pos)
+            { Velocity = v0, FluidResponse = FluidResponse.None, IgnoreTiles = true };
+
+        ZLayerForces.Apply(new List<PhysicsBody> { standard, clod, ignoredStandard, immune }, c, Simulation.FixedDt);
+
+        Assert.True(clod.Velocity.X < v0.X, "projectile with IgnoreTiles received no leaf drag");
+        Assert.True(clod.Velocity.X > standard.Velocity.X,
+            $"projectile drag should be scaled by ProjectileScale ({clod.Velocity.X} vs {standard.Velocity.X})");
+        Assert.Equal(v0, ignoredStandard.Velocity);
+        Assert.Equal(v0, immune.Velocity);
+    }
+
+    [Fact]
     public void AMidBlockInFront_HidesTheTrunkBehindIt()
     {
         var c = Room();
@@ -195,17 +221,50 @@ public class TrunkClimbTests
         Assert.DoesNotContain(centered.Skip(21), IsTrunk);
     }
 
-    // ── Engagement: never without asking ─────────────────────────────────────
+    // ── Engagement: intentional slide entry vs pass-through ──────────────────
 
     [Fact]
-    public void FallingPastATrunk_WithoutUp_NeverGrabs()
+    public void FallingPastATrunk_NeutralOrMovingAway_NeverGrabs()
     {
         var c = Room();
         Trunk(c, 30, 2, 30);
-        var start = new Vector2(TrunkCenterX(30, 2), 6 * T);
-        Assert.DoesNotContain(Run(c, start, InputScript.Always(default), 120), IsTrunk);
-        Assert.DoesNotContain(Run(c, start, InputScript.Always(Right), 120), IsTrunk);
-        Assert.DoesNotContain(Run(c, start, InputScript.Always(new PlayerInput { Down = true }), 120), IsTrunk);
+        var centered = new Vector2(TrunkCenterX(30, 2), 6 * T);
+        Assert.DoesNotContain(Run(c, centered, InputScript.Always(default), 120), IsTrunk);
+        Assert.DoesNotContain(Run(c, centered, InputScript.Always(Right), 120), IsTrunk);
+        // Already past the trunk's center while moving away: never snags.
+        var pastCenter = new Vector2(TrunkCenterX(30, 2) + 4f, 10 * T);
+        Assert.DoesNotContain(Run(c, pastCenter, InputScript.Always(Right), 60, new Vector2(90f, 20f)), IsTrunk);
+    }
+
+    [Fact]
+    public void FallingPastATrunk_WithDownOrTowardInput_EntersSlideDirectly()
+    {
+        var c = Room();
+        Trunk(c, 30, 1, 30);
+
+        // Holding Down while falling enters fast-slide directly without clinging (Up) first.
+        // Start at 10 * T (already overlapping the trunk, well above the floor) and compare
+        // over 30 frames (before the free-fall reference reaches the floor).
+        var centered = new Vector2(TrunkCenterX(30, 1), 10 * T);
+        var fast = Run(c, centered, InputScript.Always(new PlayerInput { Down = true }), 30);
+        var freeFall = Run(Room(), centered, InputScript.Always(new PlayerInput { Down = true }), 30);
+        Assert.Equal(nameof(ZTrunkSlideState), fast[15].State);
+        Assert.Equal(nameof(ZTrunkSlideState), fast[^1].State);
+        Assert.True(fast[^1].Vy < freeFall[^1].Vy * 0.5f,
+            $"Down slide did not control fall speed: {fast[^1].Vy:F1} vs free fall {freeFall[^1].Vy:F1}");
+
+        // Holding toward the trunk while falling enters slow-slide directly without Up first.
+        var leftSide = new Vector2(TrunkCenterX(30, 1) - 7f, 10 * T);
+        var toward = Run(c, leftSide, InputScript.Always(Right), 40);
+        Assert.Equal(nameof(ZTrunkSlideState), toward[10].State);
+        Assert.Equal(nameof(ZTrunkSlideState), toward[^1].State);
+
+        // Crouching on the ground in front of a trunk stays grounded, never snagging.
+        var groundStart = new Vector2(TrunkCenterX(30, 1), FloorTop - 14f);
+        var crouch = Run(c, groundStart, new InputScript().For(15, default)
+                                                          .Then(new PlayerInput { Down = true }).For(40), 55);
+        Assert.Contains(crouch, x => x.State == nameof(CrouchedState));
+        Assert.DoesNotContain(crouch, IsTrunk);
     }
 
     [Fact]
@@ -287,6 +346,99 @@ public class TrunkClimbTests
                                                .Then(Right).For(20), 50);
         Assert.Contains(f, x => x.State == nameof(ZTrunkJumpState));
         Assert.DoesNotContain(f, x => x.State == nameof(DoubleJumpingState));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public void Clinging_WithUpAndDirection_SpaceKicksSideways(int dir)
+    {
+        var c = Room();
+        Trunk(c, 40, 1, 30);
+        var start = new Vector2(TrunkCenterX(40, 1), 15 * T);
+        var held = dir > 0 ? new PlayerInput { Right = true } : new PlayerInput { Left = true };
+        var kick = dir > 0
+            ? new PlayerInput { Up = true, Right = true, Space = true }
+            : new PlayerInput { Up = true, Left = true, Space = true };
+        var f = Run(c, start, new InputScript().For(20, Up).Then(kick).For(8).Then(held).For(40), 68);
+
+        Assert.Equal(nameof(ZTrunkSlideState), f[19].State);
+        int k = Array.FindIndex(f, x => x.State == nameof(ZTrunkJumpState));
+        Assert.True(k >= 20, "no lateral trunk jump while Up held");
+        Assert.True(f[k].Vy < 0f && dir * f[k].Vx > 0f,
+            $"expected lateral kick in dir {dir}, got vx={f[k].Vx:F1}, vy={f[k].Vy:F1}");
+        float dx = (f[^1].X - f[k - 1].X) * dir;
+        Assert.True(dx > 3 * T, $"Up+dir kick went only {dx:F1} px");
+        Assert.DoesNotContain(f, x => x.State == nameof(DoubleJumpingState));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public void FallingAcrossATrunk_DirectionPlusSpace_KicksSidewaysWithoutClinging(int dir)
+    {
+        var c = Room();
+        Trunk(c, 40, 2, 30);
+        var start = new Vector2(TrunkCenterX(40, 2), 12 * T);
+        var held = dir > 0 ? new PlayerInput { Right = true } : new PlayerInput { Left = true };
+        var kick = dir > 0 ? new PlayerInput { Right = true, Space = true } : new PlayerInput { Left = true, Space = true };
+        var f = Run(c, start, new InputScript().For(15, default).Then(kick).For(8).Then(held).For(40), 63);
+
+        // Fell neutrally without ever clinging, then wall-jumped off the trunk directly.
+        Assert.DoesNotContain(f.Take(15), IsTrunk);
+        int k = Array.FindIndex(f, x => x.State == nameof(ZTrunkJumpState));
+        Assert.True(k >= 15, "no mid-air trunk wall-jump");
+        Assert.True(f[k].Vy < 0f && dir * f[k].Vx > 0f);
+        float dx = (f[^1].X - f[k - 1].X) * dir;
+        Assert.True(dx > 3 * T, $"mid-air trunk kick went only {dx:F1} px");
+        Assert.DoesNotContain(f, x => x.State == nameof(DoubleJumpingState));
+    }
+
+    [Fact]
+    public void VerticalJumpClimb_AllowsHorizontalSteeringOffTheTrunk()
+    {
+        var c = Room();
+        Trunk(c, 30, 2, 30);
+        var start = new Vector2(TrunkCenterX(30, 2), 20 * T);
+        var climb = new PlayerInput { Up = true, Space = true };
+        var steer = new PlayerInput { Right = true, Space = true };
+
+        var straight = Run(c, start, new InputScript().For(15, Up).Then(climb).For(8).Then(Up).For(20), 43);
+        var steered  = Run(c, start, new InputScript().For(15, Up).Then(climb).For(2).Then(steer).For(6).Then(Right).For(20), 43);
+
+        int k = Array.FindIndex(steered, x => x.State == nameof(ZTrunkJumpState));
+        int end = Array.FindIndex(steered, k, x => x.State != nameof(ZTrunkJumpState));
+        Assert.True(k >= 15 && end > k + 2);
+        // Steering mid-jump applies AirControl instead of FollowSpeed centering back onto the trunk.
+        Assert.True(steered[end - 1].Vx > 40f, $"steered vx at end of jump-climb was only {steered[end - 1].Vx:F1}");
+        Assert.True(steered[^1].X - straight[^1].X > 2 * T,
+            $"did not peel off trunk: steered x={steered[^1].X:F1} vs straight x={straight[^1].X:F1}");
+    }
+
+    [Fact]
+    public void RhythmicUpSpace_JumpClimbing_NeverStealsDoubleJump()
+    {
+        const int height = 34;
+        var c = Room();
+        Trunk(c, 30, 2, height);
+        var start = new Vector2(TrunkCenterX(30, 2), FloorTop - 32f);
+        // Hold 6, wait 8 (period 14): every follow-up Space press fires while still rising.
+        var f = Run(c, start, JumpClimbs(6, period: 14, hold: 6, clingFirst: 15), 15 + 6 * 14);
+
+        int jumps = 0, midRiseJumps = 0;
+        for (int i = 1; i < f.Length; i++)
+        {
+            if (f[i].State == nameof(ZTrunkJumpState) && f[i - 1].State != nameof(ZTrunkJumpState))
+            {
+                jumps++;
+                if (f[i - 1].Vy < -10f) midRiseJumps++;
+            }
+        }
+        _out.WriteLine($"rhythmic climb: {jumps} trunk jumps ({midRiseJumps} mid-rise), rise {start.Y - f.Min(x => x.Y):F1} px");
+        Assert.True(jumps >= 5, $"expected >= 5 trunk jumps, got {jumps}");
+        Assert.True(midRiseJumps >= 4, $"expected mid-rise re-entries, got {midRiseJumps}");
+        Assert.DoesNotContain(f, x => x.State == nameof(DoubleJumpingState));
+        Assert.True(f.Min(x => x.Y) < start.Y - 10 * T, $"barely climbed: minY={f.Min(x => x.Y):F1} vs start={start.Y:F1}");
     }
 
     [Theory]
@@ -466,6 +618,42 @@ public class TrunkClimbTests
         {
             sim.Step(script[i]);
             Assert.Equal(live[i - 5], Probe(sim));
+        }
+    }
+
+    [Fact]
+    public void RollbackMidVerticalTrunkJump_PreservesAnimationTag()
+    {
+        var sim = TrunkSim(out var cling);
+        for (int i = 0; i < 10; i++) sim.Step(default(PlayerInput));
+        sim.Player.Body.Position = cling;
+        sim.Player.Body.Velocity = Vector2.Zero;
+
+        for (int i = 0; i < 10; i++) sim.Step(Up);
+        Assert.Equal(nameof(ZTrunkSlideState), sim.Player.CurrentStateName);
+
+        var climb = new PlayerInput { Up = true, Space = true };
+        sim.Step(climb);
+        sim.Step(climb);
+        Assert.Equal(nameof(ZTrunkJumpState), sim.Player.CurrentStateName);
+        Assert.Equal(AnimTag.WallJumpInward, sim.Player.CurrentState.AnimationTag);
+
+        var snap = sim.Snapshot();
+        var live = new List<string>();
+        for (int i = 0; i < 4; i++)
+        {
+            sim.Step(climb);
+            Assert.Equal(nameof(ZTrunkJumpState), sim.Player.CurrentStateName);
+            Assert.Equal(AnimTag.WallJumpInward, sim.Player.CurrentState.AnimationTag);
+            live.Add(Probe(sim));
+        }
+
+        sim.Restore(snap);
+        for (int i = 0; i < 4; i++)
+        {
+            sim.Step(climb);
+            Assert.Equal(live[i], Probe(sim));
+            Assert.Equal(AnimTag.WallJumpInward, sim.Player.CurrentState.AnimationTag);
         }
     }
 }
