@@ -37,7 +37,10 @@ public sealed class TileSproutNode
 {
     public readonly Point ChunkPos;
     public readonly int   Tx, Ty;     // local indices within the owning chunk
-    public readonly int   Gtx, Gty;   // global cell coords (graph dedupe key)
+    public readonly int   Gtx, Gty;   // global cell coords (graph dedupe key, with Layer)
+    // Which layer the sprout grows on. Only Mid sprouts are physical: every collision,
+    // ground and surface query skips the others (they never block or carry a body).
+    public readonly TileZLayer Layer;
     // Material type stamped onto the Tile when this sprout commits. Defaults to
     // Stone (matches the legacy build-input behavior); the block-eruption move
     // overrides to Dirt via TryRequestTile's type parameter.
@@ -75,6 +78,12 @@ public sealed class TileSproutNode
     // nor anchors a stranded tail if the path's root breaks.
     public SproutFaces DeferredSolidFaces;
 
+    // Same-cell support: set when the sprout was supported only by a Solid block on
+    // another layer of its own cell (a dirt block placed over a trunk). Faces is then
+    // visual (all four, growing from the centre) and does not count as support; losing
+    // the anchor cancels the sprout (ChunkMap.DropSupportFor). Null for face support.
+    public TileZLayer? AnchorLayer;
+
     public float Lifetime;
     public float Age;
 
@@ -83,11 +92,13 @@ public sealed class TileSproutNode
     public static readonly SproutFaces[] FaceOrder =
         { SproutFaces.Below, SproutFaces.Left, SproutFaces.Right, SproutFaces.Above };
 
-    public TileSproutNode(Point chunkPos, int tx, int ty, int gtx, int gty)
+    public TileSproutNode(Point chunkPos, int tx, int ty, int gtx, int gty,
+                          TileZLayer layer = TileZLayer.Mid)
     {
         ChunkPos = chunkPos;
         Tx = tx; Ty = ty;
         Gtx = gtx; Gty = gty;
+        Layer = layer;
         Status = TileSproutStatus.Pending;
     }
 

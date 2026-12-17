@@ -391,7 +391,7 @@ public static class PhysicsWorld
         const float half = Chunk.TileSize * 0.5f;
         foreach (var s in chunks.Graph.Growing)
         {
-            if (s.WaveId.IsNone) continue;
+            if (s.WaveId.IsNone || s.Layer != TileZLayer.Mid) continue;
             foreach (var face in TileSproutNode.FaceOrder)
             {
                 if ((s.Faces & face) == 0) continue;

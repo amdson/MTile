@@ -100,6 +100,7 @@ public static class GroundChecker
         foreach (var s in chunks.Graph.Growing)
         foreach (var face in TileSproutNode.FaceOrder)
         {
+            if (s.Layer != TileZLayer.Mid) break;   // non-mid sprouts never carry a body
             // One volume per supporting face — a sprout with parents below and to
             // the left offers two candidate surfaces, and only the upward-moving
             // one should be able to carry the player.

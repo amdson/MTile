@@ -90,8 +90,8 @@ public static class LevelWriter
         o[key] = value;
     }
 
-    // Compared as the file would store them (StageSaver.TileChar), so a sprouting cell
-    // equals empty and a missing chunk equals an all-air one.
+    // Compared as the file would store them (StageSaver.TileChar), on every layer, so a
+    // sprouting cell equals empty and a missing chunk equals an all-air one.
     private static bool SameContent(Chunk a, Chunk b)
     {
         for (int tx = 0; tx < Chunk.Size; tx++)
@@ -100,15 +100,15 @@ public static class LevelWriter
                 char ca = a == null ? '.' : StageSaver.TileChar(in a.Tiles[tx, ty]);
                 char cb = b == null ? '.' : StageSaver.TileChar(in b.Tiles[tx, ty]);
                 if (ca != cb) return false;
+                ca = a == null ? '.' : StageSaver.TileChar(in a.BackTiles[tx, ty]);
+                cb = b == null ? '.' : StageSaver.TileChar(in b.BackTiles[tx, ty]);
+                if (ca != cb) return false;
+                ca = a == null ? '.' : StageSaver.TileChar(in a.FrontTiles[tx, ty]);
+                cb = b == null ? '.' : StageSaver.TileChar(in b.FrontTiles[tx, ty]);
+                if (ca != cb) return false;
             }
         return true;
     }
 
-    private static bool AnyContent(Chunk c)
-    {
-        for (int tx = 0; tx < Chunk.Size; tx++)
-            for (int ty = 0; ty < Chunk.Size; ty++)
-                if (c.Tiles[tx, ty].IsSolid || Fluid.IsSource(c.Tiles[tx, ty].Fluid)) return true;
-        return false;
-    }
+    private static bool AnyContent(Chunk c) => StageSaver.AnyContent(c);
 }

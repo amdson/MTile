@@ -177,8 +177,10 @@ public class ForestWorldTests
 
             for (int i = 0; i < cases.Length; i++)
             {
-                Assert.Equal(TileState.Solid, loaded.GetCellState(i, 0));
-                Assert.Equal(cases[i].Type, loaded.GetCellType(i, 0));
+                // W and L load onto their own layers (-1 / +1); the rest stay mid.
+                var z = TileTypes.DefaultZLayer(cases[i].Type);
+                Assert.Equal(TileState.Solid, loaded.GetCellState(i, 0, z));
+                Assert.Equal(cases[i].Type, loaded.GetCellType(i, 0, z));
             }
         }
         finally

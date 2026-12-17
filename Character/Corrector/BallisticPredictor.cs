@@ -305,6 +305,7 @@ public static class BallisticPredictor
         for (int i = 0; i < growing.Count; i++)
         {
             var sp = growing[i];
+            if (sp.Layer != TileZLayer.Mid) continue;   // non-mid sprouts are not floor
             foreach (var face in TileSproutNode.FaceOrder)
             {
                 if ((sp.Faces & face) == 0) continue;

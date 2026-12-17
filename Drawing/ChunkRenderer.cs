@@ -331,8 +331,10 @@ public sealed partial class ChunkRenderer
 
         // Pending ghosts first, so a growing volume sliding over a neighbour's slot sits
         // on top of it.
+        // Mid-plane sprouts only; the -1/+1 layers are not drawn yet (group D phase 3).
         foreach (var s in chunks.PendingSprouts)
         {
+            if (s.Layer != TileZLayer.Mid) continue;
             var accent = SproutAccent(s.Owner);
             float wave = 0.5f + 0.5f * MathF.Sin(
                 time * GhostPulseHz * MathHelper.TwoPi + (s.Gtx + s.Gty) * GhostPhasePerCell);
@@ -345,6 +347,7 @@ public sealed partial class ChunkRenderer
 
         foreach (var s in chunks.ActiveSprouts)
         {
+            if (s.Layer != TileZLayer.Mid) continue;
             var accent = SproutAccent(s.Owner);
             Brackets(s.Gtx * Chunk.TileSize, s.Gty * Chunk.TileSize, TileDrawSize, bracket,
                 accent * SlotGrowingAlpha);
@@ -425,7 +428,8 @@ public sealed partial class ChunkRenderer
         if (size < 3) return;
         foreach (var kv in chunks.Ownership.Entries)
         {
-            var (gtx, gty) = kv.Key;
+            var (gtx, gty, z) = kv.Key;
+            if (z != TileZLayer.Mid) continue;   // mid-plane overlay only
             float x = gtx * Chunk.TileSize, y = gty * Chunk.TileSize;
             if (x < minX || x > maxX || y < minY || y > maxY) continue;
             // Solid only: a Sprouting cell already wears its owner's colour via the sprout look.

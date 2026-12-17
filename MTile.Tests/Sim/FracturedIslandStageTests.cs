@@ -152,7 +152,7 @@ public class FracturedIslandStageTests
         (int x, int y) sampleCracked = default;
         bool foundSample = false;
 
-        foreach (var ((gx, gy), dmg) in damaged)
+        foreach (var ((gx, gy, _), dmg) in damaged)
         {
             Assert.Equal(TileState.Solid, g.Chunks.GetCellState(gx, gy));
             var type = g.Chunks.GetCellType(gx, gy);
@@ -264,7 +264,7 @@ public class FracturedIslandStageTests
         var snap = a.Snapshot();
         var damagedBefore = new Dictionary<(int gtx, int gty), int>();
         foreach (var kv in a.Chunks.Damage.Damaged)
-            damagedBefore[kv.Key] = BitConverter.SingleToInt32Bits(kv.Value);
+            damagedBefore[(kv.Key.gtx, kv.Key.gty)] = BitConverter.SingleToInt32Bits(kv.Value);
 
         for (int f = 40; f < 140; f++)
         {
@@ -282,7 +282,7 @@ public class FracturedIslandStageTests
         var expectedP1 = a.SecondaryPlayers[0].Player.Body.Position;
         var expectedDmg = new Dictionary<(int gtx, int gty), int>();
         foreach (var kv in a.Chunks.Damage.Damaged)
-            expectedDmg[kv.Key] = BitConverter.SingleToInt32Bits(kv.Value);
+            expectedDmg[(kv.Key.gtx, kv.Key.gty)] = BitConverter.SingleToInt32Bits(kv.Value);
 
         // Restore and verify immediate state matches the snapshot exactly (including pre-damaged blocks).
         a.Restore(snap);

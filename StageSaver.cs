@@ -26,7 +26,12 @@ public static class StageSaver
     // Material → ascii char for saved chunk rows; TerrainLoader.LoadChunkFromFile reads
     // the same map back ('X' doubles as the legacy solid char, '~' is a water source).
     // Flowing/falling cells and sprouts are derived sim state, so they save as empty.
-    public static char TileChar(in Tile t) => !t.IsSolid ? (Fluid.IsSource(t.Fluid) ? '~' : '.') : t.Type switch
+    public static char TileChar(in Tile t) => !t.IsSolid ? (Fluid.IsSource(t.Fluid) ? '~' : '.') : MaterialChar(t.Type);
+
+    // A -1 / +1 layer cell: its material, or '.' (a sprouting cell saves as empty too).
+    public static char TileChar(in ZTile t) => t.IsSolid ? MaterialChar(t.Type) : '.';
+
+    private static char MaterialChar(TileType type) => type switch
     {
         TileType.Dirt => 'D',
         TileType.Sand => 'S',
@@ -126,22 +131,70 @@ public static class StageSaver
         return $"saved_{max + 1:000}";
     }
 
-    private static bool AnyContent(Chunk c)
+    // Anything a chunk file would store, on any layer.
+    internal static bool AnyContent(Chunk c)
     {
         for (int tx = 0; tx < Chunk.Size; tx++)
             for (int ty = 0; ty < Chunk.Size; ty++)
-                if (c.Tiles[tx, ty].IsSolid || Fluid.IsSource(c.Tiles[tx, ty].Fluid)) return true;
+                if (c.Tiles[tx, ty].IsSolid || Fluid.IsSource(c.Tiles[tx, ty].Fluid)
+                    || c.BackTiles[tx, ty].IsSolid || c.FrontTiles[tx, ty].IsSolid) return true;
         return false;
     }
 
+    // One 16-row grid. When every non-mid block sits alone in its cell on its material's
+    // default layer (Wood -1, Leaves +1), it folds into the primary grid, which
+    // TerrainLoader routes back by material — the old single-grid format. Otherwise the
+    // primary grid is the mid plane only and "#BG" / "#FG" sections follow.
     internal static void WriteChunk(Chunk c, string path)
     {
-        var sb = new StringBuilder(Chunk.Size * (Chunk.Size + 1));
+        bool sections = NeedsLayerSections(c);
+        var sb = new StringBuilder(3 * (Chunk.Size + 1) * (Chunk.Size + 1));
         for (int ty = 0; ty < Chunk.Size; ty++)
         {
-            for (int tx = 0; tx < Chunk.Size; tx++) sb.Append(TileChar(in c.Tiles[tx, ty]));
+            for (int tx = 0; tx < Chunk.Size; tx++)
+            {
+                char ch = TileChar(in c.Tiles[tx, ty]);
+                if (!sections && ch == '.') ch = TileChar(in c.BackTiles[tx, ty]);
+                if (!sections && ch == '.') ch = TileChar(in c.FrontTiles[tx, ty]);
+                sb.Append(ch);
+            }
             sb.Append('\n');
         }
+        if (sections)
+        {
+            AppendLayer(sb, "#BG", c.BackTiles);
+            AppendLayer(sb, "#FG", c.FrontTiles);
+        }
         File.WriteAllText(path, sb.ToString());
+    }
+
+    private static bool NeedsLayerSections(Chunk c)
+    {
+        for (int tx = 0; tx < Chunk.Size; tx++)
+            for (int ty = 0; ty < Chunk.Size; ty++)
+            {
+                ref var b = ref c.BackTiles[tx, ty];
+                ref var f = ref c.FrontTiles[tx, ty];
+                int used = (TileChar(in c.Tiles[tx, ty]) != '.' ? 1 : 0) + (b.IsSolid ? 1 : 0) + (f.IsSolid ? 1 : 0);
+                if (used > 1) return true;
+                if (b.IsSolid && TileTypes.DefaultZLayer(b.Type) != TileZLayer.Background) return true;
+                if (f.IsSolid && TileTypes.DefaultZLayer(f.Type) != TileZLayer.Foreground) return true;
+            }
+        return false;
+    }
+
+    private static void AppendLayer(StringBuilder sb, string header, ZTile[,] cells)
+    {
+        bool any = false;
+        for (int tx = 0; tx < Chunk.Size && !any; tx++)
+            for (int ty = 0; ty < Chunk.Size; ty++)
+                if (cells[tx, ty].IsSolid) { any = true; break; }
+        if (!any) return;
+        sb.Append(header).Append('\n');
+        for (int ty = 0; ty < Chunk.Size; ty++)
+        {
+            for (int tx = 0; tx < Chunk.Size; tx++) sb.Append(TileChar(in cells[tx, ty]));
+            sb.Append('\n');
+        }
     }
 }

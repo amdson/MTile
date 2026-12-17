@@ -24,6 +24,12 @@ public sealed class DenseTerrainCapture
         public TileType[]  Type;
         public byte[]      Team;    // spike tiles' team; null in captures that predate it
         public byte[]      Fluid;   // Tile.Fluid; null when the chunk holds none
+        // Non-mid layers (Chunk.BackTiles / FrontTiles); null when the layer is empty.
+        // Restoring null clears the live layer.
+        public TileState[] BackState;
+        public TileType[]  BackType;
+        public TileState[] FrontState;
+        public TileType[]  FrontType;
     }
 
     public ChunkCells[] Chunks;

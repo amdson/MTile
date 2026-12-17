@@ -122,6 +122,7 @@ public static class TerrainSurfaces
             for (int i = 0; i < growing.Count; i++)
             {
                 var s = growing[i];
+                if (s.Layer != TileZLayer.Mid) continue;   // only mid-plane sprouts are surfaces
                 for (int k = 0; k < TileSproutNode.FaceOrder.Length; k++)
                 {
                     var face = TileSproutNode.FaceOrder[k];
