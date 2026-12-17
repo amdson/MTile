@@ -59,6 +59,18 @@
 /processorParam:Quality=Best
 /build:../Assets/Sounds/air_hammer_03.ogg;Sounds/air_hammer_03.xnb
 
+#begin ../Assets/Sounds/ambient_nature_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/ambient_nature_01.ogg;Sounds/ambient_nature_01.xnb
+
+#begin ../Assets/Sounds/ambient_wind_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/ambient_wind_01.ogg;Sounds/ambient_wind_01.xnb
+
 #begin ../Assets/Sounds/burst_01.ogg
 /importer:OggImporter
 /processor:SoundEffectProcessor

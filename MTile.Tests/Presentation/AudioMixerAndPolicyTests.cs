@@ -159,11 +159,11 @@ public class AudioMixerAndPolicyTests
         var audio   = new GameAudio(backend);
         var sim     = MakeSimWithTarget(out var target);
 
-        // Before any hit: silent.
+        // Before any hit: no HitConnect fires (outdoor ambient loops still sustain cleanly).
         audio.BeginFrame();
         audio.CollectLevel(sim);
         audio.EndFrame(Vector2.Zero, 1f / 60f);
-        Assert.Empty(backend.Started);
+        Assert.DoesNotContain(backend.Started, v => v.Kind == SoundKind.HitConnect);
 
         // Entity takes a hit (advances HitGeneration to 1).
         var hit = new Hitbox(target.Body.Bounds, hitId: 7, damage: 1f,
@@ -173,28 +173,27 @@ public class AudioMixerAndPolicyTests
         audio.BeginFrame();
         audio.CollectLevel(sim);
         audio.EndFrame(Vector2.Zero, 1f / 60f);
-        Assert.Single(backend.Started);
-        Assert.Equal(SoundKind.HitConnect, backend.Started[0].Kind);
+        Assert.Single(backend.Started, v => v.Kind == SoundKind.HitConnect);
 
         // Re-collecting the same generation (normal next frame or rollback replay) does not double-fire.
         audio.BeginFrame();
         audio.CollectLevel(sim);
         audio.EndFrame(Vector2.Zero, 1f / 60f);
-        Assert.Single(backend.Started);
+        Assert.Single(backend.Started, v => v.Kind == SoundKind.HitConnect);
 
         // Rollback rewinds a mispredicted hit (HitGeneration back to 0), then a later real hit fires.
         target.HitGeneration = 0;
         audio.BeginFrame();
         audio.CollectLevel(sim);
         audio.EndFrame(Vector2.Zero, 1f / 60f);
-        Assert.Single(backend.Started);
+        Assert.Single(backend.Started, v => v.Kind == SoundKind.HitConnect);
 
         sim.Step(new PlayerInput());   // advance sim.Frame so the real hit is on a new frame
         target.HitGeneration = 1;
         audio.BeginFrame();
         audio.CollectLevel(sim);
         audio.EndFrame(Vector2.Zero, 1f / 60f);
-        Assert.Equal(2, backend.Started.Count);
+        Assert.Equal(2, backend.Started.FindAll(v => v.Kind == SoundKind.HitConnect).Count);
     }
 
     [Fact]
@@ -717,5 +716,152 @@ public class AudioMixerAndPolicyTests
         Assert.False(chunks.IsSolidCell(4, 5));
         Assert.Contains(backend.Started, v => v.Kind == SoundKind.ThornGrow);
         Assert.Contains(backend.Started, v => v.Kind == SoundKind.ThornCrumble);
+    }
+
+    [Fact]
+    public void AmbientSoundKinds_AreLoopsWithMappedManifestEntries()
+    {
+        Assert.Equal("ambient_wind",   SoundKinds.Stem(SoundKind.AmbientWind));
+        Assert.Equal("ambient_nature", SoundKinds.Stem(SoundKind.AmbientNature));
+        Assert.True(SoundKinds.IsLoop(SoundKind.AmbientWind));
+        Assert.True(SoundKinds.IsLoop(SoundKind.AmbientNature));
+        Assert.Contains(SoundManifest.Entries, e => e.Stem == "ambient_wind"   && e.Variants >= 1);
+        Assert.Contains(SoundManifest.Entries, e => e.Stem == "ambient_nature" && e.Variants >= 1);
+    }
+
+    [Fact]
+    public void AmbientLoops_SustainCenteredNonSpatial_FadeOnPause_AndStopOnStopAllOrMute()
+    {
+        var backend = new FakeBackend();
+        var audio   = new GameAudio(backend);
+        var sim     = MakeSimWithTarget(out _);
+
+        // Even with the camera listener far from the player, ambient beds stay centered
+        // (pan == 0) with zero distance falloff and subtle background volume.
+        var farCamera = new Vector2(2400f, -600f);
+        for (int f = 0; f < 5; f++)
+        {
+            audio.BeginFrame();
+            audio.CollectLevel(sim);
+            audio.EndFrame(farCamera, 1f / 60f);
+        }
+
+        var wind   = Assert.Single(backend.Started, v => v.Kind == SoundKind.AmbientWind);
+        var nature = Assert.Single(backend.Started, v => v.Kind == SoundKind.AmbientNature);
+        Assert.True(wind.Loop);
+        Assert.True(nature.Loop);
+        Assert.False(wind.Stopped);
+        Assert.False(nature.Stopped);
+        Assert.Equal(0f, wind.LastPan, precision: 4);
+        Assert.Equal(0f, nature.LastPan, precision: 4);
+        Assert.InRange(wind.LastVolume,   0.04f, 0.25f);
+        Assert.InRange(nature.LastVolume, 0.04f, 0.25f);
+
+        // Pause: Game1 skips CollectLevel and only calls BeginFrame + EndFrame.
+        // Loops fade out smoothly over AudioMixer.FadeSeconds rather than hard-cutting.
+        audio.BeginFrame();
+        audio.EndFrame(farCamera, 0.02f);
+        Assert.False(wind.Stopped);
+        Assert.False(nature.Stopped);
+
+        for (int f = 0; f < 5; f++)
+        {
+            audio.BeginFrame();
+            audio.EndFrame(farCamera, 0.02f);
+        }
+        Assert.True(wind.Stopped);
+        Assert.True(nature.Stopped);
+        Assert.Equal(0, audio.Mixer.LiveVoices);
+
+        // Unpause: CollectLevel resumes both ambient loops cleanly.
+        audio.BeginFrame();
+        audio.CollectLevel(sim);
+        audio.EndFrame(farCamera, 1f / 60f);
+        Assert.Equal(2, backend.Started.FindAll(v => v.Kind == SoundKind.AmbientWind).Count);
+        Assert.Equal(2, backend.Started.FindAll(v => v.Kind == SoundKind.AmbientNature).Count);
+
+        // StopAll kills live ambient voices immediately.
+        audio.StopAll();
+        Assert.Equal(0, audio.Mixer.LiveVoices);
+        Assert.All(backend.Started, v => Assert.True(v.Stopped));
+
+        // Muted prevents ambient loops from starting.
+        audio.Mixer.Muted = true;
+        audio.BeginFrame();
+        audio.CollectLevel(sim);
+        audio.EndFrame(farCamera, 1f / 60f);
+        Assert.Equal(0, audio.Mixer.LiveVoices);
+    }
+
+    [Fact]
+    public void AmbientLoops_ModulateWithOpenSkyAndAltitude()
+    {
+        // 1. Open sky & high altitude (far above floor): wind swells, nature stays clear.
+        var openBackend = new FakeBackend();
+        var openAudio   = new GameAudio(openBackend);
+        var openSim     = MakeSimWithTarget(out _);
+        openSim.Player.Body.Position = new Vector2(40f, -260f); // high above floor row 5
+
+        openAudio.BeginFrame();
+        openAudio.CollectLevel(openSim);
+        openAudio.EndFrame(openSim.Player.Body.Position, 1f / 60f);
+
+        var openWind = Assert.Single(openBackend.Started, v => v.Kind == SoundKind.AmbientWind);
+
+        // 2. Tight enclosed roof directly overhead: both wind and outdoor nature soften.
+        var caveChunks = MTile.Tests.Sim.SimTerrain.FromAscii(@"
+            XXXXXXXXXXXXXXXXXXXXXXXX
+            XXXXXXXXXXXXXXXXXXXXXXXX
+            OOOOOOOOOOOOOOOOOOOOOOOO
+            OOOOOOOOOOOOOOOOOOOOOOOO
+            OOOOOOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXXXXXXXXXXXXXXX", originTileX: -4, originTileY: 0);
+        var caveSim     = new Simulation(caveChunks, new Vector2(40f, 36f));
+        var caveBackend = new FakeBackend();
+        var caveAudio   = new GameAudio(caveBackend);
+
+        caveAudio.BeginFrame();
+        caveAudio.CollectLevel(caveSim);
+        caveAudio.EndFrame(caveSim.Player.Body.Position, 1f / 60f);
+
+        var caveWind = Assert.Single(caveBackend.Started, v => v.Kind == SoundKind.AmbientWind);
+        var caveNature = caveBackend.Started.Find(v => v.Kind == SoundKind.AmbientNature);
+        var openNature = Assert.Single(openBackend.Started, v => v.Kind == SoundKind.AmbientNature);
+
+        Assert.True(openWind.LastVolume > caveWind.LastVolume,
+            $"Expected open-sky wind ({openWind.LastVolume}) > enclosed cave wind ({caveWind.LastVolume})");
+        float caveNatureVol = caveNature?.LastVolume ?? 0f;
+        Assert.True(openNature.LastVolume > caveNatureVol,
+            $"Expected open-sky nature ({openNature.LastVolume}) > enclosed cave nature ({caveNatureVol})");
+    }
+
+    [Fact]
+    public void ThornCrumble_KeepsPitchNaturallyBoundedAcrossMaterialsAndStages()
+    {
+        Assert.Contains(SoundManifest.Entries, e => e.Stem == "thorn_crumble" && e.Variants == 4);
+
+        var backend = new FakeBackend();
+        var audio   = new GameAudio(backend);
+        var types   = new[] { TileType.Dirt, TileType.Sand, TileType.Stone };
+        int frame   = 10;
+
+        foreach (var t in types)
+        {
+            for (int stage = 1; stage <= ThornRot.CrumbleStageBreak; stage++)
+            {
+                frame += GameAudio.ThornCrumbleCooldownFrames + 2;
+                audio.BeginFrame();
+                audio.Present(new PresentationEvent(
+                    frame,
+                    new PresentationId(PresentationKind.ThornCrumble, (int)t, stage),
+                    Vector2.Zero,
+                    (int)t | (stage << 8)));
+                audio.EndFrame(Vector2.Zero, 1f / 60f);
+            }
+        }
+
+        var crumbles = backend.Started.FindAll(v => v.Kind == SoundKind.ThornCrumble);
+        Assert.Equal(9, crumbles.Count);
+        Assert.All(crumbles, v => Assert.InRange(v.InitialPitch, -0.20f, 0.25f));
     }
 }

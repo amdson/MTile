@@ -92,11 +92,15 @@ public enum SoundKind
     SiegeBlast,      // SiegePodPlant firing SiegeBlast explosion
     ThornGrow,       // Thorn sprouting, rooting into a block, or spreading rot/spikes
     ThornCrumble,    // Thorn-infested block fracturing and crumbling under rot
+
+    // Ambient outdoor soundscape loops (level-triggered, camera-centered).
+    AmbientWind,     // loop: real outdoor wind & rustling leaves/grass recording
+    AmbientNature,   // loop: real sunlit woodland/meadow ambience recording
 }
 
 public static class SoundKinds
 {
-    public const int Count = (int)SoundKind.ThornCrumble + 1;
+    public const int Count = (int)SoundKind.AmbientNature + 1;
 
     // Stems, derived once from the enum names: PascalCase -> snake_case. This used to be
     // a hand-maintained parallel array, which silently mis-mapped every kind after the
@@ -175,5 +179,5 @@ public static class SoundKinds
     public static bool IsLoop(SoundKind k) => k is
         SoundKind.WallScrape or SoundKind.GroundBrace or SoundKind.ChargeLoop
         or SoundKind.EruptCharge or SoundKind.PaintHiss or SoundKind.PeelTension
-        or SoundKind.SiegeCharge;
+        or SoundKind.SiegeCharge or SoundKind.AmbientWind or SoundKind.AmbientNature;
 }

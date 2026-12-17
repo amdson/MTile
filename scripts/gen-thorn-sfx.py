@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Synthesize thorn growth & crumbling SFX sources — no sample library involved.
+"""Synthesize thorn growth SFX sources — no sample library involved.
 
-    python3 scripts/gen-thorn-sfx.py                       # -> Audio/raw/thorn_grow/, Audio/raw/thorn_crumble/
+    python3 scripts/gen-thorn-sfx.py                       # -> Audio/raw/thorn_grow/
     ./scripts/build-sfx.sh --in Audio/raw/thorn_grow --name thorn_grow --force
-    ./scripts/build-sfx.sh --in Audio/raw/thorn_crumble --name thorn_crumble --force
     ./scripts/sync-sounds.sh
 
-Two sounds, four round-robin variants each (Audio/raw is gitignored; this script is the
+Four round-robin variants for `thorn_grow` (Audio/raw is gitignored; this script is the
 source of truth, the .ogg files in Assets/Sounds are the game-ready artifacts):
 
   thorn_grow     organic woody/fibrous thorny creep & prickly bramble sprout:
@@ -15,11 +14,9 @@ source of truth, the .ogg files in Assets/Sounds are the game-ready artifacts):
                  root-grip low-mid onset. Subtle and textural so a spreading patch
                  or rotting tower feels alive rather than noisy.
 
-  thorn_crumble  dry brittle stone/earth flaking & crumbling under creeping roots:
-                 brief root-tension creak into staggered dry fissure cracks, followed
-                 by a granular cascade of tumbling stone/earth chips and a dusty
-                 slough bed — deliberately light on sub-bass punch so it reads as
-                 internal rot crumbling rather than a weapon TileBreak slam.
+NOTE: `thorn_crumble_01..04.ogg` are NO LONGER synthesized here — the old modal/bandpass
+synth sounded like an accordion. They are now real CC0 sourced soil/earth crumbling foley
+recordings (rubberduck's "75 CC0 breaking / falling / hit sfx" — see Audio/CREDITS.md).
 
 Everything is deterministic (seeded per variant) and pure Python stdlib.
 Output is 44.1 kHz 16-bit mono WAV; build-sfx.sh handles LUFS normalization + Ogg.
@@ -258,101 +255,15 @@ def thorn_grow(variant):
     return finish(out, fade_out=0.030, target_rms=0.16, max_peak=0.86)
 
 
-# ── thorn_crumble: dry brittle stone/earth cracks + granular flaking cascade ───
-def thorn_crumble(variant):
-    rng = random.Random(8200 + variant * 53)
-    dur = rng.uniform(0.35, 0.42)
-    out = buf(dur)
-    pitch_scale = rng.uniform(0.90, 1.12)
-
-    # 1. Brief dry root-stress micro-tick right at onset.
-    add_modal_hit(
-        out, 0.001,
-        modes=((420.0 * pitch_scale, 0.42, 0.008), (890.0 * pitch_scale, 0.30, 0.005)),
-        amp=0.22, rng=rng, attack=0.0004, noise_mix=0.30,
-    )
-
-    # 2. Staggered brittle fissure cracks (2..3 dry stony snaps, NO heavy sub-bass boom).
-    crack_times = [0.004, rng.uniform(0.030, 0.055), rng.uniform(0.080, 0.118)]
-    crack_amps = [1.0, rng.uniform(0.62, 0.85), rng.uniform(0.40, 0.65)]
-    for idx, (ct, ca) in enumerate(zip(crack_times, crack_amps)):
-        s = pitch_scale * rng.uniform(0.92, 1.10) * (1.0 + 0.06 * idx)
-        # Sharp brittle crack noise burst (upper-mid + crisp treble).
-        add_band_burst(
-            out, ct, dur=0.048, amp=0.58 * ca,
-            f_center=2300.0 * s, q=1.1,
-            attack=0.0004, tau=0.0095, rng=rng, pink=False,
-        )
-        add_band_burst(
-            out, ct, dur=0.065, amp=0.42 * ca,
-            f_center=760.0 * s, q=1.4,
-            attack=0.0006, tau=0.015, rng=rng, pink=True,
-        )
-        # Inharmonic dry rock-fracture resonances (fast damping -> dry stone snap).
-        modes = (
-            (340.0 * s, 0.36, 0.014),
-            (725.0 * s, 0.42, 0.010),
-            (1340.0 * s, 0.34, 0.007),
-            (2480.0 * s, 0.24, 0.0045),
-            (3950.0 * s, 0.14, 0.0030),
-        )
-        add_modal_hit(out, ct, modes, amp=0.40 * ca, rng=rng, attack=0.0003, noise_mix=0.38)
-
-    # 3. Granular crumbling pebble/grit cascade (26..34 individual flaking chips).
-    n_grains = rng.randint(26, 34)
-    for g in range(n_grains):
-        # Concentrate grains early after fractures, tapering into sparse settling chips.
-        u = rng.random() ** 1.45
-        gt = 0.018 + u * (dur - 0.060)
-        fade = (1.0 - u * 0.72) * rng.uniform(0.45, 1.25)
-        fc = rng.uniform(820.0, 4900.0) * pitch_scale
-        tau = rng.uniform(0.0025, 0.0095)
-        grain_amp = 0.24 * fade
-        add_band_burst(
-            out, gt, dur=0.025, amp=grain_amp * 0.85,
-            f_center=fc, q=rng.uniform(2.2, 5.5),
-            attack=0.0003, tau=tau, rng=rng, pink=False,
-        )
-        if g % 2 == 0:
-            add_modal_hit(
-                out, gt,
-                modes=((fc * 0.65, 0.45, tau * 1.1), (fc * 1.13, 0.28, tau * 0.7)),
-                amp=grain_amp * 0.45, rng=rng, attack=0.0002, noise_mix=0.20,
-            )
-
-    # 4. Dry dusty earth/rubble slough bed (lumpy granular envelope over mid-band noise).
-    bed_n = len(out)
-    grit_lo = bandpass(pink_noise(bed_n, rng), 520.0 * pitch_scale, q=0.95)
-    grit_mid = bandpass(pink_noise(bed_n, rng), 1450.0 * pitch_scale, q=1.15)
-    # Sum a handful of random smooth humps to sound like cascading clods/grit.
-    humps = [
-        (rng.uniform(0.02, dur * 0.72), rng.uniform(0.022, 0.055), rng.uniform(0.35, 0.85))
-        for _ in range(7)
-    ]
-    for i in range(bed_n):
-        t = i / SR
-        base_env = min(t / 0.012, 1.0) * math.exp(-max(t - 0.015, 0.0) / (dur * 0.34))
-        lump = 0.0
-        for tc, w, a in humps:
-            d = (t - tc) / w
-            if abs(d) < 3.0:
-                lump += a * math.exp(-0.5 * d * d)
-        env = base_env * (0.35 + 0.55 * min(lump, 1.4))
-        out[i] += env * (0.44 * grit_lo[i] + 0.38 * grit_mid[i])
-
-    return finish(out, fade_out=0.032, target_rms=0.11, max_peak=0.86)
-
-
 def main(argv):
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     raw = os.path.join(root, "Audio", "raw")
-    for name, fn in (("thorn_grow", thorn_grow), ("thorn_crumble", thorn_crumble)):
-        d = os.path.join(raw, name)
-        os.makedirs(d, exist_ok=True)
-        for v in range(1, 5):
-            p = os.path.join(d, f"{name}_{v:02d}.wav")
-            write_wav(p, fn(v))
-            print("wrote", os.path.relpath(p, root))
+    d = os.path.join(raw, "thorn_grow")
+    os.makedirs(d, exist_ok=True)
+    for v in range(1, 5):
+        p = os.path.join(d, f"thorn_grow_{v:02d}.wav")
+        write_wav(p, thorn_grow(v))
+        print("wrote", os.path.relpath(p, root))
 
 
 if __name__ == "__main__":

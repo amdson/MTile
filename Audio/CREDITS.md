@@ -14,6 +14,8 @@ screen should carry that name too.
 | `air_hammer_01.ogg` | swosh-43.flac | [Swish - bamboo stick weapon swhoshes](https://opengameart.org/content/swish-bamboo-stick-weapon-swhoshes) | [qubodup](https://opengameart.org/users/qubodup) | CC0 |
 | `air_hammer_02.ogg` | swosh-42.flac | [Swish - bamboo stick weapon swhoshes](https://opengameart.org/content/swish-bamboo-stick-weapon-swhoshes) | [qubodup](https://opengameart.org/users/qubodup) | CC0 |
 | `air_hammer_03.ogg` | swosh-03.flac | [Swish - bamboo stick weapon swhoshes](https://opengameart.org/content/swish-bamboo-stick-weapon-swhoshes) | [qubodup](https://opengameart.org/users/qubodup) | CC0 |
+| `ambient_nature_01.ogg` | AMB_Nature Pack Vol 1_Forest Enviroments_Forest Day.mp3 (12.00–31.20s equal-power loop) | [JC Sounds - Nature Ambient Pack Vol 1](https://opengameart.org/content/jc-sounds-nature-ambient-pack-vol-1) | [jc-sounds](https://opengameart.org/users/jc-sounds) | CC-BY 4.0 |
+| `ambient_wind_01.ogg` | AMB_Nature Pack Vol 1_Forest Enviroments_Autumn Forest.mp3 (4.00–19.50s equal-power loop) | [JC Sounds - Nature Ambient Pack Vol 1](https://opengameart.org/content/jc-sounds-nature-ambient-pack-vol-1) | [jc-sounds](https://opengameart.org/users/jc-sounds) | CC-BY 4.0 |
 | `burst_01.ogg` | flaunch.wav | [RPG Sound Pack / Launches](https://opengameart.org/content/rpg-sound-pack) | Michel Baradari (apollo-music.de) | CC-BY 3.0 |
 | `charge_loop_01.ogg` | spell_fire_03.ogg (crossfaded loop) | [80 CC0 RPG SFX](https://opengameart.org/content/80-cc0-rpg-sfx) | [rubberduck](https://opengameart.org/users/rubberduck) | CC0 |
 | `charged_blast_01.ogg` | explodemini.wav | [2 High Quality Explosions](https://opengameart.org/content/2-high-quality-explosions) | [qubodup](https://opengameart.org/users/qubodup) | CC-BY 3.0 |
@@ -114,6 +116,10 @@ screen should carry that name too.
 | `terrain_strike_02.ogg` | 08_Step_rock_02.wav (0.24s trim) | [12 Player Movement SFX](https://opengameart.org/content/12-player-movement-sfx) | [leohpaz](https://opengameart.org/users/leohpaz) | CC-BY 4.0 |
 | `terrain_strike_03.ogg` | gravel/0.ogg | [Footsteps on Different Surfaces](https://opengameart.org/content/footsteps-on-different-surfaces) | [congusbongus](https://opengameart.org/users/congusbongus) | CC-BY 3.0 |
 | `terrain_strike_04.ogg` | gravel/1.ogg | [Footsteps on Different Surfaces](https://opengameart.org/content/footsteps-on-different-surfaces) | [congusbongus](https://opengameart.org/users/congusbongus) | CC-BY 3.0 |
+| `thorn_crumble_01.ogg` | bfh1_falling_04.ogg (0.00–0.42s) | [75 CC0 Breaking / Falling / Hit SFX](https://opengameart.org/content/75-cc0-breaking-falling-hit-sfx) | [rubberduck](https://opengameart.org/users/rubberduck) | CC0 |
+| `thorn_crumble_02.ogg` | bfh1_falling_04.ogg (0.43–0.86s) | [75 CC0 Breaking / Falling / Hit SFX](https://opengameart.org/content/75-cc0-breaking-falling-hit-sfx) | [rubberduck](https://opengameart.org/users/rubberduck) | CC0 |
+| `thorn_crumble_03.ogg` | bfh1_falling_06.ogg (0.00–0.38s) | [75 CC0 Breaking / Falling / Hit SFX](https://opengameart.org/content/75-cc0-breaking-falling-hit-sfx) | [rubberduck](https://opengameart.org/users/rubberduck) | CC0 |
+| `thorn_crumble_04.ogg` | bfh1_breaking_03.ogg (0.00–0.38s) | [75 CC0 Breaking / Falling / Hit SFX](https://opengameart.org/content/75-cc0-breaking-falling-hit-sfx) | [rubberduck](https://opengameart.org/users/rubberduck) | CC0 |
 | `throw_01.ogg` | swosh-25.flac | [Swish - bamboo stick weapon swhoshes](https://opengameart.org/content/swish-bamboo-stick-weapon-swhoshes) | [qubodup](https://opengameart.org/users/qubodup) | CC0 |
 | `throw_02.ogg` | swosh-26.flac | [Swish - bamboo stick weapon swhoshes](https://opengameart.org/content/swish-bamboo-stick-weapon-swhoshes) | [qubodup](https://opengameart.org/users/qubodup) | CC0 |
 | `tile_break_01.ogg` | bfh1_rock_breaking_01.ogg | [75 CC0 Breaking / Falling / Hit SFX](https://opengameart.org/content/75-cc0-breaking-falling-hit-sfx) | [rubberduck](https://opengameart.org/users/rubberduck) | CC0 |
@@ -138,4 +144,3 @@ screen should carry that name too.
 - `clod_burst_01.ogg` — in-house / edited clod burst.
 - `tile_place_01.ogg` — original early block-place clip (restored from git HEAD).
 - `thorn_grow_01..04.ogg` — synthesized in-house (`scripts/gen-thorn-sfx.py`, woody bramble creep & sprout).
-- `thorn_crumble_01..04.ogg` — synthesized in-house (`scripts/gen-thorn-sfx.py`, dry brittle stone/earth crumbling under rot).

@@ -15,6 +15,8 @@ public static class SoundManifest
     public static readonly (string Stem, int Variants)[] Entries =
     {
         ("air_hammer", 3),
+        ("ambient_nature", 1),
+        ("ambient_wind", 1),
         ("burst", 1),
         ("charge_loop", 1),
         ("charged_blast", 1),

@@ -46,6 +46,14 @@ public sealed class GameAudio
     internal const int ThornCrumbleCooldownFrames      = 16;  // ~0.27 s (fracture ticks)
     internal const int ThornCrumbleBreakCooldownFrames = 6;   // ~0.10 s (rot collapse)
 
+    // Subtle outdoor ambience bed gains (source loops are -16 LUFS; keep well below
+    // footsteps, charge cues, and combat SFX so gameplay audio stays clear on top).
+    internal const float AmbientWindBaseGain   = 0.13f;
+    internal const float AmbientWindMaxGain    = 0.22f;
+    internal const float AmbientNatureBaseGain = 0.16f;
+    internal const float AmbientNatureMinGain  = 0.09f;
+    internal const float AmbientNatureCutoff   = 0.03f;
+
     private readonly SoundBank  _bank  = new();
     private readonly AudioMixer _mixer;
 
@@ -82,6 +90,16 @@ public sealed class GameAudio
     private readonly Dictionary<int, int>      _strideStepSeq   = new();
     private readonly Dictionary<int, EntityId> _lastGrabVictim  = new();
 
+    // Level-triggered outdoor ambience state computed in CollectLevel() from snapshotted
+    // sim state and sustained at the camera listener in EndFrame() (non-spatial, centered).
+    // Cleared in BeginFrame() / StopAll() so pausing (which skips CollectLevel) fades both
+    // ambient loops out cleanly over AudioMixer.FadeSeconds and resumes on unpause.
+    private bool  _ambientActive;
+    private float _ambientWindGain;
+    private float _ambientWindPitch;
+    private float _ambientNatureGain;
+    private float _ambientNaturePitch;
+
     public GameAudio() { _mixer = new AudioMixer(_bank); }
     public GameAudio(IAudioBackend backend) { _mixer = new AudioMixer(backend); }
 
@@ -90,10 +108,30 @@ public sealed class GameAudio
 
     public void Load(ContentManager content) => _bank.Load(content);
 
-    public void BeginFrame() => _mixer.BeginFrame();
-    public void EndFrame(Vector2 listener, float dt) => _mixer.EndFrame(listener, dt);
+    public void BeginFrame()
+    {
+        _ambientActive = false;
+        _mixer.BeginFrame();
+    }
+
+    public void EndFrame(Vector2 listener, float dt)
+    {
+        if (_ambientActive)
+        {
+            _mixer.Sustain(new SoundId(SoundKind.AmbientWind),
+                           gain: _ambientWindGain, pitch: _ambientWindPitch, pos: listener);
+            if (_ambientNatureGain > AmbientNatureCutoff)
+            {
+                _mixer.Sustain(new SoundId(SoundKind.AmbientNature),
+                               gain: _ambientNatureGain, pitch: _ambientNaturePitch, pos: listener);
+            }
+        }
+        _mixer.EndFrame(listener, dt);
+    }
+
     public void StopAll()
     {
+        _ambientActive = false;
         _mixer.StopAll();
         _struckHitIds.Clear();
         _struckOrder.Clear();
@@ -259,6 +297,7 @@ public sealed class GameAudio
         TutorialProps(sim);
         Eruptions(sim);
         PeelSnaps(sim);
+        Ambient(sim);
         // TNT fuse tension rumble in the last half of the countdown (level-triggered).
         foreach (var e in sim.Entities)
         {
@@ -366,28 +405,89 @@ public sealed class GameAudio
     }
 
     // Progressive crumbling mix for thorn rot: hairline fractures start light & crisp,
-    // deepening through mid-fracture to a fuller dry collapse, tinted by block material.
+    // deepening through mid-fracture to a fuller dry soil collapse, tinted gently by
+    // block material without pitch-warping the organic soil foley clips.
     private static void ThornCrumbleMix(TileType type, int stage, out float gain, out float pitch)
     {
         gain = stage switch
         {
             <= 1 => 0.36f,
-            2    => 0.48f,
-            _    => 0.68f,
+            2    => 0.50f,
+            _    => 0.70f,
         };
         float stagePitch = stage switch
         {
-            <= 1 =>  0.08f,
+            <= 1 =>  0.07f,
             2    =>  0.00f,
-            _    => -0.08f,
+            _    => -0.07f,
         };
         float matPitch = type switch
         {
-            TileType.Sand or TileType.Gravel or TileType.Foam or TileType.Leaves =>  0.10f,
+            TileType.Sand or TileType.Gravel or TileType.Foam or TileType.Leaves =>  0.08f,
             TileType.Dirt or TileType.Mud or TileType.Wood or TileType.Planks    =>  0.00f,
-            _                                                                    => -0.05f,
+            _                                                                    => -0.04f,
         };
         pitch = stagePitch + matPitch;
+    }
+
+    // Outdoor nature soundscape (wind + leaves/grass + sunlit woodland ambience).
+    // Pure function of snapshotted sim state (open sky above player, height above terrain,
+    // movement speed, and slow deterministic breeze cycle on sim.Frame) — rollback-safe.
+    private void Ambient(Simulation sim)
+    {
+        if (sim == null) return;
+        _ambientActive = true;
+
+        float openSky     = 1f;
+        float airExposure = 0f;
+        var p = sim.Player;
+        if (p != null && sim.Chunks != null)
+        {
+            var chunks = sim.Chunks;
+            int gtx = (int)MathF.Floor(p.Body.Position.X / Chunk.TileSize);
+            int gty = (int)MathF.Floor(p.Body.Position.Y / Chunk.TileSize);
+
+            // Look up to 18 tiles overhead for a solid ceiling (roofed rooms / Depths).
+            int ceilingDist = 18;
+            for (int dy = 1; dy <= 18; dy++)
+            {
+                if (chunks.IsSolidCell(gtx, gty - dy))
+                {
+                    ceilingDist = dy;
+                    break;
+                }
+            }
+            openSky = ceilingDist >= 18 ? 1f : 0.25f + 0.75f * (ceilingDist / 18f);
+
+            // Look up to 16 tiles below for solid ground so wind swells gently high in the sky.
+            int groundDist = 16;
+            for (int dy = 1; dy <= 16; dy++)
+            {
+                if (chunks.IsSolidCell(gtx, gty + dy))
+                {
+                    groundDist = dy;
+                    break;
+                }
+            }
+            float heightFactor = MathHelper.Clamp((groundDist - 2f) / 14f, 0f, 1f);
+            float speedFactor  = MathHelper.Clamp(p.Body.Velocity.Length() / 420f, 0f, 1f);
+            airExposure = MathHelper.Clamp(0.65f * heightFactor + 0.35f * speedFactor, 0f, 1f);
+        }
+
+        // Slow deterministic breeze swell (~26 s period at 60 Hz).
+        float breath = MathF.Sin(sim.Frame * 0.004f);
+
+        float windGain = (AmbientWindBaseGain + (AmbientWindMaxGain - AmbientWindBaseGain) * airExposure)
+                       * (0.45f + 0.55f * openSky)
+                       + 0.015f * breath;
+        float natureGain = (AmbientNatureBaseGain - (AmbientNatureBaseGain - AmbientNatureMinGain) * airExposure * 0.6f)
+                         * (openSky * openSky)
+                         - 0.010f * breath;
+
+        _ambientWindGain    = MathHelper.Clamp(windGain,   0.04f, 0.26f);
+        _ambientWindPitch   = MathHelper.Clamp(-0.06f * (1f - openSky) + 0.05f * airExposure + 0.015f * breath, -0.15f, 0.15f);
+        _ambientNatureGain  = MathHelper.Clamp(natureGain, 0.00f, 0.22f);
+        _ambientNaturePitch = 0f;
     }
 
     // Continuous prerequisite: the movement state is a wall slide. Gain and pitch ride
