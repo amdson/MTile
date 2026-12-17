@@ -69,6 +69,29 @@ public static class TileReach
         return false;
     }
 
+    // Reach test for a stacked cell (Plans/TODO_GROUP_D_PLAN.md §2.5). Only the mid
+    // plane occludes, so a -1/+1 block is hittable whenever a sightline reaches it:
+    // either the exposed-face test above passes, or (when the cell holds a block off
+    // the mid plane) a segment reaches the cell's nearest point or its centre. The
+    // second test alone would make the mid block behind a leaf unhittable wherever the
+    // centre is covered, so both are used. `midReachable` is the face test only: the
+    // stack may carry damage on into z = 0 only then, so a leaf in front of a buried
+    // block never opens a path into it. A cell with nothing off the mid plane gives
+    // exactly IsCellReachable.
+    public static bool IsStackReachable(ChunkMap chunks, Vector2 origin, int gtx, int gty,
+                                        out bool midReachable)
+    {
+        midReachable = IsCellReachable(chunks, origin, gtx, gty);
+        if (midReachable) return true;
+        if (!chunks.IsSolidCell(gtx, gty, TileZLayer.Foreground)
+            && !chunks.IsSolidCell(gtx, gty, TileZLayer.Background)) return false;
+        const float ts = Chunk.TileSize;
+        var nearest = NearestPointOfCell(origin, gtx, gty);
+        var centre  = new Vector2(gtx * ts + ts * 0.5f, gty * ts + ts * 0.5f);
+        return SegmentClear(chunks, origin, nearest, gtx, gty)
+            || SegmentClear(chunks, origin, centre, gtx, gty);
+    }
+
     private static bool FaceClear(ChunkMap chunks, Vector2 origin, Vector2 nearest, Vector2 mid,
                                   int gtx, int gty)
         => SegmentClear(chunks, origin, nearest, gtx, gty)
@@ -104,7 +127,7 @@ public static class TileReach
             || IsPointReachable(chunks, origin, new Vector2(r, b));
     }
 
-    // Every Solid cell whose nearest point lies within `radius` of `origin`,
+    // Every cell with a Solid block on any layer whose nearest point lies within `radius` of `origin`,
     // appended to `cells` with its DistanceKey. Caller sorts (or calls
     // DamageReachable, which does).
     public static void CollectDisc(ChunkMap chunks, Vector2 origin, float radius,
@@ -118,7 +141,7 @@ public static class TileReach
         for (int gtx = gtx0; gtx <= gtx1; gtx++)
         for (int gty = gty0; gty <= gty1; gty++)
         {
-            if (chunks.GetCellState(gtx, gty) != TileState.Solid) continue;
+            if (!chunks.HasAnySolid(gtx, gty)) continue;
             float key = DistanceKey(origin, gtx, gty);
             if (key > r2) continue;
             cells.Add((key, gtx, gty));
@@ -126,8 +149,9 @@ public static class TileReach
     }
 
     // Damage every reachable cell in `cells`, nearest-first, so cells freed by a
-    // break earlier in the pass are reached later in the same pass. Sorts `cells`
-    // in place. Returns the number of cells that broke.
+    // break earlier in the pass are reached later in the same pass. Each cell takes the
+    // damage top block first (ChunkMap.DamageCellStack). Sorts `cells` in place.
+    // Returns the number of cells in which some block broke.
     public static int DamageReachable(ChunkMap chunks, Vector2 origin,
                                       List<(float key, int gtx, int gty)> cells, float damage)
         => DamageReachable(chunks, origin, cells, damage, breakIntensity: -1f);
@@ -143,12 +167,12 @@ public static class TileReach
             : MathHelper.Clamp(0.55f + damage * 0.12f, 0.55f, 1.25f);
         foreach (var (_, gtx, gty) in cells)
         {
-            if (!IsCellReachable(chunks, origin, gtx, gty)) continue;
+            if (!IsStackReachable(chunks, origin, gtx, gty, out bool midReachable)) continue;
             var cellCenter = new Vector2(gtx * Chunk.TileSize + Chunk.TileSize * 0.5f,
                                          gty * Chunk.TileSize + Chunk.TileSize * 0.5f);
             var delta = cellCenter - origin;
             var dir = delta.LengthSquared() > 1e-4f ? Vector2.Normalize(delta) : new Vector2(0f, -1f);
-            if (chunks.DamageCell(gtx, gty, damage, dir, intensity)) broken++;
+            if (chunks.DamageCellStack(gtx, gty, damage, dir, intensity, midReachable: midReachable)) broken++;
         }
         return broken;
     }
@@ -165,7 +189,8 @@ public static class TileReach
         return DamageReachable(chunks, origin, scratch, damage, breakIntensity);
     }
 
-    // True iff the segment a→b crosses the interior of no Solid cell, ignoring the
+    // True iff the segment a→b crosses the interior of no Solid mid-plane cell (blocks
+    // on -1/+1 never occlude), ignoring the
     // cell `a` starts in (the attacker's own cell, which may be clipped into
     // terrain) and the target cell (skipGtx, skipGty). Walks the grid cells along
     // the segment (Amanatides–Woo) and confirms each candidate with a strict

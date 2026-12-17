@@ -264,10 +264,19 @@ public class BlockGrabAction : ActionState
     {
         // The grab is an entity; without a spawner (some headless harnesses) it can't exist.
         if (ctx.Spawner == null) return false;
-        if (!BlockEruptionHelpers.IsCursorInSolid(ctx)) return false;
+        if (!IsCursorOnBlock(ctx)) return false;
         if ((ctx.Input.MouseWorldPosition - ctx.Body.Position).LengthSquared() > GrabReach * GrabReach)
             return false;
         return !CursorOnBody(ctx);
+    }
+
+    // Is the cursor over a block on any layer? A trunk or a leaf can be grabbed (D8) as
+    // well as the ground. Not the build helper's IsCursorInSolid: that one asks about
+    // the layer the selected build material goes on.
+    private static bool IsCursorOnBlock(EnvironmentContext ctx)
+    {
+        var (gtx, gty) = BlockEruptionHelpers.CursorCell(ctx);
+        return ctx.Chunks.HasAnySolid(gtx, gty);
     }
 
     // A few px of slop around the cursor point, so a cursor resting on the edge of a

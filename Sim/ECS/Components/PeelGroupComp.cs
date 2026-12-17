@@ -6,9 +6,12 @@ namespace MTile;
 // attachment — stored as wear rather than remaining glue because the glue's BASE value
 // is recomputed live from material + outward edges, which change as neighbors join the
 // group or get broken by someone else.
+// Layer is the block's z layer: the topmost grabbable block of the cell when it joined
+// (leaves, then trunk or ground). One member per cell.
 public struct PeelMember
 {
     public int   Gtx, Gty;
+    public TileZLayer Layer;
     public float Tether;
     public float GlueWear;
 }

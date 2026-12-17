@@ -11,8 +11,9 @@ namespace MTile;
 // Two components, in this order, in the same call:
 //
 //   1. BLAST — a disc of BlastRadius around the muzzle. Tiles: BlastTileDamage to every
-//      solid cell in the disc the blast can reach, nearest-first (TileReach.DamageDisc,
-//      the same occluded front-to-back rule every other explosion uses), so it eats dirt
+//      solid cell in the disc the blast can reach, nearest-first, top block first on
+//      stacked cells (TileReach.DamageDisc, the same occluded front-to-back rule every
+//      other explosion uses), so it eats dirt
 //      and sand outright and chips stone. Bodies: a heavy, launching hit, occluded from
 //      the muzzle, pushed outward.
 //   2. LANCE — a narrow beam along the aim that carries a DAMAGE BUDGET (in "dirt-cell
@@ -21,7 +22,8 @@ namespace MTile;
 //      charged-block chains and any damage scaling DamageCell applies all happen as for any
 //      other hit), the lance pays for that out of the budget and goes on with the rest; the
 //      cell that the remaining budget can't break keeps the partial damage and is where the
-//      lance stops. Runs AFTER the blast's tiles, so it never pays for what the blast cleared.
+//      lance stops. The budget is spent on the mid plane only: leaves (+1) in the cells
+//      it reaches are shredded without cost, trunks (-1) are left standing. Runs AFTER the blast's tiles, so it never pays for what the blast cleared.
 //      Bodies: a heavy, launching hit along the lance's ACTUAL reach — nothing past where it
 //      stopped.
 //
@@ -244,6 +246,10 @@ public static class SiegeBlast
                 int minorCell = (int)MathF.Floor(m / ts + j - LanceLanes * 0.5f + 0.5f);
                 int gtx = xMajor ? c : minorCell, gty = xMajor ? minorCell : c;
                 var lane = reach[j];
+                // Leaves (+1) in the lance's path are shredded for free: the budget is
+                // for the mid plane it bores through, and a canopy must not shorten it.
+                if (apply && chunks != null && chunks.IsSolidCell(gtx, gty, TileZLayer.Foreground))
+                    chunks.BreakCellAtLayer(gtx, gty, TileZLayer.Foreground, aim, 1.1f);
                 var state = chunks?.GetCellState(gtx, gty) ?? TileState.Empty;
                 if (state == TileState.Spike)
                 {
