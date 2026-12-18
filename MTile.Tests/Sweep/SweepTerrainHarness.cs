@@ -205,9 +205,10 @@ public static class SweepTerrainHarness
     }
 
     // ── Ops ────────────────────────────────────────────────────────────────────────
-    public enum OpKind { Request, Place, Spike, Deposit, Damage, DamageStack, Break, Harvest, Charge, HitSpike, Force, Tick, TickMany }
+    public enum OpKind { Stroke, PaintStroke, Request, Place, Spike, Deposit, Damage, DamageStack, Break, Harvest, Charge, HitSpike, Force, Tick, TickMany }
 
-    public readonly record struct Op(OpKind Kind, int X, int Y, TileType Type, byte Owner, float Amount, int Team, int HitId, int Ticks)
+    public readonly record struct Op(OpKind Kind, int X, int Y, TileType Type, byte Owner, float Amount, int Team, int HitId, int Ticks,
+                                     int PathSeed = 0)
     {
         public override string ToString() => $"{Kind}({X},{Y},{Type},o{Owner},a{Amount:0.###},t{Team},h{HitId},n{Ticks})";
     }
@@ -220,6 +221,10 @@ public static class SweepTerrainHarness
         var type = BuildTypes[r.Next(BuildTypes.Length)];
         byte owner = (byte)r.Next(0, 3);
         int roll = r.Next(100);
+        if (roll < 12)
+            return new Op(roll < 7 ? OpKind.Stroke : OpKind.PaintStroke, x, y, type, (byte)r.Next(1, 3),
+                          0.6f + (float)r.NextDouble() * 1.6f, r.Next(0, 2), 0, r.Next(3, 14), r.Next());
+        roll = 12 + r.Next(88);
         OpKind k = roll switch
         {
             < 14 => OpKind.Request,
@@ -252,6 +257,16 @@ public static class SweepTerrainHarness
         const float dt = 1f / 60f;
         switch (op.Kind)
         {
+            case OpKind.Stroke:
+            case OpKind.PaintStroke:
+                foreach (var (px, py) in Path(op))
+                {
+                    if (op.Kind == OpKind.Stroke)
+                        m.TryRequestTile(px, py, op.Type, owner: op.Owner, source: (op.PathSeed & 1) == 0 ? SproutSource.Paint : SproutSource.Place);
+                    else
+                        m.Mass.Deposit(m, px, py, op.Amount, op.Type, owner: op.Owner, team: op.Team);
+                }
+                break;
             case OpKind.Request: m.TryRequestTile(op.X, op.Y, op.Type, owner: op.Owner); break;
             case OpKind.Place:   m.TryRequestTile(op.X, op.Y, op.Type, owner: op.Owner, source: SproutSource.Place); break;
             case OpKind.Spike:   m.TryRequestSpike(op.X, op.Y, op.Team, rooting: op.Owner == 1); break;
@@ -267,6 +282,19 @@ public static class SweepTerrainHarness
             case OpKind.TickMany:
                 for (int i = 0; i < op.Ticks; i++) { m.TickSprouts(dt); m.ClearChargedBreaks(); }
                 break;
+        }
+    }
+
+    // A 4-connected random walk of op.Ticks cells from (X, Y): one build stroke.
+    public static IEnumerable<(int x, int y)> Path(Op op)
+    {
+        var r = new Random(op.PathSeed);
+        int x = op.X, y = op.Y, dir = r.Next(4);
+        for (int i = 0; i < op.Ticks; i++)
+        {
+            yield return (x, y);
+            if (r.Next(3) == 0) dir = r.Next(4);
+            switch (dir) { case 0: x++; break; case 1: x--; break; case 2: y++; break; default: y--; break; }
         }
     }
 
