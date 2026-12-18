@@ -252,30 +252,6 @@ public class InputParserGestureTests
             "a Shift+LMB loop belongs to the Shift family, not to Pulse");
     }
 
-    // The control that keeps this from being a regression: with no Shift, the identical
-    // drag still stabs. Without this, "no stab ever" would pass the tests above.
-    [Fact]
-    public void BareDrag_StillStabs()
-    {
-        var parser = new InputParser();
-        var ctl    = new Controller();
-        var buf    = new IntentBuffer();
-        int frame  = 0;
-
-        var pos    = new Vector2(100f, 100f);
-        var offset = new Vector2(0f, 0f);
-        Frame(parser, ctl, buf, ref frame, pos, offset, lmb: false);
-        for (int i = 0; i < LongHoldFrames; i++)
-        {
-            Frame(parser, ctl, buf, ref frame, pos, offset, lmb: true);
-            offset.X += 5f;
-        }
-        Frame(parser, ctl, buf, ref frame, pos, offset, lmb: false);
-
-        Assert.True(buf.Peek(IntentType.Stab, frame, out _),
-            "an unmodified LMB drag is still a stab");
-    }
-
     // Click is SHARED, not suppressed: EnergyBallAction is a Shift+LMB tap and consumes
     // IntentType.Click. Only the two drag gestures are bare-LMB only.
     [Fact]

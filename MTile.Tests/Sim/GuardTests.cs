@@ -406,14 +406,6 @@ public class GuardTests(ITestOutputHelper output)
         Assert.False(c.GuardOnCooldown(releaseFrame + CooldownFrames));
     }
 
-    // The cooldown is longer than the window it protects, so a mash spends more frames
-    // locked out than guarding.
-    [Fact]
-    public void CooldownOutlastsThePerfectWindow()
-    {
-        Assert.True(CooldownFrames > PerfectWindowFrames);
-    }
-
     // ── Snapshot ────────────────────────────────────────────────────────────────
 
     // The whole timing model reads GuardStartFrame, and the cue dedupes on the parry

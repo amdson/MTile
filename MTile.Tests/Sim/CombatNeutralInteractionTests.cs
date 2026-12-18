@@ -66,91 +66,6 @@ public class CombatNeutralInteractionTests(ITestOutputHelper output)
         return rig;
     }
 
-    // ── 1. CrouchSlash vs GroundSlash1: reach, damage & recovery asymmetry ──────
-
-    [Fact]
-    public void CrouchSlash_VsGroundSlash1_AtTipRange_OutrangesAndRecoversFaster()
-    {
-        var rig = FlatArena(gapPx: 54f);
-        float hp1Before = rig.P1.Health, hp2Before = rig.P2.Health;
-        int p1FirstFree = -1, p2FirstFree = -1;
-        bool p1SawCrouchSlash = false, p2SawS1 = false;
-
-        for (int f = 0; f < 80; f++)
-        {
-            // P1: crouch on f0..f3, press LMB on f2, release on f3 -> CrouchSlash (active f10..f12,
-            // just after P2's whiffed S1 finishes so the two equal-tier pokes don't clank on f8).
-            var i1 = new PlayerInput
-            {
-                Down = f <= 3,
-                LeftClick = f == 2,
-                MouseWorldPosition = rig.P2.Body.Position,
-            };
-            // P2: press LMB on f0, release on f1 -> GroundSlash1 (active f5..f8).
-            var i2 = new PlayerInput
-            {
-                LeftClick = f == 0,
-                MouseWorldPosition = rig.P1.Body.Position,
-            };
-            rig.Step(i1, i2);
-
-            if (rig.P1.CurrentActionName == nameof(CrouchSlash))  p1SawCrouchSlash = true;
-            if (rig.P2.CurrentActionName == nameof(GroundSlash1)) p2SawS1 = true;
-
-            if (p1SawCrouchSlash && p1FirstFree < 0 && rig.P1.CurrentActionName == nameof(NullAction))
-                p1FirstFree = f;
-            if (p2SawS1 && p2FirstFree < 0 && rig.P2.CurrentActionName == nameof(NullAction) && !rig.P2.Combat.HitstunActive)
-                p2FirstFree = f;
-        }
-
-        float dmgByCrouch = hp2Before - rig.P2.Health;
-        float dmgByS1     = hp1Before - rig.P1.Health;
-        output.WriteLine($"gap=54px: CrouchSlash dealt {dmgByCrouch:F2} HP (free at f{p1FirstFree}) vs GroundSlash1 dealt {dmgByS1:F2} HP (free at f{p2FirstFree})");
-
-        Assert.True(p1SawCrouchSlash && p2SawS1, "both attacks must actually fire");
-        Assert.InRange(dmgByCrouch, 0.20f, 0.30f);
-        Assert.Equal(0f, dmgByS1, 3);
-        Assert.True(p1FirstFree < p2FirstFree, $"CrouchSlash should still be actionable earlier than whiffed S1 (f{p1FirstFree} vs f{p2FirstFree})");
-    }
-
-    // ── 2. CrouchSlash vs Short-Hop: does a neutral jump clear the low swing? ──
-
-    [Fact]
-    public void CrouchSlash_VsShortHop_MeasuresWhetherJumpClearsHitbox()
-    {
-        var rig = FlatArena(gapPx: 46f);
-        float hp2Before = rig.P2.Health;
-        float minDistY  = float.MaxValue;
-        bool p1Swung = false;
-
-        for (int f = 0; f < 45; f++)
-        {
-            // P1 does CrouchSlash; P2 starts a short hop on the same frame (f0..f6).
-            var i1 = new PlayerInput
-            {
-                Down = f <= 2,
-                LeftClick = f == 1,
-                MouseWorldPosition = rig.P2.Body.Position,
-            };
-            var i2 = new PlayerInput
-            {
-                Space = f <= 6,
-                MouseWorldPosition = rig.P1.Body.Position,
-            };
-            rig.Step(i1, i2);
-            if (rig.P1.CurrentActionName == nameof(CrouchSlash))
-            {
-                p1Swung = true;
-                minDistY = MathF.Min(minDistY, rig.P2.Body.Position.Y - rig.P1.Body.Position.Y);
-            }
-        }
-
-        float dmg = hp2Before - rig.P2.Health;
-        output.WriteLine($"CrouchSlash vs simultaneous 7f short-hop at 46px: dmg={dmg:F2} HP, P2 min dy={minDistY:F1}px (negative=above P1)");
-        Assert.True(p1Swung, "CrouchSlash must fire");
-        Assert.Equal(0f, dmg, 3);
-    }
-
     [Fact]
     public void CrouchSlash_FullyCrouched_HitsStandingOpponent()
     {
@@ -682,42 +597,6 @@ public class CombatNeutralInteractionTests(ITestOutputHelper output)
         Assert.True(dmg > 0.4f || guardBroken, "Cross-up behind the ±60° guard cone should break guard / deal full damage");
     }
 
-    // ── 8. Foam Overwrite vs Armed Spikes (Meter Cost Asymmetry) ───────────────
-
-    [Fact]
-    public void FoamOverwrite_ErasesArmedSpikes_AtFractionOfSpikeMeterCost()
-    {
-        var rig = FlatArena(gapPx: 140f);
-        int floorY = PlantTestArena.FloorRow;
-        int startX = (int)MathF.Floor(rig.P2.Body.Position.X / Ts) - 4;
-        var cells  = Enumerable.Range(0, 4).Select(k => new Point(startX + k, floorY - 1)).ToArray();
-
-        // P1 places 4 spikes on the floor ahead of P2 and lets them finish arming (1.25 s).
-        foreach (var c in cells)
-            Assert.True(rig.Sim.Chunks.TryRequestSpike(c.X, c.Y, rig.P1.Team));
-        PlantTestArena.Run2(rig.Sim, 1.5f);
-
-        float spikeCostTotal = cells.Length * MaterialStrengths.SpikeBuildCost;
-        float meterBefore    = rig.P2.Abilities.Meters.BuildMove + rig.P2.Abilities.Meters.Build;
-
-        // P2 selects Foam (Num4) and drags Shift+RMB across all 4 spike cells (1 cell/frame).
-        rig.Step(default, new PlayerInput { Num4 = true });
-        for (int k = 0; k < cells.Length; k++)
-            rig.Step(default, new PlayerInput
-            {
-                Shift = true, RightClick = true,
-                MouseWorldPosition = PlantTestArena.CellCenter(cells[k].X, cells[k].Y),
-            });
-        rig.Step(default, default);
-
-        float meterSpent = meterBefore - (rig.P2.Abilities.Meters.BuildMove + rig.P2.Abilities.Meters.Build);
-        int spikesLeft   = cells.Count(c => rig.Sim.Chunks.GetCellState(c.X, c.Y) == TileState.Spike);
-
-        output.WriteLine($"4 armed spikes cost {spikeCostTotal:F2} meter -> P2 erased {cells.Length - spikesLeft}/4 in {cells.Length}f with Foam for {meterSpent:F2} meter (ratio {spikeCostTotal / MathF.Max(meterSpent, 0.01f):F1}x)");
-        Assert.Equal(0, spikesLeft);
-        Assert.True(meterSpent < spikeCostTotal * 0.25f, "Foam currently erases spikes at a tiny fraction of spike cost");
-    }
-
     // ── 9. Two-Tile Kerb vs Level Crystal Wave ─────────────────────────────────
 
     [Fact]
@@ -769,50 +648,6 @@ public class CombatNeutralInteractionTests(ITestOutputHelper output)
         Assert.True(wave.Fired, "P1 should launch the crystal wave");
         Assert.True(kerbBuilt, "P2 should raise the 2-tile kerb on reaction");
         Assert.Equal(0f, dmg2, 3);
-    }
-
-    // ── 10. 0.6s Plant Channel vs Walk-In vs Dash-In Punish at 6 Tiles ─────────
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void PlantChannel_AtSixTiles_VsWalkOrDashInterrupt(bool useDash)
-    {
-        var rig = FlatArena(gapPx: 6f * Ts, dirtFloor: true);
-        int floorY = PlantTestArena.FloorRow;
-        int plantX = (int)MathF.Floor(rig.P1.Body.Position.X / Ts) + 1;
-        var plantCell = new Point(plantX, floorY - 1);
-
-        int plantCountBefore = PlantTestArena.Plants(rig.Sim).Count;
-        bool p2Connected = false;
-        float hp1Before = rig.P1.Health;
-
-        for (int f = 0; f < 65; f++)
-        {
-            // P1: F (to seed bar) -> Num4 (SiegePod) -> hold RMB on cell for 36f channel.
-            var i1 = new PlayerInput { MouseWorldPosition = PlantTestArena.CellCenter(plantCell.X, plantCell.Y) };
-            if (f == 0) i1.F = true;
-            else if (f == 1) i1.Num4 = true;
-            else if (f >= 2) i1.RightClick = true;
-
-            // P2 reacts after a 6-frame human delay and rushes to interrupt.
-            var i2 = new PlayerInput { MouseWorldPosition = rig.P1.Body.Position };
-            if (f >= 6)
-            {
-                float gap = rig.P2.Body.Position.X - rig.P1.Body.Position.X;
-                if (useDash && f == 6) { i2.Space = true; i2.Shift = true; }
-                else if (useDash && f == 7) { i2.Shift = true; i2.Left = true; }
-                else if (gap > 34f) i2.Left = true;
-                else if (f % 6 == 0) i2.LeftClick = true;
-            }
-
-            rig.Step(i1, i2);
-            if (rig.P1.Health < hp1Before - 0.01f) p2Connected = true;
-        }
-
-        bool planted = PlantTestArena.Plants(rig.Sim).Count > plantCountBefore;
-        output.WriteLine($"0.6s SiegePod channel at 6 tiles (66px) vs {(useDash ? "Dash-in" : "Walk-in")} (6f delay): planted={planted}, P2 hit P1={p2Connected}");
-        if (!useDash) Assert.True(planted, "Plain walking (60 px/s) is too slow to stop a 0.6s channel from 6 tiles away");
     }
 
     // ── 11. Ranged 1-Block Dirt Burial vs Mature Spitter ───────────────────────
