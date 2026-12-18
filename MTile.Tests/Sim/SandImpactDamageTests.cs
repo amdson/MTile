@@ -93,22 +93,6 @@ public class SandImpactDamageTests
             _out.WriteLine($"  ({kv.Key.gtx},{kv.Key.gty}) HP={kv.Value:F3}");
     }
 
-    // 1) All-sand platform, player drops straight down. With Sand's low HP and
-    // the spring-padded accumulator, this is the case most likely to fire chip
-    // damage from a real player landing.
-    [Fact]
-    public void SandPlatform_PlayerDropStraightDown_ReportBreaks()
-    {
-        var terrain = WidePlatform((_, _) => TileType.Sand);
-        float spawnX = 10 * 16f + 8f;
-        var player = new PlayerCharacter(new Vector2(spawnX, FloorTopY - 200f));
-        float halfWidth = player.Body.Bounds.Right - player.Body.Position.X;
-        _out.WriteLine($"player halfWidth = {halfWidth:F3}, spawnX={spawnX}, bounds=[{player.Body.Bounds.Left:F2}, {player.Body.Bounds.Right:F2}]");
-
-        var (broke, residual) = DropAndCollect(terrain, player.Body, player, 60);
-        Report("sand drop straight down", broke, residual);
-    }
-
     // 2) Player drops on a STONE column but the columns immediately to the
     // left/right are SAND. Tests whether the column-bleed leak chips/breaks
     // sand the player never actually contacts.
@@ -159,81 +143,5 @@ public class SandImpactDamageTests
         Report("walking on sand", broke, residual);
 
         Assert.True(broke.Count == 0, $"walking shouldn't break any sand tile; broke {broke.Count}");
-    }
-
-    // 4) Player drops onto a SINGLE sand cell in the middle of a stone field.
-    // Where does the damage actually land? If damage leaks to adjacent stone
-    // cells via the column-bleed, the sand cell may survive while a neighbour
-    // takes the hit. Diagnostic / observational only.
-    [Fact]
-    public void SingleSandCellInStoneField_PlayerDropOnIt_ReportBreaks()
-    {
-        // Just one sand cell at (10, 20); everything else is Stone.
-        var terrain = WidePlatform((gtx, gty) =>
-            (gtx == 10 && gty == FloorRow) ? TileType.Sand : TileType.Stone);
-
-        float spawnX = 10 * 16f + 8f;
-        var player = new PlayerCharacter(new Vector2(spawnX, FloorTopY - 200f));
-
-        var (broke, residual) = DropAndCollect(terrain, player.Body, player, 60);
-        Report("single sand at (10,20), drop centered", broke, residual);
-    }
-
-    // 5) Height sweep: drop the player onto sand from a range of heights. Per the
-    // FSD-catch analysis, the spring is supposed to absorb the landing impulse —
-    // but if at some velocity range the body shoots past the FSD's catch window
-    // in one frame, or the catch fails to gate impact damage, we'd see breaks.
-    [Theory]
-    [InlineData(20f)]
-    [InlineData(40f)]
-    [InlineData(80f)]
-    [InlineData(160f)]
-    [InlineData(320f)]
-    [InlineData(640f)]
-    [InlineData(1280f)]
-    [InlineData(2560f)]
-    public void SandPlatform_PlayerDropHeightSweep_ReportBreaks(float dropHeight)
-    {
-        var terrain = WidePlatform((_, _) => TileType.Sand);
-        float spawnX = 10 * 16f + 8f;
-        var player = new PlayerCharacter(new Vector2(spawnX, FloorTopY - dropHeight));
-        // 180 frames = 6 sec @ 30fps, enough to land from even 2560px (impact vy ≈ 1750).
-        var (broke, residual) = DropAndCollect(terrain, player.Body, player, 180);
-
-        _out.WriteLine($"=== dropHeight = {dropHeight} ===");
-        Report($"h={dropHeight}", broke, residual);
-        _out.WriteLine($"final body pos = {player.Body.Position}, vy = {player.Body.Velocity.Y:F1}");
-    }
-
-    // 6) Height sweep alongside a sand-flanked stone center: focus on whether
-    // the column-bleed propagates to adjacent SAND cells (HP 0.5 — much easier
-    // to break via accumulated leakage) at various impact speeds.
-    [Theory]
-    [InlineData(50f)]
-    [InlineData(100f)]
-    [InlineData(200f)]
-    [InlineData(400f)]
-    [InlineData(800f)]
-    [InlineData(1600f)]
-    public void StoneCenter_SandSides_HeightSweep_ReportLeaks(float dropHeight)
-    {
-        var terrain = WidePlatform((gtx, gty) =>
-            gty == FloorRow && (gtx == 9 || gtx == 11) ? TileType.Sand : TileType.Stone);
-
-        float spawnX = 10 * 16f + 8f;
-        var player = new PlayerCharacter(new Vector2(spawnX, FloorTopY - dropHeight));
-        var (broke, residual) = DropAndCollect(terrain, player.Body, player, 180);
-
-        _out.WriteLine($"=== dropHeight = {dropHeight} ===");
-        Report($"stone center / sand sides, h={dropHeight}", broke, residual);
-
-        // Bug surfaces as ANY non-col-10 cell at floor row taking damage.
-        var leaked = new List<string>();
-        foreach (var b in broke)
-            if (b.Gty == FloorRow && b.Gtx != 10) leaked.Add($"BROKE ({b.Gtx},{b.Gty})");
-        foreach (var kv in residual)
-            if (kv.Key.gty == FloorRow && kv.Key.gtx != 10) leaked.Add($"DAMAGED ({kv.Key.gtx},{kv.Key.gty}) HP={kv.Value:F3}");
-        if (leaked.Count > 0)
-            _out.WriteLine($"  !! LEAKED at h={dropHeight}: " + string.Join("; ", leaked));
     }
 }

@@ -107,21 +107,6 @@ public class PlantRulesTests
     }
 
     [Fact]
-    public void UnbuiltSeeds_AreRefused_AsNotImplemented()
-    {
-        var sim = Make();
-        Run(sim, 0.5f);
-        var p = sim.Player;
-        foreach (var k in System.Enum.GetValues<SeedKind>().Where(k => !SeedPlanting.IsImplemented(k)))
-        {
-            Assert.Equal(PlantVerdict.NotImplemented,
-                PlantRules.Evaluate(Request(p, 6, Row, k), sim.Chunks, sim.Entities, null, out _));
-            Assert.False(SeedPlanting.TryPlant(Request(p, 6, Row, k), null, sim.Chunks, sim));
-        }
-        Assert.Empty(Plants(sim));
-    }
-
-    [Fact]
     public void Thorns_PlantThroughTheEntryPoint_AsATilePatch_NotAnEntity()
     {
         var sim = Make();

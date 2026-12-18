@@ -218,13 +218,4 @@ public class RunningOverUnderImpactTests
         var r = RunRightward(terrain, new Vector2(12f, 52f), 150, "running under dirt protrusion");
         Assert.Empty(r.Broken);
     }
-
-    // Sand-under: the user said this case is ALLOWED to break.
-    [Fact]
-    public void RunningUnder_SandProtrusion_InvestigationOnly()
-    {
-        var terrain = DuckTerrain(protrusionType: TileType.Sand, wallType: TileType.Sand);
-        var r = RunRightward(terrain, new Vector2(12f, 52f), 150, "running under sand protrusion");
-        _out.WriteLine($"Sand under: {r.Broken.Count} cells broke. (informational; no assert)");
-    }
 }
