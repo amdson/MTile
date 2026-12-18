@@ -30,7 +30,7 @@ namespace MTile;
 // How a clip's sample time t ∈ [0,1] is produced each frame.
 public enum ClipTimeMode
 {
-    CadencePhase,   // the locomotion phase, advanced by the cadence solve (or the legacy rate)
+    CadencePhase,   // the locomotion phase, advanced by GaitClip before solving
     IdleBob,        // the phase, advanced at the fixed idle-breathing rate
     Clock,          // normalized elapsed ClipTime (one-shots; held at the end)
     Progress,       // the movement's spatial progress (sample.MovementProgress), clamped to [0,1]
@@ -56,28 +56,6 @@ public struct ClipChoice
 
     public ClipChoice(AnimClip clip, ClipTimeMode time, float startT = -1f, bool matchPose = false)
     { Clip = clip; Time = time; StartT = startT; MatchPose = matchPose; }
-}
-
-// Everything a driver can contribute to one frame's solve, gathered before the solve runs.
-// Pins feed the core's FixedPointConstraint block (they ARE constraints — this list is just
-// its per-frame parameters); Constraints is the open door for a driver to ship its own
-// residual block (paired with the core's fixed head/tail — see the composite assembly in
-// CharacterAnimator.Update). Cleared and refilled by the core each frame.
-public sealed class FrameInputs
-{
-    public readonly List<OverlayRequest>            Overlays    = new();
-    public readonly List<(int Bone, Vector2 Target)> Pins       = new();
-    public readonly List<ISolveConstraint>          Constraints = new();
-    // This frame's EFFECTIVE solver config. The animator refreshes it from
-    // AnimSolverConfig.Current (CopyFrom) at the top of every Update, BEFORE the driver's
-    // Contribute runs, so a driver can override any knob programmatically for this frame
-    // only — `dst.Solver.ComWeightY = …` — and the override evaporates next frame. Every
-    // solve-side read (constraint rows, box limits, contact feathering) goes through this
-    // copy, never through Current, which is what makes the override actually reach the
-    // solve. Not cleared by Clear(): the refresh is the animator's job, so a driver that
-    // touches nothing sees exactly the hot-reloaded json values.
-    public readonly AnimSolverConfig                Solver      = new();
-    public void Clear() { Overlays.Clear(); Pins.Clear(); Constraints.Clear(); }
 }
 
 public enum RunEntry : byte { None, Start, Turn }
@@ -464,19 +442,9 @@ public sealed class HangDriver : IMoveDriver
     // (δ) and ~1-2 px toward the wall (d.x) whichever hand is pinned — pinning both costs no
     // extra translation and only ≤0.4 rad of arm Δθ, where pinning arm_r alone leaves arm_l
     // floating 6-11 px off the corner. Default solver weights; no per-frame overrides.
-    private static readonly string[] GripBoneNames = { "arm_r_lower", "arm_l_lower" };
-    private readonly int[] _gripBones;
-
+    private readonly GripClip _grip;
     public HangDriver(Skeleton rig)
-    {
-        var found = new List<int>(GripBoneNames.Length);
-        foreach (var name in GripBoneNames)
-        {
-            int b = rig.IndexOf(name);
-            if (b >= 0) found.Add(b);
-        }
-        _gripBones = found.ToArray();
-    }
+        => _grip = new GripClip(rig, VisualResource.RightHand | VisualResource.LeftHand);
 
     public bool Matches(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
         => s.Tag == AnimTag.LedgeGrab;
@@ -484,8 +452,7 @@ public sealed class HangDriver : IMoveDriver
         => new(AnimClip.Hang, ClipTimeMode.Clock);
     public void Contribute(in CharacterAnimSample s, float t, in AnimHistory h, FrameInputs dst)
     {
-        if (!s.HasGrip) return;
-        foreach (int b in _gripBones) dst.Pins.Add((b, s.GripTarget));
+        if (s.HasGrip) _grip.Evaluate(t, s.GripTarget, dst);
     }
 }
 
@@ -1001,17 +968,13 @@ public sealed class CrouchDriver : IMoveDriver
 public sealed class ParkourDriver : IMoveDriver
 {
     private const string HandsClipName = "ClimbHands";
-    private const string GripBoneName  = "arm_l_lower";   // the lead reaching hand the clip drives
-    private const float  GripStart     = 0.45f;           // engage once the clip hand is near the corner…
-    private const float  GripEnd       = 0.85f;           // …release before the push-off over the top
-
+    private readonly GripClip _grip;
     private readonly AnimationDocument _hands;   // null if the clip isn't authored/loaded
-    private readonly int               _gripBone;
 
     public ParkourDriver(Skeleton rig, IReadOnlyDictionary<string, AnimationDocument> actionClips)
     {
         actionClips.TryGetValue(HandsClipName, out _hands);
-        _gripBone = rig.IndexOf(GripBoneName);
+        _grip = new GripClip(rig, VisualResource.LeftHand, start: .45f, end: .85f);
     }
 
     // Serves all three climb states for BASE clip selection, but the hands overlay and
@@ -1039,8 +1002,6 @@ public sealed class ParkourDriver : IMoveDriver
                                                 MathHelper.Clamp(s.MovementProgress, 0f, 1f)));
         // Gating the pin where the clip already brings the hand near the corner keeps the lock
         // smooth (a small Δθ correction); a both-axis hard pin from progress 0 would snap it.
-        if (s.HasGrip && _gripBone >= 0
-            && s.MovementProgress >= GripStart && s.MovementProgress <= GripEnd)
-            dst.Pins.Add((_gripBone, s.GripTarget));
+        if (s.HasGrip) _grip.Evaluate(s.MovementProgress, s.GripTarget, dst);
     }
 }

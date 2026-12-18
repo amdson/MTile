@@ -34,9 +34,8 @@ public struct CharacterAnimState
 // render-only: Update() reads a CharacterAnimSample, evolves the animation state,
 // builds a target pose, and eases the live pose toward it. It NEVER writes back to
 // the character — movement/action stay agnostic to animation entirely.
-// The least-squares solver's residual/Jacobian machinery — the constraint library
-// (ISolveConstraint + the blocks), the shared point-Jacobian primitive, and the rotation
-// lever arm — lives in the partial CharacterAnimator.Constraints.cs.
+// See GaitClip for cadence and support, FrameInputs for requests and
+// SolveObjective / SolveConstraints for the numerical objective.
 public sealed partial class CharacterAnimator
 {
     // --- tuning ---
@@ -82,7 +81,7 @@ public sealed partial class CharacterAnimator
     private readonly float        _invCharLen;
     private readonly SkeletonPose _pose;    // live output, eased each frame
     private readonly SkeletonPose _target;  // target assembled this frame
-    private readonly SkeletonPose _kfA, _kfB, _kfC, _kfD;   // scratch for the C1 keyframe quad (iL,i0,i1,iR)
+    private readonly ClipSampler _sampler;
     private readonly SkeletonPose _scratch;     // pose scratch: contact capture, pose matching, the static
                                                 // solve's dormancy check (the solve's own pose is _eval.Pose)
     // DESIGN INVARIANT (decision 2026-07-14): every constraint evaluates the FINAL composed,
@@ -95,41 +94,14 @@ public sealed partial class CharacterAnimator
     // surfacing it as a weight problem). The foot-swap stall that motivated them is fixed at
     // its actual root — contact RELEASE bookkeeping (see RefreshContacts' time fade).
 
-    // The planted contacts the cadence solver pins this frame (ActiveContact — SolveProblem.cs):
-    // captured when a label appears, held until it drops (RefreshContacts owns the lifecycle);
-    // the solve reads a FROZEN copy (FreezeProblem).
-    private readonly List<ActiveContact> _contacts = new();
-    // External fixed-point pins resolved from this frame's sample (bone index + world target).
-    // Held at the HARD tier by FixedPointConstraint; frozen for the duration of one solve.
-    private readonly List<(int bone, Vector2 target)> _pins = new();
+    private readonly GaitClip _gait;
+    private List<ActiveContact> _contacts => _gait.Contacts;
     private const int MaxPins = SolveProblem.MaxPins;
-    // No-penetration faces resolved from this frame's sample. Frozen for one solve; they fold
-    // into ONE potential row per rig bone (NoPenetrationConstraint) — the limbs pushed out.
-    private readonly List<SolverSurface> _surfaces = new();
-    private const int MaxSurfaces = SolveProblem.MaxSurfaces;
-    // Support band shared with NoPenetrationConstraint.SkipPair — documented on SolveProblem.
-    private const float ContactSupportBand = SolveProblem.ContactSupportBand;
     // Variable layout of x (documented on SolveProblem).
     private const int IdxDy = SolveProblem.IdxDy, IdxDx = SolveProblem.IdxDx,
                       IdxTheta0 = SolveProblem.IdxTheta0;
-    // Whether any surface can plausibly engage this frame (sample.SurfacesNear) — gates the
-    // off-locomotion static solve so dormant terrain planes don't defeat the fast path.
-    private bool _surfacesNear;
-    // Scratch for feathered contact weights: (bone, w, dw/dφ) at some phase. Filled by
-    // WeightedContactsAtPhase — at the entry phase for RefreshContacts' capture/release
-    // bookkeeping (the solve itself reads the FROZEN per-contact weight — see
-    // PlantedContactsConstraint).
-    private readonly List<(int bone, float weight, float dweight)> _weightBuf = new();
-    private float _prevPhaseStep;   // last frame's phase advance Δφ (cycles/frame)
-    // The timing stage's state (GaitTiming — Plans/ANIMATION_TIMING_STAGE.md): last frame's
-    // rate (cycles/s) and the full result, for the planner's pace estimate and diagnostics.
-    private float        _rate;
-    private TimingResult _lastTiming;   // carries the stopping policy's state frame to frame
-    public  TimingResult LastTiming => _lastTiming;
-    // Worst perpendicular miss of the observed foot offset from its authored stance sweep
-    // (rig units) on the last frame an observation was taken — diagnostics.
-    private float _lastObservedResidual;
-    public  float LastObservedResidual => _lastObservedResidual;
+    public TimingResult LastTiming => _gait.Timing;
+    public float LastObservedResidual => _gait.LastObservedResidual;
     // The cadence clip family the stopping policy may hold through a settle (step 1).
     private static bool IsCadenceClip(AnimClip c)
         => c is AnimClip.Walk or AnimClip.WalkBack or AnimClip.Run or AnimClip.CrouchWalk or AnimClip.StepUp or AnimClip.Stairs or AnimClip.StairsDown;
@@ -186,14 +158,7 @@ public sealed partial class CharacterAnimator
     private float _stabBridgeLastActionTime;
     private int   _stabBridgeFacing;
 
-    // Stationary grounded charge support-foot constraint (§2B.5): reuses SoftGroundContactConstraint
-    // on the single boot with reliable terrain beneath it, keeping the choice stable and leaving
-    // the other knee free. Allocation-free (one constraint instance per animator).
-    private readonly SoftGroundContactConstraint _chargeGround = new();
-    private readonly int[] _supportBones = new int[2];
-    private int   _supportBoneCount;
-    private int   _chargeSupportBone = -1;
-    private float _chargeSupportFloorY;
+    private readonly ChargeSupportClip _chargeSupport;
 
     // The settle: the last attack overlay seen, held so its SettleShare tail can play down
     // the recovery countdown after the action itself has exited (the FSM is in
@@ -229,26 +194,12 @@ public sealed partial class CharacterAnimator
     private AnimationDocument _curDoc;
     private float             _curComT;
 
-    // Generalized cadence solver (Plans/ANIMATION_SOLVER_PLAN.md). The phase advance Δφ,
-    // the vertical body offset δ, and the per-bone IK corrections Δθ all come from a
-    // Levenberg–Marquardt least-squares solve over the composite constraint objective
-    // (horizontal foot no-slip, ground hold, pins, no-penetration, aim, priors). This is
-    // THE animator path (the legacy 1-D golden-section cadence was retired after the LM
-    // path was shown to be the better minimizer of the same objective — see
-    // ANIMATION_SOLVER_PLAN §7 Phase 1 follow-up). Render-only.
+    // Frozen phase. LM only varies the root offset and per-bone rotations.
     private readonly LeastSquaresSolver  _ls;
     private readonly float[]             _solveVars, _solveLo, _solveHi;
     private readonly LeastSquaresSolver.ResidualFn _cadenceResiduals;
     private readonly LeastSquaresSolver.JacobianFn _cadenceJacobian;   // analytic J (replaces FD)
     private readonly bool[]              _isCore;        // bone is torso (hip/chest/head) → stiff Tikhonov λ_θ
-    // The composite objective, assembled per frame into _problem.Blocks: the geometric core
-    // head (contacts, pins, no-pen, aim), then any driver-contributed blocks (FrameInputs.
-    // Constraints — still inside the geometric band), then the prior tail (continuity, rate
-    // floor, com, Tikhonov, smoothness). List order IS the residual/Jacobian row order the LM
-    // core assumes; it's frozen for the frame once assembled (step 1.8). Diagnostics derive
-    // block offsets by walking this list (no more triple-maintained row arithmetic).
-    private readonly ISolveConstraint[]      _coreGeom;
-    private readonly ISolveConstraint[]      _corePriors;
     private readonly int                     _maxResiduals;   // LM core's row capacity (diag scratch sizing)
     // THE SOLVE CORE (workplan chunk 1.5 — SolveProblem.cs / SolveObjective.cs / SolveConstraints.cs):
     // every solve FREEZES its inputs into _problem (FreezeProblem), and every residual/Jacobian
@@ -289,44 +240,12 @@ public sealed partial class CharacterAnimator
     public SkeletonPose       Pose     => _pose;
     public CharacterAnimState State    => _state;
 
-    // The step planner (Plans/ANIMATION_STEP_PLANNER_IMPL.md). Runs for CadencePhase clips
-    // whose contact spans compile, when the sample carries terrain. Its stance plans become
-    // the solve's planted contacts (RefreshContacts' plan mirror) and its swing plans the
-    // SwingTargetConstraint's targets (FreezeProblem).
-    public readonly StepPlanner Planner = new();
-    // Stride tracks cached per DOCUMENT REFERENCE — an editor-reloaded doc is a new
-    // reference and recompiles; a failed compile caches null (self-plant path, no respam).
-    // One track per clip serves both the timing stage and the planner.
-    private readonly Dictionary<AnimationDocument, ClipStrideTrack> _strideCache = new();
-
-    private ClipStrideTrack StrideTrackFor(AnimationDocument doc)
-    {
-        if (doc == null) return null;
-        if (!_strideCache.TryGetValue(doc, out var t))
-        {
-            if (!ClipStrideTrack.TryCompile(doc, _skeleton, out t, out _)) t = null;
-            _strideCache[doc] = t;
-        }
-        return t;
-    }
-
-    // Loop-back plans per DOCUMENT REFERENCE (ClipLoopBack), tagged with the knobs they were
-    // computed under so a hot-reloaded region/min-loop recomputes.
-    private readonly Dictionary<AnimationDocument, (float region, float minLoop, LoopBackPlan plan)> _loopBackCache = new();
-    private LoopBackPlan LoopBackFor(AnimationDocument doc, AnimSolverConfig cfg = null)
-    {
-        cfg ??= _frame.Solver;
-        if (_loopBackCache.TryGetValue(doc, out var e) && e.region == cfg.LoopBackRegion && e.minLoop == cfg.LoopBackMinLoop)
-            return e.plan;
-        var plan = ClipLoopBack.Plan(doc, _skeleton, cfg.LoopBackRegion, cfg.LoopBackMinLoop);
-        _loopBackCache[doc] = (cfg.LoopBackRegion, cfg.LoopBackMinLoop, plan);
-        return plan;
-    }
+    public readonly StepPlanner Planner;
     // Diagnostics / tests: how many loop-back jumps this animator has taken, and the plan
     // for a bound clip (null when the clip is not bound).
-    public int LoopBackJumps { get; private set; }
+    public int LoopBackJumps => _gait.LoopBackJumps;
     public LoopBackPlan? LoopBackPlanFor(AnimClip clip)
-        => _clips.TryGetValue(clip, out var d) ? LoopBackFor(d, AnimSolverConfig.Current) : null;
+        => _clips.TryGetValue(clip, out var d) ? _gait.LoopBackFor(d, AnimSolverConfig.Current) : null;
 
     // Cached ordered clip-pair transition graphs (ClipTransitionGraph) for phase-matched
     // cadence-to-cadence switches when no planted foot already spans the raw entry phase.
@@ -343,18 +262,13 @@ public sealed partial class CharacterAnimator
         return g;
     }
 
-    // True on frames the planner ran for the active clip: every contact is then PLANNER-
-    // OWNED — RefreshContacts skips its SelfPlant capture/release lifecycle and mirrors the
-    // planner's stance plans into _contacts instead. False (planner off / no spans / no
-    // terrain) = the animator's own capture, bit-for-bit as before the planner existed.
-    private bool _plannerActive;
-    public  bool PlannerActive => _plannerActive;
+    public bool PlannerActive => _gait.PlannerActive;
     // The solver config the LAST Update actually solved with — Current plus whatever the
     // move driver overrode that frame (FrameInputs.Solver). Diagnostics / tests.
     public AnimSolverConfig   SolverConfig => _frame.Solver;
     // The cadence's current per-frame phase rate Δφ (last solved / coasted step; the
     // legacy velocity-derived rate right after a clip change). Diagnostics / tests.
-    public float              PhaseStep    => _prevPhaseStep;
+    public float              PhaseStep    => _gait.Timing.DeltaPhase;
 
     // Per-bone angle correction Δθ (radians) the solver applied this frame, by bone
     // index — the IK channel on top of the authored blend. Zero on frames with no
@@ -403,14 +317,14 @@ public sealed partial class CharacterAnimator
         var rig = SkeletonComposition.WithClipBones(skeleton, anims);
 
         _skeleton = rig;
+        _points = new PointObservation[rig.Count + StepPlanner.MaxFeet + MaxPins];
         _scale    = scale;
         _pose     = rig.CreatePose();
         _target   = rig.CreatePose();
-        _kfA      = rig.CreatePose();
-        _kfB      = rig.CreatePose();
-        _kfC      = rig.CreatePose();
-        _kfD      = rig.CreatePose();
+        _sampler = new ClipSampler(rig);
         _scratch  = rig.CreatePose();
+        _gait = new GaitClip(rig, scale, SampleContactPose);
+        Planner = _gait.Planner;
 
         _regionMasks = new bool[3][];
         foreach (AnimRegion r in Enum.GetValues<AnimRegion>())
@@ -420,23 +334,17 @@ public sealed partial class CharacterAnimator
         _stretchEmitted = new float[rig.Count];
         _lambdaSmooth   = new float[rig.Count];
         _easeB          = new float[rig.Count];
-        _overlays  = new OverlayStack(rig, _regionMasks);
+        _overlays  = new OverlayStack(rig, _regionMasks, _sampler);
         _stabBridgeFrom = rig.CreatePose();
-        ResolveSupportBones(rig);
+        _chargeSupport = new ChargeSupportClip(rig, SampleContactPose);
 
         int I(string n) => rig.IndexOf(n);
         _aimHandL = _aimBoneL = I("arm_l_lower"); _aimHandR = _aimBoneR = I("arm_r_lower");   // the stab-aim hand pair
         _chestBone = I("chest"); _headBone = I("head");
         _shoulderLBone = I("shoulder_l"); _shoulderRBone = I("shoulder_r");
 
-        // Variables: Δφ + the root offset d = (δ, d.x) + per-bone Δθ (rig.Count), with a
-        // little headroom. Residuals: two rows per contact (H no-slip + V ground) + two per
-        // external pin + continuity + com + one prior per bone. Sized to the rig once.
+        // Capacity includes two spare columns. Only SolveProblem.Vars participate.
         int nv = IdxTheta0 + rig.Count + 2;
-        // 2/contact + 2/pin + bones no-penetration + 1 aim + continuity
-        // + phase-rate floor + com(δ, d.x: absolute tie + temporal smoothness = 4)
-        // + bones Tikhonov + bones Δθ-smoothness
-        // + headroom for driver-contributed constraint blocks (FrameInputs.Constraints).
         const int MaxContributedRows = 16;
         int nr = 2 * 4 + 2 * MaxPins + rig.Count + 2 + 4 + 2 * rig.Count + 4
                + MaxContributedRows;
@@ -476,25 +384,6 @@ public sealed partial class CharacterAnimator
         _problem.AimBoneL  = _aimBoneL;  _problem.AimBoneR     = _aimBoneR;
         _cadenceResiduals = (x, r)           => SolveObjective.Residuals(_problem, _eval, x, r);
         _cadenceJacobian  = (x, jac, stride) => SolveObjective.Jacobian(_problem, _eval, x, jac, stride);
-        // The composite objective's core blocks (§11), assembled with any driver contributions
-        // into _problem.Blocks each frame (step 1.8). Order is load-bearing: it IS the
-        // residual/Jacobian row order the LM core and the FD-vs-analytic oracle assume.
-        // Stateless blocks, preallocated once → zero per-frame allocation.
-        _coreGeom = new ISolveConstraint[]
-        {
-            new PlantedContactsConstraint(),   // 2 rows/contact: H no-slip (Δφ) + V ground hold (δ)
-            new SwingTargetConstraint(),       // 2 rows/planned swing foot: soft follow toward the landing
-            new FixedPointConstraint(),        // 2 rows/pin: both-axis hard external pin (Δθ IK)
-            new NoPenetrationConstraint(),     // 1 row/bone: unified face-potential limb push-out (Δθ/δ)
-            new ActionAimConstraint(),         // 1 row: re-aim the action overlay along the input dir (Δθ)
-        };
-        _corePriors = new ISolveConstraint[]
-        {
-            new ComOffsetConstraint(),         // 4 rows: soft com pulls δ, d.x → baseline + their smoothness
-            new PosePriorConstraint(),         // N rows: Tikhonov on each Δθ (toward 0)
-            new ThetaSmoothnessConstraint(),   // N rows: final angle toward last EMITTED (the in-solve ease)
-        };
-
         // Bind each clip category to the first authored animation whose Type matches
         // the enum name (case-insensitive) AND whose Skeleton matches this rig.
         // Mismatched-rig clips are dropped silently — a level with multiple character
@@ -577,7 +466,7 @@ public sealed partial class CharacterAnimator
     private void UpdateCore(in CharacterAnimSample s)
     {
         float dt = s.Dt;
-        _haveCorr = false;   // cleared until a cadence solve produces Δθ this frame
+        _haveCorr = false;
         // This frame's EFFECTIVE solver config: a fresh copy of the (hot-reloaded) global,
         // which the move driver may override in step 1.4 before any solve reads it. Every
         // config read below and in the constraint rows goes through _frame.Solver.
@@ -613,13 +502,12 @@ public sealed partial class CharacterAnimator
         {
             float spd = MathF.Abs(s.Velocity.X);
             float prevSpeed = _history.HasPrev ? MathF.Abs(_history.Prev.Velocity.X) : spd;
-            bool settling = _lastTiming.State == TimingState.Settling
-                || (_lastTiming.State == TimingState.Traveling
+            bool settling = LastTiming.State == TimingState.Settling
+                || (LastTiming.State == TimingState.Traveling
                     && GaitTiming.WantsSettle(s.Grounded, spd, prevSpeed, _frame.Solver.SettleSpeed));
             if (settling) { clip = _state.Clip; mode = ClipTimeMode.CadencePhase; }
         }
 
-        float speed   = MathF.Abs(s.Velocity.X);
         if (!_clips.ContainsKey(clip))
         {
             if (clip == AnimClip.WallJumpInward && _clips.ContainsKey(AnimClip.WallJumpKick))
@@ -678,7 +566,7 @@ public sealed partial class CharacterAnimator
                      || (prevMode == ClipTimeMode.Hold && IsCadenceClip(prevClip)))
                     && prevDoc != null)
                 {
-                    if (!HasTransferablePlantedStance(anim, _state.Phase, in s))
+                    if (!_gait.HasTransferablePlantedStance(anim, _state.Phase, in s))
                     {
                         var graph = TransitionGraphFor(prevDoc, anim);
                         if (graph != null) _state.Phase = graph.BestEntry(_state.Phase).ToPhase;
@@ -694,7 +582,8 @@ public sealed partial class CharacterAnimator
             // gap between the old and new clip (the retired ease's snap-then-follow, in-solve).
             // Contacts: transfer the stance support the incoming clip can carry at the entry
             // phase; release the rest (ANIMATION_OWNERSHIP_CONTRACT.md §4).
-            TransferContacts(hasClip && mode == ClipTimeMode.CadencePhase ? anim : null, _state.Phase, in s);
+            _gait.TransferContacts(hasClip && mode == ClipTimeMode.CadencePhase ? anim : null,
+                                   _state.Phase, in s, _frame.Solver);
         }
         else if (!(s.HitstopFrozen && _state.Clip == AnimClip.Hitstun))
             _state.ClipTime += dt;
@@ -702,39 +591,17 @@ public sealed partial class CharacterAnimator
         _problem.WrapPhase = mode is ClipTimeMode.CadencePhase or ClipTimeMode.IdleBob or ClipTimeMode.Hold;
         bool locomotion = mode == ClipTimeMode.CadencePhase;   // the cadence-solvable clip family
 
-        // LOOP-BACK (Animation/ClipLoopBack.cs): a cadence clip whose tail matches an earlier
-        // point better than its authored seam does jumps there instead of wrapping at 1. Done
-        // HERE, before the timing stage, for the same reason a MatchPose entry is: the
-        // smoothness rows then measure this frame's final pose against the pose already on
-        // screen, and Δθ crossfades the (small, by construction) gap in-solve; the stance
-        // compatible stance and swing commitments survive the jump. The jump
-        // fires on the first frame at or past the planned exit (overshoot carried into the
-        // entry), or one predicted step before the seam if the exit would be stepped over.
-        bool loopedBack = false;   // this frame re-seated the phase; last frame's stance plans predate it
-        if (locomotion && hasClip && !entered && _frame.Solver.LoopBackEnabled)
-        {
-            var plan = LoopBackFor(anim, _frame.Solver);
-            if (plan.Jumps && (_state.Phase >= plan.Exit || _state.Phase + MathF.Max(0f, _prevPhaseStep) >= 1f))
-            {
-                float entry = Math.Clamp(plan.Entry + (_state.Phase - plan.Exit), 0f, 1f - 1e-4f);
-                var gait = StrideTrackFor(anim);
-                // Recheck at the actual overshoot, not just the search's grid points.
-                // A compatible same-clip jump retains BOTH stance and swing commitments:
-                // re-binding only the plants would restart the other foot in mid-air.
-                if (ClipTransitionGraph.ContactsCompatible(gait, _state.Phase, gait, entry, 1f / 31f))
-                {
-                    _state.Phase = entry;
-                    LoopBackJumps++;
-                    loopedBack = true;
-                }
-            }
-        }
+        // Followers such as LowRun sample this entry clock, before travel advances it.
+        bool loopedBack = locomotion && hasClip && !entered &&
+                          _gait.TryLoopBack(anim, _frame.Solver, ref _state.Phase);
 
         // 1.4 The driver's contributions to this frame's solve inputs — overlay requests,
         //     fixed-point pins, and (future) whole constraint blocks. FROZEN here, like every
         //     other solve input.
-        _frame.Clear();
-        driver.Contribute(in s, hasClip ? SampleT(anim, in s) : 0f, in _history, _frame);
+        _frame.Begin(_skeleton, in s, locomotion ? VisualResource.BodyPlacement | VisualResource.FootSupportPlan
+                                                : VisualResource.BodyPlacement);
+        float entryTime = hasClip ? SampleT(anim, in s) : 0f;
+        driver.Contribute(in s, entryTime, in _history, _frame);
         if (_turnScale == 1f)
         {
             for (int oi = 0; oi < _frame.Overlays.Count; oi++)
@@ -746,21 +613,8 @@ public sealed partial class CharacterAnimator
             }
         }
 
-        // 1.5 Resolve the overlay compositor NOW, before the cadence solve, so the solve
-        //     optimizes the POST-BLEND skeleton — the feet of the composed pose, not the bare
-        //     locomotion clip. Overlay poses are sampled ONCE here at their pinned τ; both the
-        //     poses and the per-bone opacities are CONSTANT w.r.t. the solve vars, so the
-        //     residual just re-applies the same linear blend (_overlays.Compose) before FK,
-        //     and the Jacobian scales each base-layer column by the cached Π(1−w). The same
-        //     frozen stack feeds the draw in step 3.5, so the skeleton the solver optimized is
-        //     bit-identical to the one rendered.
-        //     Slot 0 is the Action-FSM overlay (orthogonal to movement, resolved here); its τ
-        //     is whatever progress the action REPORTS (ActionState.AnimationProgress — sweeps
-        //     once over the activation however long it lasts), falling back to the clip's own
-        //     seconds when the action declines to say. Slots 1+ serve the driver's requests.
-        //     A clip with a SettleShare splits that timeline: the action's progress sweeps only
-        //     the swing [0, 1−share]; the settle tail plays afterwards, down the recovery
-        //     countdown (ResolveSettle), so the follow-through IS the end-lag.
+        // Existing slot selection and settle timing stay in the adapter. Layers
+        // sample once, then paint both the entry and current reference poses.
         bool wasStandingCharge = _overlays.ActionBound
             && string.Equals(_overlays.ActionKey, StandingChargeKey, StringComparison.Ordinal);
         if (TryActionOverlay(in s, out string actKey, out AnimationDocument actClip, out float actTau))
@@ -826,109 +680,23 @@ public sealed partial class CharacterAnimator
             }
         }
 
-        // 1.7 Resolve this frame's external pins (sample → bone-index targets, then the
-        //     driver's contributed pins) so the solve's FixedPointConstraint can read them.
-        //     Frozen here for the whole solve. Unknown bone names and excess pins (> MaxPins)
-        //     are dropped rather than reallocating the scratch.
-        _pins.Clear();
-        if (s.Pins != null)
-            foreach (var pin in s.Pins)
-            {
-                if (_pins.Count >= MaxPins) break;
-                int b = _skeleton.IndexOf(pin.Bone);
-                if (b >= 0) _pins.Add((b, pin.Target));
-            }
-        foreach (var (bone, target) in _frame.Pins)
-            if (_pins.Count < MaxPins) _pins.Add((bone, target));
-        _surfaces.Clear();
-        if (s.Surfaces != null)
-        {
-            // The sample's Surfaces may be an oversized reused scratch — SurfaceCount is the
-            // logical count (-1 = whole array, the hand-built/test path).
-            int srfCount = s.SurfaceCount < 0 ? s.Surfaces.Length : s.SurfaceCount;
-            for (int i = 0; i < srfCount && _surfaces.Count < MaxSurfaces; i++)
-                _surfaces.Add(s.Surfaces[i]);
-        }
-        _surfacesNear = s.SurfacesNear && _surfaces.Count > 0;
         AnimationDocument aimClip = actClip ?? buildClip;
         float aimTau = actClip != null ? actTau : buildTau;
         bool suppressBuildAim = isLowPriorityBuild && actClip == null && buildClip == null;
         ResolveActionAim(in s, aimClip, aimTau, suppressBuildAim);
-        ContributeChargeSupport(anim, hasClip, locomotion, actKey, in s);
+        _problem.Clip = anim;
+        _problem.Body = s.Position;
+        _problem.Dir = s.Facing == 0 ? 1 : s.Facing;
+        float chargeWeight = actKey == StandingChargeKey ? _overlays.ActionWeight : 0f;
+        _chargeSupport.Evaluate(anim, entryTime, chargeWeight, in s, _frame);
 
-        // 1.8 Assemble this frame's composite objective: the geometric core head, then any
-        //     driver-contributed blocks (still inside the geometric band, before the priors),
-        //     then the prior tail. The list is FROZEN for the frame — both solves and the
-        //     diagnostics walk it, and its order is the LM core's row order.
-        _problem.Blocks.Clear();
-        foreach (var c in _coreGeom)           _problem.Blocks.Add(c);
-        foreach (var c in _frame.Constraints)  _problem.Blocks.Add(c);
-        foreach (var c in _corePriors)         _problem.Blocks.Add(c);
-
-        // 2. TIMING — advance the locomotion phase FIRST (Plans/ANIMATION_TIMING_STAGE.md;
-        //    the timing stage is the phase's one owner, ANIMATION_OWNERSHIP_CONTRACT.md Rule
-        //    A): this frame's actual body travel over the clip's authored cycle distance.
-        //    Every CadencePhase clip advances this way, labeled or not; the planner, the
-        //    contact refresh and the pose solve below all evaluate at the RESULTING phase.
-        float phiEntry = _state.Phase;   // the smoothness rows measure deviation from THIS phase's base
         if (locomotion && hasClip)
-        {
-            var cfgT = _frame.Solver;
-            // (T6) What the planted feet say the phase is, read from LAST frame's stance plans
-            // (their support points are fixed in the world) against THIS frame's body. Not
-            // across a clip switch or a loop-back jump: the plans predate the re-seated phase.
-            // _plannerActive is last frame's decision here (it is made below, after timing).
-            bool observed = false; float observedPhase = 0f;
-            _lastObservedResidual = 0f;
-            if (cfgT.PhaseServoEnabled && !entered && !loopedBack && _plannerActive)
-                observed = GaitTiming.Observe(StrideTrackFor(anim), Planner.Plans, Planner.FeetCount,
-                                              s.Position, s.Facing, _scale, _state.Phase,
-                                              out observedPhase, out _lastObservedResidual);
-            _lastTiming = GaitTiming.Advance(new TimingInputs
-            {
-                Clip = anim, Gait = StrideTrackFor(anim),
-                Phase = _state.Phase, PrevRate = _rate, Dt = dt,
-                HasObserved = observed, ObservedPhase = observedPhase,
-                ServoGain = cfgT.PhaseServoGain, ServoMaxRate = cfgT.PhaseServoMaxRate,
-                RateSlew = cfgT.PhaseRateSlew, ReentryError = cfgT.PhaseReentryError,
-                Pos = s.Position, PrevPos = _history.HasPrev ? _history.Prev.Position : s.Position,
-                Facing = s.Facing, Scale = _scale, MaxStep = cfgT.MaxPhaseStep,
-                State = _lastTiming.State, SettleRemaining = _lastTiming.SettleRemaining,
-                SettleTimeLeft = _lastTiming.SettleTimeLeft,
-                Speed = speed, Grounded = s.Grounded,
-                PrevSpeed = _history.HasPrev ? MathF.Abs(_history.Prev.Velocity.X) : speed,
-                SettleSpeed = cfgT.SettleSpeed, SettleExitSpeed = cfgT.SettleExitSpeed,
-                IdleSpeed = GroundLocomotionDriver.WalkSpeedThreshold, SettleTime = cfgT.SettleTime,
-            });
-            _state.Phase   = Wrap01(_state.Phase + _lastTiming.DeltaPhase);
-            _prevPhaseStep = _lastTiming.DeltaPhase;
-            _rate          = _lastTiming.Rate;
-        }
+            _state.Phase = _gait.Advance(anim, _state.Phase, entered || loopedBack, in s, in _history, _frame.Solver);
         else
         {
+            _gait.Suspend();
             if (_timeMode == ClipTimeMode.IdleBob) _state.Phase = Wrap01(_state.Phase + dt * IdleBobHz);
-            _lastTiming.State = TimingState.Traveling;   // off the cadence family the policy is idle
         }
-
-        // Step planner: runs for CadencePhase clips with contact spans and terrain in the
-        // sample, at the phase the timing stage produced, paced by its rate. Its stance
-        // plans are mirrored into the contact list by RefreshContacts.
-        var planTrack = locomotion && hasClip && s.Chunks != null
-                        && _frame.Solver.PlannerEnabled
-            ? StrideTrackFor(anim) : null;
-        _plannerActive = planTrack != null && planTrack.Feet.Length > 0;
-        if (_plannerActive)
-            Planner.Update(new PlannerInputs
-            {
-                BodyPos = s.Position, BodyVel = s.Velocity,
-                Facing = s.Facing, Scale = _scale,
-                Phase = _state.Phase,
-                NominalRate = TravelRate(dt), Dt = dt,
-                Track = planTrack, Chunks = s.Chunks, PredictAt = s.PredictAt,
-                LoopBack = _frame.Solver.LoopBackEnabled ? LoopBackFor(anim, _frame.Solver) : null,
-                Config = _frame.Solver,
-            });
-        else if (Planner.FeetCount > 0) Planner.Reset();   // the clip self-plants this frame
 
         // 2.1 World-root ("com" + d) datum continuity across non-cut clip switches: _dxEmitted
         //     and _dyEmitted are relative to the active clip's com anchor (BodyPath.RootOffset).
@@ -950,34 +718,14 @@ public sealed partial class CharacterAnimator
             }
         }
 
-        // 2.2 Contacts at the resulting phase, then the POSE solve (root offset + limbs; Δφ
-        //     locked). Solve-root: the draw's placement (BodyPath.RootOffset — body minus the
-        //     pose anchor c, both axes, facing/scale applied), so contact targets are captured
-        //     in the SAME frame the pose is drawn and the solved d perturbs about it.
-        if (locomotion && hasClip && HasContacts(anim))
-        {
-            _problem.Clip = anim; _problem.Body = s.Position; _problem.Dir = s.Facing == 0 ? 1 : s.Facing;
-            var root = SolveForward.RootAt(_problem, _state.Phase);
-            RefreshContacts(anim, _state.Phase, dt, root);
-            bool hasSwing = false;
-            for (int i = 0; i < Planner.FeetCount; i++)
-                hasSwing |= _frame.Solver.SwingTargetsEnabled && Planner.Plans[i].State == FootPlanState.Swing && Planner.Plans[i].HasSupport;
-            if (_contacts.Count > 0 || hasSwing) SolvePoseLm(anim, _state.Phase, phiEntry);
-        }
-        else _contacts.Clear();
+        if (locomotion && hasClip) _gait.Evaluate(anim, _state.Phase, dt, _frame);
 
-        // 2.5 Off-locomotion solve (Phase 3): the cadence path above only runs the LM solve
-        //     for a locomotion clip with planted contacts (pins/surfaces/aim ride that SAME
-        //     single solve there — one objective over the final pose, conflicts resolved by
-        //     weights). But those external constraints must also engage on clips with no
-        //     cadence to drive (wall slide, vault, an aimed stab from idle), so when no solve
-        //     ran this frame and there IS something external to satisfy, run a STATIC solve —
-        //     Δφ locked (no cadence here), only δ + the per-bone Δθ move.
-        //     Gated on _surfacesNear, not raw surface presence: terrain planes exist near-
-        //     permanently at margin 0 and are dormant until something is within the engage
-        //     band — idle/flight frames keep the closed-form fast path.
-        if (!_haveCorr && hasClip && (_pins.Count > 0 || _surfacesNear || _aimActive || _frame.Constraints.Count > 0))
-            SolveStaticPose(anim, in s);
+        // Plant and swing requests use the gait's entry phase for smoothness.
+        // On other ticks, only external rows or penetrating terrain need LM.
+        if (_contacts.Count > 0 || _frame.Swings.Count > 0)
+            SolvePose(anim, _state.Phase, _gait.EntryPhase, _frame.Solver.CadenceVectorize);
+        else if (hasClip && (_frame.HasExternalTargets || _frame.SurfacesNear || _aimActive))
+            TryStaticPose(anim, in s);
 
         // 3. Build the target pose, sampled at the time the clip's TimeMode produces (phase
         //    for cadence/idle, normalized ClipTime for one-shots, MovementProgress for
@@ -992,12 +740,12 @@ public sealed partial class CharacterAnimator
         _curComT = SampleT(anim, in s);
         if (_haveCorr)
         {
-            // SolvePoseLm / SolveStaticPose already sampled + overlay-composed BasePose at _curComT.
+            // SolvePose already sampled + overlay-composed BasePose at _curComT.
             _target.CopyFrom(_problem.BasePose);
         }
         else
         {
-            AnimationSampler.SampleSmooth(anim, _curComT, _kfA, _kfB, _kfC, _kfD, _target);
+            _sampler.Sample(anim, _curComT, _target);
             _overlays.Compose(_target);
         }
 
@@ -1130,8 +878,8 @@ public sealed partial class CharacterAnimator
     }
 
     internal bool  StabBridgeActive  => _stabBridgeActive;
-    internal int   ChargeSupportBone => _chargeSupportBone;
-    internal float ChargeSupportFloorY => _chargeSupportFloorY;
+    internal int   ChargeSupportBone => _chargeSupport.Bone;
+    internal float ChargeSupportFloorY => _chargeSupport.FloorY;
     internal bool  BuildOverlayBound => _overlays.IsKeyBound("build:BlockPaintAction")
                                      || _overlays.IsKeyBound("build:BlockPlaceAction");
     internal float BuildOverlayWeight => MathF.Max(_overlays.KeyWeight("build:BlockPaintAction"),
@@ -1282,25 +1030,6 @@ public sealed partial class CharacterAnimator
         if (_headBone >= 0) pose.Local[_headBone].Rotation -= deltaChest * 0.45f;
     }
 
-    private void ResolveSupportBones(Skeleton rig)
-    {
-        int n = 0;
-        if (rig.Points != null)
-            foreach (var pt in rig.Points)
-                if (string.Equals(pt.Role, "support", StringComparison.OrdinalIgnoreCase) && n < _supportBones.Length)
-                {
-                    int b = rig.IndexOf(pt.Bone);
-                    if (b >= 0) _supportBones[n++] = b;
-                }
-        if (n == 0)
-            foreach (var name in new[] { "leg_l_lower", "leg_r_lower" })
-            {
-                int b = rig.IndexOf(name);
-                if (b >= 0 && n < _supportBones.Length) _supportBones[n++] = b;
-            }
-        _supportBoneCount = n;
-    }
-
     // Track the narrow standing-charge -> grounded-StabAction pose bridge (§2C).
     // Captures slot 0's outgoing local pose once BEFORE slot 0 is rebound, advances strictly
     // per Update step (never per solver iteration), and clears on interrupt/flip/reload/completion.
@@ -1347,128 +1076,6 @@ public sealed partial class CharacterAnimator
     {
         float u = MathHelper.Clamp(_stabBridgeElapsed / StabBridgeDuration, 0f, 1f);
         return MathHelper.Lerp(StabBridgeStartAlpha, 1f, u);
-    }
-
-    // Stationary grounded charge support-foot constraint (§2B.5): picks the single support boot
-    // with reliable terrain beneath it, holds the choice stable via hysteresis, fades with overlay
-    // weight, and leaves the other knee free. Released immediately on motion, loss of support,
-    // air/run charge variants, attack release, or interruption.
-    private void ContributeChargeSupport(AnimationDocument anim, bool hasClip, bool locomotion,
-                                         string actKey, in CharacterAnimSample s)
-    {
-        bool eligible = hasClip
-            && !locomotion
-            && _supportBoneCount > 0
-            && s.Chunks != null
-            && s.Grounded
-            && s.GroundGap <= GroundLocomotionDriver.PreContactGap
-            && !s.HitRecoil
-            && s.Tag == AnimTag.None
-            && MathF.Abs(s.Velocity.X) <= GroundLocomotionDriver.WalkSpeedThreshold
-            && string.Equals(actKey, StandingChargeKey, StringComparison.Ordinal)
-            && _overlays.ActionWeight > 1e-3f;
-
-        if (!eligible)
-        {
-            _chargeSupportBone = -1;
-            return;
-        }
-
-        float sampleT = SampleT(anim, in s);
-        AnimationSampler.SampleSmooth(anim, sampleT, _kfA, _kfB, _kfC, _kfD, _scratch);
-        _overlays.Compose(_scratch);
-        int dir = s.Facing == 0 ? 1 : s.Facing;
-        Vector2 rootPos = s.Position;
-        if (BodyPath.TrySampleAnchor(anim, sampleT, out var com, out _))
-            rootPos += BodyPath.RootOffset(com, dir, _scale);
-        _scratch.ComputeWorld(Affine2.FromTRS(rootPos, 0f, new Vector2(dir * _scale, _scale)));
-
-        float expectedFloorY = s.Position.Y + 2f * PlayerCharacter.Radius + s.GroundGap;
-        Span<SupportSegment> treads = stackalloc SupportSegment[16];
-
-        int bestBone = -1;
-        float bestFloorY = 0f;
-        float bestScore = float.MaxValue;
-        for (int i = 0; i < _supportBoneCount; i++)
-        {
-            int b = _supportBones[i];
-            Vector2 foot = _scratch.WorldOf(b).Translation;
-            if (!TryFindReliableTread(s.Chunks, foot, expectedFloorY, s.Position.Y, treads,
-                                      out float treadY, out float lipPenalty))
-                continue;
-
-            float gap = MathF.Abs(treadY - foot.Y);
-            float floorDev = MathF.Abs(treadY - expectedFloorY);
-            float score = gap + 1.5f * floorDev + lipPenalty;
-            if (b == _chargeSupportBone) score -= 3f;
-            if (score < bestScore)
-            {
-                bestScore = score;
-                bestBone = b;
-                bestFloorY = treadY;
-            }
-        }
-
-        if (bestBone < 0)
-        {
-            _chargeSupportBone = -1;
-            return;
-        }
-
-        _chargeSupportBone = bestBone;
-        _chargeSupportFloorY = bestFloorY;
-        _chargeGround.Bones[0] = bestBone;
-        _chargeGround.Count = 1;
-        _chargeGround.FloorY = bestFloorY;
-        _chargeGround.Weight = _overlays.ActionWeight;
-        _frame.Constraints.Add(_chargeGround);
-    }
-
-    private static bool TryFindReliableTread(ChunkMap chunks, Vector2 foot, float expectedFloorY,
-                                             float bodyY, Span<SupportSegment> treads,
-                                             out float treadY, out float lipPenalty)
-    {
-        treadY = 0f;
-        lipPenalty = 0f;
-        int n = SupportQuery.QueryTreads(chunks, new Vector2(foot.X, expectedFloorY),
-                                         Chunk.TileSize * 1.5f, treads);
-        if (n <= 0) return false;
-
-        const float MaxFloorDev  = 10f;
-        const float MaxDropBelow = 14f;
-        const float MaxRiseAbove = 4f;
-        const float LipSlop      = 1.5f;
-
-        bool found = false;
-        float bestMetric = float.MaxValue;
-        for (int i = 0; i < n; i++)
-        {
-            ref readonly var seg = ref treads[i];
-            if (seg.Y < bodyY) continue;
-            float floorDev = MathF.Abs(seg.Y - expectedFloorY);
-            if (floorDev > MaxFloorDev) continue;
-            float dy = seg.Y - foot.Y;
-            if (dy < -MaxRiseAbove || dy > MaxDropBelow) continue;
-
-            float dxOut = foot.X < seg.X0 ? seg.X0 - foot.X
-                        : foot.X > seg.X1 ? foot.X - seg.X1
-                        : 0f;
-            if (dxOut > LipSlop) continue;
-
-            float pen = dxOut * 4f;
-            if (seg.CornerL && foot.X - seg.X0 < 2f) pen += 2f - MathF.Max(0f, foot.X - seg.X0);
-            if (seg.CornerR && seg.X1 - foot.X < 2f) pen += 2f - MathF.Max(0f, seg.X1 - foot.X);
-
-            float metric = floorDev + MathF.Abs(dy) * 0.5f + pen;
-            if (metric < bestMetric)
-            {
-                bestMetric = metric;
-                treadY = seg.Y;
-                lipPenalty = pen;
-                found = true;
-            }
-        }
-        return found;
     }
 
     // The clip Type of an action's phase clip (ActionState.AnimationVariant).
@@ -1549,22 +1156,8 @@ public sealed partial class CharacterAnimator
     // (a fall settling into the run) starts it where the visual discontinuity is smallest,
     // and the smoothness prior then bridges the small remaining gap. Distance is the summed
     // squared wrapped angle difference over all bones (uniform weights — the torso/limb
-    // distinction matters little for a coarse 32-way scan). Uses the _kf quad + _scratch;
+    // distinction matters little for a coarse 32-way scan). Uses sampler scratch;
     // runs only on a clip-change frame, before any solve, so the scratch reuse is safe.
-    // The planner's pace for time-to-touchdown: the cycle rate the body's TRAVEL implies
-    // (this frame's travel over the authored cycle distance), not the timing stage's
-    // emitted rate. The emitted rate carries the foot servo, which surges ~+50% for a few
-    // frames after every touchdown; read as the pace for the whole remaining swing, it
-    // shrank the predicted travel to touchdown by a third and committed the other foot's
-    // landing 4-7 px short — the backward snap when the contact then pinned it there.
-    // Falls back to the emitted rate where travel says nothing (a stationary cycle).
-    private float TravelRate(float dt)
-    {
-        var t = _lastTiming;
-        if (t.CycleDistance < 1f || dt <= 0f) return _rate;
-        return MathF.Max(0f, t.Travel) / t.CycleDistance / dt;
-    }
-
     private float BestMatchingPhase(AnimationDocument anim)
     {
         if (!_haveEmitted) return 0f;
@@ -1573,7 +1166,7 @@ public sealed partial class CharacterAnimator
         for (int k = 0; k < K; k++)
         {
             float t = k / (float)K;
-            AnimationSampler.SampleSmooth(anim, t, _kfA, _kfB, _kfC, _kfD, _scratch);
+            _sampler.Sample(anim, t, _scratch);
             float d = 0f;
             for (int i = 0; i < _skeleton.Count; i++)
             {
@@ -1585,154 +1178,14 @@ public sealed partial class CharacterAnimator
         return best;
     }
 
-    // --- cadence solver ------------------------------------------------------
-
-    private static bool HasContacts(AnimationDocument clip) => clip?.Contacts is { Count: > 0 };
-
-    // Contact weights at `phase`, written into _weightBuf as (bone, weight, dweight) merged by
-    // bone (§5.2), where dweight = dw/dφ. Each span evaluates its own curve; a foot swap is a
-    // smooth crossover because the two spans OVERLAP with eased ends, not because a fixed-width
-    // feather is applied on top. The derivative's SIGN tells RefreshContacts which side of a
-    // crossover a contact is on (dw/dφ < 0 = release has begun → the time-fade floor engages;
-    // see RefreshContacts / the foot-swap deadlock).
-    //
-    // The keyframe ring is gone from this: spans carry their own interval and their own wrap
-    // (ContactSpan.Covers retries at φ+1), so there is no open-tail special case to keep in
-    // step with AnimationSampler, and dw/dφ is analytic inside a span rather than a step
-    // function with corners at the feather clamps.
-    private void WeightedContactsAtPhase(AnimationDocument clip, float phase)
+    // Support clips share sampling scratch. The caller consumes this pose immediately.
+    private SkeletonPose SampleContactPose(AnimationDocument clip, float phase, bool easeStretch)
     {
-        _weightBuf.Clear();
-        var spans = clip.Contacts;
-        if (spans == null) return;
-        foreach (var c in spans)
-        {
-            if (!c.Covers(phase, out _)) continue;
-            float w = c.WeightAt(phase);
-            if (w <= 0f) continue;
-            // Spans resolve through the endpoint resolver, which THROWS on one this solve
-            // cannot honor (unresolvable, or not an exact bone tip) rather than dropping it.
-            int b = EndpointResolver.BoneOf(_skeleton, clip, c.Point);
-            float dw = c.SlopeAt(phase);
-            int at = -1;
-            for (int k = 0; k < _weightBuf.Count; k++) if (_weightBuf[k].bone == b) { at = k; break; }
-            if (at >= 0) _weightBuf[at] = (b, _weightBuf[at].weight + w, _weightBuf[at].dweight + dw);
-            else         _weightBuf.Add((b, w, dw));
-        }
-    }
-
-    // Refresh active contacts. With the planner running this frame, the contact list IS the
-    // planner's stance plans (MirrorPlans). Otherwise, from the feathered weights: drop those
-    // that faded to ~0, update held ones' weights, and lazily capture newly-appearing ones
-    // (world tip at the current phase, while their weight is still small — §5.2).
-    private void RefreshContacts(AnimationDocument clip, float phase, float dt, in Affine2 root)
-    {
-        if (_plannerActive) { MirrorPlans(); return; }
-        WeightedContactsAtPhase(clip, phase);
-
-        // Held contacts: weight = the phase-feathered value — except once RELEASE has begun
-        // (the contact sits on the FADING side of a crossover, dw/dφ < 0), the fade also
-        // advances by TIME, taking the smaller of the two. This breaks the FOOT-SWAP
-        // DEADLOCK: at low walk speed the solve can park mid-feather (advancing φ is locally
-        // uphill against the old foot's slip, and the momentum prior pins Δφ=0), and since
-        // the weight only faded with φ, the old contact then held its grip forever — legs
-        // frozen. Time continues the release the feather already started, the old foot lets
-        // go within ContactReleaseTime, and the new foot's no-slip pulls the cycle forward
-        // again. At healthy cadence the phase fade is faster and the time floor never bites.
-        // (The weight must stay FROZEN inside the solve itself — see PlantedContactsConstraint.)
-        float timeFade = dt / MathF.Max(1e-3f, _frame.Solver.ContactReleaseTime);
-        // ENGAGE mirror of the release floor: a contact's weight may RISE by at most this much
-        // per frame, from a capture at (at most) this much. The phase feather alone is too
-        // short in TIME at run cadence — a 0.12-phase crossover at Δφ ≈ 0.07/frame is under
-        // two frames, so a re-contact went 0 → 0.76 → 1.0 and the ground-hold row yanked the
-        // root to the new foot in one frame (the landing jerk). Ramping over ContactEngageTime
-        // lets δ and the leg share the landing across several frames at any cadence; at a slow
-        // walk the phase feather is the slower of the two and this floor never bites.
-        float timeRamp = dt / MathF.Max(1e-3f, _frame.Solver.ContactEngageTime);
-        for (int i = _contacts.Count - 1; i >= 0; i--)
-        {
-            var c = _contacts[i];
-            float w = WeightOf(c.Bone);
-            w = MathF.Min(w, c.Weight + timeRamp);
-            if (DWeightOf(c.Bone) < 0f) w = MathF.Min(w, c.Weight - timeFade);
-            // Deliberately NO slew floor on release (tried 2026-08-26): a fast cadence steps
-            // clean over the release ramp (Δφ 0.078 vs a ~0.12-phase crossover) and a full-weight
-            // contact drops in one frame — but holding it for a time ramp instead dragged the
-            // old foot's ground-hold through toe-off (δ → +6px) and stalled the cadence on
-            // its no-slip row (Δφ → 0.01), the foot-swap deadlock all over again. Toe-off
-            // must let go promptly; the root's continuity across it is the emitted offsets'
-            // ease (_dyEmitted), not a lingering contact.
-            if (w <= 1e-3f) { _contacts.RemoveAt(i); continue; }
-            c.Weight = w;
-            _contacts[i] = c;
-        }
-
-        bool needWorld = false;
-        foreach (var (bone, w, _) in _weightBuf)
-            if (w > 1e-3f && ActiveIndex(bone) < 0) { needWorld = true; break; }
-        if (needWorld)
-        {
-            AnimationSampler.SampleSmooth(clip, phase, _kfA, _kfB, _kfC, _kfD, _scratch);
-            _overlays.Compose(_scratch);   // capture the target on the COMPOSED pose (= what we measure)
-            EaseStretch(_scratch);
-            _scratch.ComputeWorld(root);
-        }
-
-        foreach (var (bone, w, _) in _weightBuf)
-        {
-            if (w <= 1e-3f || ActiveIndex(bone) >= 0) continue;   // held ones updated above
-            Vector2 tip = _scratch.WorldOf(bone).Translation;     // bone's far end = contact tip
-            _contacts.Add(new ActiveContact { Bone = bone, Target = SnapToSupport(bone, tip),
-                                              Weight = MathF.Min(w, timeRamp) });   // capture SMALL, ramp in
-        }
-    }
-
-    // The planner-active contact list: a stance with support ⇒ one contact at the plan's
-    // fixed point, weight = the planner's engage ramp (the same config constants as the
-    // self-plant ramps). Everything else ⇒ no contact: toe-off lets go promptly, per the
-    // release-slew decision in RefreshContacts — the swing is the SwingTargetConstraint's
-    // job, never a plant. A contact left by a previous clip on a bone the planner does not
-    // plan is dropped the same way.
-    private void MirrorPlans()
-    {
-        for (int i = _contacts.Count - 1; i >= 0; i--)
-            if (PlanIndex(_contacts[i].Bone) < 0) _contacts.RemoveAt(i);
-        for (int i = 0; i < Planner.FeetCount; i++)
-        {
-            ref readonly var p = ref Planner.Plans[i];
-            int at = ActiveIndex(p.Bone);
-            bool want = p.State == FootPlanState.Stance && p.HasSupport && p.Weight > 1e-3f;
-            if (!want)
-            {
-                if (at >= 0) _contacts.RemoveAt(at);
-                continue;
-            }
-            var mirrored = new ActiveContact { Bone = p.Bone, Target = p.Target, Weight = p.Weight };
-            if (at >= 0) _contacts[at] = mirrored;
-            else _contacts.Add(mirrored);
-        }
-    }
-
-    private int PlanIndex(int bone)
-    {
-        for (int i = 0; i < Planner.FeetCount; i++) if (Planner.Plans[i].Bone == bone) return i;
-        return -1;
-    }
-
-    private bool HasTransferablePlantedStance(AnimationDocument incoming, float phase, in CharacterAnimSample s)
-    {
-        var gait = StrideTrackFor(incoming);
-        if (gait == null) return false;
-        for (int i = 0; i < _contacts.Count; i++)
-        {
-            var c = _contacts[i];
-            if (c.Weight < 0.25f) continue;
-            var ft = gait.ForBone(c.Bone);
-            if (ft != null && ft.StanceAt(phase, out float su) >= 0 && su < 0.88f
-                && (c.Target - s.Position).Length() <= ft.MaxReachRig * _scale)
-                return true;
-        }
-        return false;
+        _sampler.Sample(clip, phase, _scratch);
+        _overlays.Compose(_scratch);
+        if (easeStretch) EaseStretch(_scratch);
+        _scratch.ComputeWorld(SolveForward.RootAt(_problem, phase));
+        return _scratch;
     }
 
     private void EaseStretch(SkeletonPose pose)
@@ -1749,77 +1202,12 @@ public sealed partial class CharacterAnimator
         }
     }
 
-    // A CLIP SWITCH's contact handoff (ANIMATION_OWNERSHIP_CONTRACT.md §4; timing-stage T4).
-    // A stance contact TRANSFERS to `incoming` iff the same bone has a span there, the entry
-    // phase falls inside that bone's stance in the incoming clip (never into an incoming
-    // swing just because the name matches), and the target is within the incoming gait's
-    // reach of the body. When the planner will run the incoming clip it adopts the
-    // transferred support point so it does not re-select and pop. Everything else releases
-    // promptly — the emitted-offset ease and the Δθ smoothness prior carry the visual
-    // continuity, as at any toe-off. `incoming` null = no cadence clip.
-    private void TransferContacts(AnimationDocument incoming, float phase, in CharacterAnimSample s)
+    // All active geometry feeds one frozen objective. Keep the two existing
+    // vectorization policies and the zero seed for the bounded solver.
+    private void SolvePose(AnimationDocument clip, float phi, float phiEntry, bool vectorize)
     {
-        var gait = StrideTrackFor(incoming);
-        var planTrack = s.Chunks != null && _frame.Solver.PlannerEnabled ? gait : null;
-        Span<(int Bone, Vector2 Target, float Weight)> adopted = stackalloc (int, Vector2, float)[StepPlanner.MaxFeet];
-        int nAdopted = 0;
-        for (int i = _contacts.Count - 1; i >= 0; i--)
-        {
-            var c = _contacts[i];
-            var ft = gait?.ForBone(c.Bone);
-            bool keep = ft != null && ft.StanceAt(phase, out _) >= 0
-                        && (c.Target - s.Position).Length() <= ft.MaxReachRig * _scale;
-            if (!keep) { _contacts.RemoveAt(i); continue; }
-            if (planTrack != null && nAdopted < adopted.Length) adopted[nAdopted++] = (c.Bone, c.Target, c.Weight);
-        }
-        Planner.Rebind(planTrack, adopted.Slice(0, nAdopted), s.Chunks);
-        // A transferred foot whose point found no tread under it is dropped by the plan
-        // mirror on this frame's RefreshContacts (Rebind left it Unplanned) — the documented
-        // toe-off rule, not a special case.
-    }
-
-    // Snap a freshly captured plant onto the terrain face that supports it.
-    //
-    // Without this a SelfPlant target is purely SELF-referential: it holds the foot at
-    // whatever height the com anchor happened to place the rig, and NOTHING else can pull it
-    // down. NoPenetration is one-sided at margin 0 (a foot at gap 0 is exactly inactive), and
-    // SkipPair additionally mutes it under a plant on the premise that this contact's V-row
-    // owns "foot sits on ground" — which it could not, having no ground in it. So a clip whose
-    // com.Y missed the addcom identity (com.Y = soleLocal − 2·Radius/scale) hovered permanently,
-    // invisible to the objective because the target moved with the rig. Snapping makes the
-    // V-row genuinely own ground contact, which in turn makes SkipPair's premise true.
-    //
-    // The move is VERTICAL, not along the normal, so the horizontal no-slip anchor stays
-    // exactly where the rig put it — that row drives the cadence and must not be perturbed by
-    // the ground. Falls through unchanged when no face supports the toe (no terrain extracted,
-    // or the plant is genuinely mid-air), so the com anchor remains the fallback.
-    private const float SupportLateralSlop = 2f;   // a toe this far past a tread's end still stands on it
-    private Vector2 SnapToSupport(int bone, Vector2 tip)
-    {
-        float best = ContactSupportBand, drop = 0f;
-        foreach (var s in _surfaces)
-        {
-            if (((s.BoneMask >> bone) & 1) == 0) continue;
-            if (s.Normal.Y > -0.7f) continue;                     // upward-facing only (y-down)
-            float lat = s.Tangent.X * (tip.X - s.Point.X) + s.Tangent.Y * (tip.Y - s.Point.Y);
-            if (MathF.Abs(lat) > s.HalfLength + SupportLateralSlop) continue;   // off the face's span
-            float gap = s.Normal.X * (tip.X - s.Point.X) + s.Normal.Y * (tip.Y - s.Point.Y);
-            float d = MathF.Abs(gap);
-            if (d >= best) continue;                              // outside the band, or a nearer face won
-            best = d;
-            drop = -gap / s.Normal.Y;                             // vertical move onto the plane
-        }
-        return best < ContactSupportBand ? new Vector2(tip.X, tip.Y + drop) : tip;
-    }
-
-    // The locomotion POSE solve: the full composite objective (planted-foot no-slip + ground
-    // hold, swing targets, pins, surfaces, aim, priors) minimized over the root offset d and
-    // the per-bone Δθ by the general LM core, at the phase GaitTiming already resolved.
-    private void SolvePoseLm(AnimationDocument clip, float phi, float phiEntry)
-    {
-        // (Clip/Body/Dir were placed by the caller, step 2.2, before RefreshContacts captured.)
         var cfg = _frame.Solver;
-        int n = IdxTheta0 + _skeleton.Count;  // x = [δ, d.x, Δθ_0…]
+        int n = _problem.Vars;
 
         _solveLo[IdxDy]  = -cfg.VertOffsetLimit;  _solveHi[IdxDy]  = cfg.VertOffsetLimit;
         _solveLo[IdxDx]  = -cfg.HorizOffsetLimit; _solveHi[IdxDx]  = cfg.HorizOffsetLimit;
@@ -1833,37 +1221,25 @@ public sealed partial class CharacterAnimator
         // box-clamped warm seed would stick the solution at the wall.
         _ls.Minimize(_cadenceResiduals, _cadenceJacobian,
                      _solveVars.AsSpan(0, n), _solveLo.AsSpan(0, n), _solveHi.AsSpan(0, n),
-                     ftol: cfg.StaticFtol, vectorize: cfg.CadenceVectorize);
+                     ftol: cfg.StaticFtol, vectorize: vectorize);
         CaptureBreakdown(n);
+        _pointCount = -1;
         _haveCorr = true;
     }
 
-    // Off-locomotion solve (Phase 3): satisfy this frame's external pins + no-penetration
-    // surfaces on a clip with no cadence to drive. Only d = (δ, d.x) and the per-bone Δθ
-    // move. The base pose is sampled at the SAME phase / clip-time step 3 draws at, so the
-    // solved Δθ line up when applied there.
     private const float StaticSolveSlack = 0.75f;
 
-    private void SolveStaticPose(AnimationDocument anim, in CharacterAnimSample s)
+    private void TryStaticPose(AnimationDocument anim, in CharacterAnimSample s)
     {
-        var cfg = _frame.Solver;
         float phi = SampleT(anim, in s);
-
-        _contacts.Clear();                  // no planted contacts on this path
-        _problem.Clip = anim; _problem.Body = s.Position; _problem.Dir = s.Facing == 0 ? 1 : s.Facing;
-        var root = SolveForward.RootAt(_problem, _problem.TimeAt(phi));   // the dormancy pre-check below reads it directly
-        int n = IdxTheta0 + _skeleton.Count;
-        _solveLo[IdxDy]  = -cfg.VertOffsetLimit;  _solveHi[IdxDy]  = cfg.VertOffsetLimit;
-        _solveLo[IdxDx]  = -cfg.HorizOffsetLimit; _solveHi[IdxDx]  = cfg.HorizOffsetLimit;
-        for (int i = IdxTheta0; i < n; i++) { _solveLo[i] = -cfg.AngleCorrLimit; _solveHi[i] = cfg.AngleCorrLimit; }
-        Array.Clear(_solveVars, 0, n);
         // Dormancy gate (perf). With no pins and no aim, the only geometric rows are the
         // no-pen half-planes — and those are margin-0/inactive on almost every frame the
         // body merely stands NEAR terrain. One forward pass decides: solve only when some
         // masked tip actually presses past its plane; otherwise leave _haveCorr false.
-        if (_pins.Count == 0 && !_aimActive && _frame.Constraints.Count == 0)
+        if (!_frame.HasExternalTargets && !_aimActive)
         {
-            AnimationSampler.SampleSmooth(anim, _problem.TimeAt(phi), _kfA, _kfB, _kfC, _kfD, _scratch);
+            var root = SolveForward.RootAt(_problem, _problem.TimeAt(phi));
+            _sampler.Sample(anim, _problem.TimeAt(phi), _scratch);
             _overlays.Compose(_scratch);
             if (_haveEmitted)
             {
@@ -1880,19 +1256,12 @@ public sealed partial class CharacterAnimator
             _scratch.ComputeWorld(root);
             float worst = float.MinValue;
             for (int b = 0; b < _skeleton.Count; b++)
-                if (NoPenetrationConstraint.Potential(_surfaces, null, b,
+                if (NoPenetrationConstraint.Potential(_frame.Surfaces, null, b,
                         _scratch.WorldOf(b).Translation, out float pen, out _))
                     worst = MathF.Max(worst, pen);
             if (worst <= StaticSolveSlack) return;   // all rows dormant — nothing to solve
         }
-        FreezeProblem(anim, phi, phi);
-        ApplyJointBounds();
-
-        _ls.Minimize(_cadenceResiduals, _cadenceJacobian,
-                     _solveVars.AsSpan(0, n), _solveLo.AsSpan(0, n), _solveHi.AsSpan(0, n),
-                     ftol: cfg.StaticFtol, vectorize: cfg.StaticVectorize);
-        CaptureBreakdown(n);
-        _haveCorr = true;
+        SolvePose(anim, phi, phi, _frame.Solver.StaticVectorize);
     }
 
     // Reuse the LM box bounds for anatomical limits on the FINAL composed angle. This is
@@ -1923,61 +1292,20 @@ public sealed partial class CharacterAnimator
     {
         var p = _problem;
         p.Clip = clip; p.Phi = phi;
-        p.Contacts.Clear(); p.Contacts.AddRange(_contacts);
-        p.Pins.Clear();     p.Pins.AddRange(_pins);
-        p.Surfaces.Clear(); p.Surfaces.AddRange(_surfaces);
-        p.Swings.Clear();
-        for (int i = 0; i < Planner.FeetCount; i++)
-        {
-            ref readonly var pl = ref Planner.Plans[i];
-            if (_frame.Solver.SwingTargetsEnabled && pl.State == FootPlanState.Swing && pl.HasSupport)
-                p.Swings.Add((pl.Bone, pl.Target));
-        }
-
-        int surfMask = 0;
-        for (int i = 0; i < p.Surfaces.Count; i++) surfMask |= p.Surfaces[i].BoneMask;
-        int sbCount = 0;
-        if (surfMask != 0)
-            for (int b = 0; b < _skeleton.Count; b++)
-                if (((surfMask >> b) & 1) != 0) p.SurfaceBones[sbCount++] = b;
-        p.SurfaceBoneCount   = sbCount;
-        p.SurfaceBonesFrozen = true;
-
-        p.AimActive = _aimActive;
-        p.Cfg       = _frame.Solver;
+        _frame.FreezeGeometry(p, _contacts, _aimActive);
         p.EaseBase  = _easeBase;
         p.DyEmitted = _dyEmitted;
         p.DxEmitted = _dxEmitted;
 
         // Sample + compose BasePose and Root ONCE at FrozenT.
         p.FrozenT = p.TimeAt(phi);
-        AnimationSampler.SampleSmooth(clip, p.FrozenT, _kfA, _kfB, _kfC, _kfD, p.BasePose);
+        _sampler.Sample(clip, p.FrozenT, p.BasePose);
         _overlays.Compose(p.BasePose);
         EaseStretch(p.BasePose);
         p.Root = SolveForward.RootAt(p, p.FrozenT);
 
         FillSmoothTargets(clip, p.TimeAt(phiEntry));
         CaptureAimTarget();
-    }
-
-    private int ActiveIndex(int bone)
-    {
-        for (int i = 0; i < _contacts.Count; i++) if (_contacts[i].Bone == bone) return i;
-        return -1;
-    }
-
-    private float WeightOf(int bone)
-    {
-        foreach (var e in _weightBuf) if (e.bone == bone) return e.weight;
-        return 0f;
-    }
-
-    // dw/dφ companion of WeightOf — the sign tells RefreshContacts whether a contact is on
-    // the FADING side of a feather crossover (release has begun).
-    private float DWeightOf(int bone)
-    {
-        foreach (var e in _weightBuf) if (e.bone == bone) return e.dweight;
-        return 0f;
     }
 
     // --- helpers -------------------------------------------------------------
@@ -2107,7 +1435,7 @@ public sealed partial class CharacterAnimator
             entryPose = _problem.BasePose;
         else
         {
-            AnimationSampler.SampleSmooth(clip, entryT, _kfA, _kfB, _kfC, _kfD, _scratch);
+            _sampler.Sample(clip, entryT, _scratch);
             _overlays.Compose(_scratch);
             entryPose = _scratch;
         }

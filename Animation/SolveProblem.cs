@@ -5,7 +5,7 @@ using Microsoft.Xna.Framework;
 namespace MTile;
 
 // A planted contact the cadence solver pins this frame: a bone whose tip should stay at
-// Target (world). Captured when the label appears, held until it drops (CharacterAnimator.
+// Target (world). Captured when the label appears, held until it drops (GaitClip.
 // RefreshContacts owns the lifecycle; the solve sees a frozen copy in SolveProblem.Contacts).
 public struct ActiveContact
 {
@@ -36,7 +36,7 @@ public interface ISolveConstraint
 // surfaces, the aim, the config snapshot, the placement, the prior anchors) and then treated as
 // IMMUTABLE until the solve ends — purity by convention: nothing in SolveForward, SolveObjective
 // or a block writes to it. Preallocated and reused (zero per-frame allocation); the arrays
-// IsCore / LambdaSmooth / BaseBlend are animator-owned and merely referenced, on the same
+// IsCore / LambdaSmooth are animator-owned and merely referenced, on the same
 // convention (the animator recomputes them per frame, before any solve).
 //
 // The FD oracle (CharacterAnimator.MaxJacobianError) is the one deliberate exception: it shifts
@@ -53,7 +53,7 @@ public sealed class SolveProblem
     public const int MaxSurfaces = 48;  // caps the frozen face list; excess faces are dropped
                                         // (full-chain limb tips + dense stairs/tunnels + wall plane)
     // How near an upward-facing face must be to a toe to count as SUPPORTING its plant. One
-    // meaning, two users that must agree: CharacterAnimator.SnapToSupport captures the target
+    // meaning, two users that must agree: GaitClip.SnapToSupport captures the target
     // onto such a face, and NoPenetrationConstraint.SkipPair mutes its own row against the
     // same face because the contact now owns it. If they disagreed, a plant could be snapped
     // to a face that still fires a no-pen row against it, or held off a face that stays muted.

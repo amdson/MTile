@@ -134,18 +134,18 @@ public sealed partial class CharacterAnimator
         for (int b = 0; b < bones; b++) { float a = MathF.Abs(_solveVars[IdxTheta0 + b]); if (a > maxTheta) { maxTheta = a; maxThetaBone = b; } }
 
         var sb = new System.Text.StringBuilder();
-        sb.Append($"contacts={_contacts.Count} pins={_pins.Count} surfaces={_surfaces.Count}  |  ");
+        sb.Append($"contacts={_contacts.Count} pins={_frame.Pins.Count} surfaces={_frame.Surfaces.Count}  |  ");
         sb.Append($"colNorm δ={ColNorm(IdxDy),6:0.000} Δθmax={colTheMax,6:0.000}({Name(colTheBone)})  |  ");
         sb.Append($"grad δ={gradDy,7:0.000} Δθ={gradTh,7:0.000}  |  ");
         sb.Append($"solved δ={_solveVars[IdxDy],6:0.00} dx={_solveVars[IdxDx],5:0.00} |Δθ|max={maxTheta,5:0.000}({Name(maxThetaBone)})");
-        for (int i = 0; i < _pins.Count; i++)
+        for (int i = 0; i < _frame.Pins.Count; i++)
         {
-            var (bone, target) = _pins[i];
+            var (bone, target) = _frame.Pins[i];
             Vector2 tip = _eval.Pose.WorldOf(bone).Translation;
             tip.X += _solveVars[IdxDx]; tip.Y += _solveVars[IdxDy];
             sb.Append($"  | pin[{Name(bone)}] reach={(tip - target).Length(),5:0.00}px");
         }
-        if (_surfaces.Count > 0)
+        if (_frame.Surfaces.Count > 0)
         {
             // Largest residual remaining over the no-penetration rows (= worst √w·shaped potential
             // the solve couldn't push out). The rows sit right after contacts+pins in `r`.
@@ -337,9 +337,9 @@ public sealed partial class CharacterAnimator
             Clip     = _problem.Clip?.Name,
             Phase    = _problem.Phi,
             Contacts = new AnimFrameDebug.ContactDbg[_contacts.Count],
-            Pins     = new AnimFrameDebug.PinDbg[_pins.Count],
+            Pins     = new AnimFrameDebug.PinDbg[_frame.Pins.Count],
             Feet     = new AnimFrameDebug.FootDbg[Planner.FeetCount],
-            Surfaces = _surfaces.ToArray(),
+            Surfaces = _frame.Surfaces.ToArray(),
         };
         for (int i = 0; i < Planner.FeetCount; i++)
         {
@@ -351,9 +351,9 @@ public sealed partial class CharacterAnimator
         for (int i = 0; i < _contacts.Count; i++)
             d.Contacts[i] = new AnimFrameDebug.ContactDbg
             { Bone = BoneName(_contacts[i].Bone), Target = _contacts[i].Target, Weight = _contacts[i].Weight };
-        for (int i = 0; i < _pins.Count; i++)
+        for (int i = 0; i < _frame.Pins.Count; i++)
             d.Pins[i] = new AnimFrameDebug.PinDbg
-            { Bone = BoneName(_pins[i].bone), Target = _pins[i].target };
+            { Bone = BoneName(_frame.Pins[i].Bone), Target = _frame.Pins[i].Target };
 
         if (_haveCorr)
         {
