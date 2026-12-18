@@ -4,7 +4,7 @@
   //debug options: hover_targets
   //pvp: island, fractured_
   // minigame: bird_cliff
-  "Stage": "island",
+  "Stage": "bird_cliff",
   "WindowWidth": 1000,
   "WindowHeight": 900,
   "Fullscreen": true,

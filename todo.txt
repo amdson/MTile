@@ -1,3 +1,10 @@
+- restore glowing trail on mouse
+- teach bot spacing 
+- 
+
+
+- make long LMB press to release still trigger slash, even if
+
 - make birds bounce off of hit a little bit before dying, so they don't just pop out of existence 
 
 - make crouch even lower
