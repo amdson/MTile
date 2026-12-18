@@ -59,7 +59,7 @@ public class SweepCombatSpecGrabTests(ITestOutputHelper output)
     [Fact]
     public void Grab_AutoThrowsAfterActive_LaunchesAndStuns()
     {
-        int active = SweepCombatSpecFrameDataTests.Frames("GrabAction", "Active");
+        int active = SweepCombat2FrameWindowTests.Fr("GrabAction", "Active").Value;
         var s = new SweepScenario { A = GrabAt(AtB, 10, active + 60), B = Idle(AtA), Frames = active + 90 };
         var t = SweepRun.Run(s);
         int g0 = t.FirstFrame(r => r.Grabbed, false);
