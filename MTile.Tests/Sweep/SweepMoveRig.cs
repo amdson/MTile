@@ -16,6 +16,7 @@ namespace MTile.Tests.Sweep;
 //   ~  water source               T  background wood trunk (z-climbable, not collision)
 //   P  spawn column/row: the body stands on the first solid below P (or hangs in the air
 //      at P's cell centre if there is none)
+//   p  spawn in the air at this cell's centre
 //   Q  second player's spawn, same rule        anything else: empty
 // The whole piece is boxed by hardened walls/floor 3 cells thick so nothing falls out.
 //
@@ -99,6 +100,7 @@ internal sealed class SweepMoveRig
                     case 'T': EnsureChunk(chunks, x, r); chunks.EditorSetCell(x, r, TileState.Solid, TileType.Wood, TileZLayer.Background); break;
                     case '~': EnsureChunk(chunks, x, r); chunks.EditorSetFluid(x, r, Fluid.SourceCell); break;
                     case 'P': spawn = rig.SpawnAt(c, r); break;
+                    case 'p': spawn = new Vector2((c + 0.5f) * Ts, (r + 0.5f) * Ts); break;   // in the air, at the cell centre
                     case 'Q': spawn2 = rig.SpawnAt(c, r); break;
                 }
             }
@@ -198,6 +200,8 @@ internal sealed class SweepMoveRig
     // Authored-frame tile edits (break / place) mid-run.
     public void Break(int col, int row) => Sim.Chunks.BreakCell(MX(col + OffX), row + OffY);
     public void Place(int col, int row, TileType t = TileType.Stone) => Sim.Chunks.EditorSetCell(MX(col + OffX), row + OffY, TileState.Solid, t);
+    // A real sprout request (the paint/place path): the cell grows in over SproutLifetime.
+    public bool Sprout(int col, int row, TileType t = TileType.Stone) => Sim.Chunks.TryRequestTile(MX(col + OffX), row + OffY, t) != null;
     // Authored piece coordinates (without the pad) -> world cell centre, authored frame.
     public static Vector2 CellCentre(int col, int row) => new((col + OffX + 0.5f) * Ts, (row + OffY + 0.5f) * Ts);
 

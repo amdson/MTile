@@ -17,11 +17,13 @@ public class SweepMoveMirrorDiagTests(ITestOutputHelper output)
     {
         var s = r.P.CorrectorDebug;
         var sb = new StringBuilder();
-        sb.Append($"  outcome={s.LatticeOutcome} pathN={s.LatticePathCount} rows={s.ContactCount} tickDv0=({r.WX(0) * 0 + (r.Mirrored ? -s.TickDv[0].X : s.TickDv[0].X):R},{s.TickDv[0].Y:R})\n");
+        sb.Append($"  outcome={s.LatticeOutcome} pathN={s.LatticePathCount} rows={s.ContactCount} tickDv0=({(r.Mirrored ? -s.TickDv[0].X : s.TickDv[0].X) + 0f:R},{s.TickDv[0].Y + 0f:R})\n");
         for (int i = 0; i < Math.Min(s.LatticePathCount, 12); i++)
             sb.Append($"   path[{i}] ({r.WX(s.LatticePath[i].Pos.X):R},{s.LatticePath[i].Pos.Y:R})\n");
         return sb.ToString();
     }
+
+    private static int B(float v) => BitConverter.SingleToInt32Bits(v + 0f);   // -0 -> +0
 
     [Fact]
     public void Lockstep()
@@ -34,8 +36,8 @@ public class SweepMoveMirrorDiagTests(ITestOutputHelper output)
         var m = SweepMoveRig.Make(SweepMovePieces.All[piece], mirror: true);
         var sc = SweepMoveScripts.All[script];
         string Bits(SweepMoveRig r) =>
-            $"{r.P.CurrentStateName} {BitConverter.SingleToInt32Bits(r.WX(r.P.Body.Position.X))} {BitConverter.SingleToInt32Bits(r.P.Body.Position.Y)} " +
-            $"{BitConverter.SingleToInt32Bits(r.Mirrored ? -r.P.Body.Velocity.X : r.P.Body.Velocity.X)} {BitConverter.SingleToInt32Bits(r.P.Body.Velocity.Y)}";
+            $"{r.P.CurrentStateName} {B(r.WX(r.P.Body.Position.X))} {B(r.P.Body.Position.Y)} " +
+            $"{B(r.Mirrored ? -r.P.Body.Velocity.X : r.P.Body.Velocity.X)} {B(r.P.Body.Velocity.Y)}";
         var sb = new StringBuilder();
         string prevA = Corrector(a), prevM = Corrector(m);
         for (int f = 0; f < 400; f++)
