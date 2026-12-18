@@ -46,6 +46,9 @@ GROUPS = {
                "SpriteBinding","Smoothing","MotionProbe","ParkourGrip","TerrainNoPen","NoPenetration",
                "Attachment","SlashCombo","SpriteSheet","VfxCatalog","SheetAnimator","EntityArt","CurtainSim"],
  "bot":       ["BotManeuver","TwoPlayerStep"],
+ # The bug sweep (Plans/sweep/): fuzz harness, repro tests (red until their bug is fixed)
+ # and the passing invariant checks written alongside them. Everything in MTile.Tests/Sweep/.
+ "sweep":     ["Sweep"],
  "simcore": ["NetSoak","Snapshot","Rollback","InputCodec","Simulation","TwoPlayerStep","ConfigLayout","Audio",
              "TraceExport","StageSaver","Rtc","PracticeBall","TrainingStage","GauntletStage","CoopMode","CoopLegacy","DepthsStage","DepthsLayout","DepthsDeterminism","Lobby","DuelStage","IslandStage","WallDummyStage","HoverTargetStage"],
 }
