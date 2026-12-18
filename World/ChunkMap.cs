@@ -21,12 +21,11 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // parent (Solid tile *or* another sprout) to finalize before growing.
     public readonly TileSproutGraph Graph = new();
 
-    // Sparse per-cell HP. Damaged tiles have an entry until they break or get cleared.
-    public readonly TileDamage Damage = new();
+    // Per-cell HP across all 3 Z-layers, backed densely by Chunk.Damage* (journaled).
+    public readonly TileDamage Damage;
 
-    // Sparse per-cell binary "charged" flag, set by the double-RMB block-charge gesture.
-    // Cleared on break alongside Damage so a rebuilt cell starts uncharged.
-    public readonly TileCharge Charge = new();
+    // Per-cell binary "charged" flag, backed densely by Chunk.Flags (CellFlags.Charged, journaled).
+    public readonly TileCharge Charge;
 
     // Sparse per-cell spike overlay (placer's side per cell). Reinforces the cell in
     // DamageCell and drives SpikeContactSystem. Cleared on break like Charge.
@@ -100,6 +99,13 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // ── Thorn rot ── what placed thorns do to the blocks they cling to (ThornRot). Ticked in
     // TickSprouts, cleared in WriteTile/BreakCell/EditorSetCell, snapshotted.
     public readonly ThornRot Rot = new();
+    // ── Living roots ── regenerating vine overlay (LivingRootOverlay). Static infestation
+    // lives densely on Chunk.Flags/RegenType/RegenFrames (journaled); only actively broken
+    // cells sit in its sparse regen timer map. Survives BreakCell.
+    public readonly LivingRootOverlay LivingRoots;
+    // ── Destructive rot overlay ── permanent block overlay (BlockRotOverlay). Static
+    // infestation lives densely on Chunk.Flags (journaled); only active decays are sparse.
+    public readonly BlockRotOverlay RotOverlay;
 
     // Register/refresh a wave's identity from its ball. Called on every deposit;
     // direction locks on the first nonzero-velocity touch (the ball never turns).
@@ -130,7 +136,14 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // identically.
     public IChunkGenerator Generator;
 
-    public ChunkMap() => _breakCellAction = (gx, gy, z) => BreakCellAtLayer(gx, gy, z);
+    public ChunkMap()
+    {
+        Damage      = new TileDamage(this);
+        Charge      = new TileCharge(this);
+        LivingRoots = new LivingRootOverlay(this);
+        RotOverlay  = new BlockRotOverlay(this);
+        _breakCellAction = (gx, gy, z) => BreakCellAtLayer(gx, gy, z);
+    }
 
     // Destruction order of a stacked cell, top first (D1/D2): +1, then 0, then -1.
     private static readonly TileZLayer[] StackOrder =
@@ -138,6 +151,295 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
 
     private static ZTile[,] ZCells(Chunk c, TileZLayer z)
         => z == TileZLayer.Background ? c.BackTiles : c.FrontTiles;
+
+    private static float[,] DamageLayer(Chunk c, TileZLayer z) => z switch
+    {
+        TileZLayer.Background => c.DamageBack,
+        TileZLayer.Foreground => c.DamageFront,
+        _                     => c.DamageMid,
+    };
+
+    // Map-wide dense attribute totals (maintained atomically alongside per-chunk counters
+    // so Count queries and empty fast-paths are O(1) without scanning loaded chunks).
+    internal int TotalLivingRootCount { get; private set; }
+    internal int TotalRotCount        { get; private set; }
+    internal int TotalChargedCount    { get; private set; }
+    internal int TotalDamagedCount    { get; private set; }
+
+    public CellFlags GetCellFlags(int gtx, int gty)
+        => TryGet(new Point(gtx >> 4, gty >> 4), out var c) ? c.Flags[gtx & 15, gty & 15] : CellFlags.None;
+
+    internal bool SetCellFlag(int gtx, int gty, CellFlags flag)
+    {
+        var cp = new Point(gtx >> 4, gty >> 4);
+        int tx = gtx & 15, ty = gty & 15;
+        var chunk = GetOrCreateChunk(cp);
+        CellFlags old = chunk.Flags[tx, ty];
+        CellFlags next = old | flag;
+        if (next == old) return false;
+        WriteCellAttr(chunk, tx, ty, next, chunk.RegenType[tx, ty], chunk.RegenFrames[tx, ty]);
+        return true;
+    }
+
+    internal bool ClearCellFlag(int gtx, int gty, CellFlags flag)
+    {
+        if (!TryGet(new Point(gtx >> 4, gty >> 4), out var chunk)) return false;
+        int tx = gtx & 15, ty = gty & 15;
+        CellFlags old = chunk.Flags[tx, ty];
+        CellFlags next = old & ~flag;
+        if (next == old) return false;
+        WriteCellAttr(chunk, tx, ty, next, chunk.RegenType[tx, ty], chunk.RegenFrames[tx, ty]);
+        return true;
+    }
+
+    internal void SetLivingRoot(int gtx, int gty, TileType originalType, ushort regenFrames)
+    {
+        var chunk = GetOrCreateChunk(new Point(gtx >> 4, gty >> 4));
+        int tx = gtx & 15, ty = gty & 15;
+        WriteCellAttr(chunk, tx, ty, chunk.Flags[tx, ty] | CellFlags.LivingRoot, originalType, regenFrames);
+    }
+
+    internal bool ClearLivingRoot(int gtx, int gty)
+    {
+        if (!TryGet(new Point(gtx >> 4, gty >> 4), out var chunk)) return false;
+        int tx = gtx & 15, ty = gty & 15;
+        CellFlags old = chunk.Flags[tx, ty];
+        if ((old & CellFlags.LivingRoot) == 0) return false;
+        WriteCellAttr(chunk, tx, ty, old & ~CellFlags.LivingRoot, default, 0);
+        return true;
+    }
+
+    internal bool TryGetLivingRootStatic(int gtx, int gty, out TileType originalType, out ushort regenFrames)
+    {
+        if (TryGet(new Point(gtx >> 4, gty >> 4), out var chunk))
+        {
+            int tx = gtx & 15, ty = gty & 15;
+            if ((chunk.Flags[tx, ty] & CellFlags.LivingRoot) != 0)
+            {
+                originalType = chunk.RegenType[tx, ty];
+                regenFrames  = chunk.RegenFrames[tx, ty];
+                return true;
+            }
+        }
+        originalType = default;
+        regenFrames  = 0;
+        return false;
+    }
+
+    internal void ClearAllLivingRoots()
+    {
+        if (TotalLivingRootCount == 0) return;
+        foreach (var chunk in _dict.Values)
+        {
+            if (chunk.LivingRootCount == 0) continue;
+            for (int tx = 0; tx < Chunk.Size; tx++)
+                for (int ty = 0; ty < Chunk.Size; ty++)
+                    if ((chunk.Flags[tx, ty] & CellFlags.LivingRoot) != 0)
+                        WriteCellAttr(chunk, tx, ty, chunk.Flags[tx, ty] & ~CellFlags.LivingRoot, default, 0);
+        }
+    }
+
+    internal void ClearAllRot()
+    {
+        if (TotalRotCount == 0) return;
+        foreach (var chunk in _dict.Values)
+        {
+            if (chunk.RotCount == 0) continue;
+            for (int tx = 0; tx < Chunk.Size; tx++)
+                for (int ty = 0; ty < Chunk.Size; ty++)
+                    if ((chunk.Flags[tx, ty] & CellFlags.Rot) != 0)
+                        WriteCellAttr(chunk, tx, ty, chunk.Flags[tx, ty] & ~CellFlags.Rot,
+                                      chunk.RegenType[tx, ty], chunk.RegenFrames[tx, ty]);
+        }
+    }
+
+    internal float GetCellDamage(int gtx, int gty, TileZLayer z)
+    {
+        if (!TryGet(new Point(gtx >> 4, gty >> 4), out var chunk)) return 0f;
+        if (chunk.DamagedCount == 0) return 0f;
+        return DamageLayer(chunk, z)[gtx & 15, gty & 15];
+    }
+
+    internal void SetCellDamage(int gtx, int gty, TileZLayer z, float damage)
+    {
+        if (damage <= 0f) damage = 0f;
+        var cp = new Point(gtx >> 4, gty >> 4);
+        int tx = gtx & 15, ty = gty & 15;
+        if (damage == 0f)
+        {
+            if (!TryGet(cp, out var existing) || existing.DamagedCount == 0) return;
+            WriteCellDamage(existing, tx, ty, z, 0f);
+            return;
+        }
+        var chunk = GetOrCreateChunk(cp);
+        WriteCellDamage(chunk, tx, ty, z, damage);
+    }
+
+    private void ApplyFlagCountDelta(Chunk chunk, CellFlags oldF, CellFlags newF)
+    {
+        CellFlags diff = oldF ^ newF;
+        if ((diff & CellFlags.LivingRoot) != 0)
+        {
+            int d = (newF & CellFlags.LivingRoot) != 0 ? 1 : -1;
+            chunk.LivingRootCount = (ushort)(chunk.LivingRootCount + d);
+            TotalLivingRootCount += d;
+        }
+        if ((diff & CellFlags.Rot) != 0)
+        {
+            int d = (newF & CellFlags.Rot) != 0 ? 1 : -1;
+            chunk.RotCount = (ushort)(chunk.RotCount + d);
+            TotalRotCount += d;
+        }
+        if ((diff & CellFlags.Charged) != 0)
+        {
+            int d = (newF & CellFlags.Charged) != 0 ? 1 : -1;
+            chunk.ChargedCount = (ushort)(chunk.ChargedCount + d);
+            TotalChargedCount += d;
+        }
+    }
+
+    private void WriteCellAttr(Chunk chunk, int tx, int ty, CellFlags newFlags, TileType newRegenType, ushort newRegenFrames)
+    {
+        if ((newFlags & CellFlags.LivingRoot) == 0) { newRegenType = default; newRegenFrames = 0; }
+        CellFlags oldFlags = chunk.Flags[tx, ty];
+        TileType  oldType  = chunk.RegenType[tx, ty];
+        ushort    oldRegen = chunk.RegenFrames[tx, ty];
+        if (oldFlags == newFlags && oldType == newRegenType && oldRegen == newRegenFrames) return;
+
+        _journal.RecordCellAttrWrite(chunk.ChunkPos, tx, ty, oldFlags, oldType, oldRegen);
+        TerrainHash ^= CellAttrHash(chunk.ChunkPos, tx, ty, oldFlags, oldType, oldRegen);
+        chunk.Flags[tx, ty]       = newFlags;
+        chunk.RegenType[tx, ty]   = newRegenType;
+        chunk.RegenFrames[tx, ty] = newRegenFrames;
+        ApplyFlagCountDelta(chunk, oldFlags, newFlags);
+        TerrainHash ^= CellAttrHash(chunk.ChunkPos, tx, ty, newFlags, newRegenType, newRegenFrames);
+    }
+
+    private void WriteCellDamage(Chunk chunk, int tx, int ty, TileZLayer z, float newDamage)
+    {
+        if (newDamage <= 0f) newDamage = 0f;
+        var arr = DamageLayer(chunk, z);
+        float oldDamage = arr[tx, ty];
+        if (BitConverter.SingleToInt32Bits(oldDamage) == BitConverter.SingleToInt32Bits(newDamage)) return;
+
+        _journal.RecordDamageWrite(chunk.ChunkPos, tx, ty, z, oldDamage);
+        TerrainHash ^= CellDamageHash(chunk.ChunkPos, tx, ty, z, oldDamage);
+        arr[tx, ty] = newDamage;
+        bool wasPos = oldDamage > 0f, isPos = newDamage > 0f;
+        if (wasPos != isPos)
+        {
+            int d = isPos ? 1 : -1;
+            chunk.DamagedCount = (ushort)(chunk.DamagedCount + d);
+            TotalDamagedCount += d;
+        }
+        TerrainHash ^= CellDamageHash(chunk.ChunkPos, tx, ty, z, newDamage);
+    }
+
+    internal HashSet<(int gtx, int gty)> CollectFlaggedCells(CellFlags flag)
+    {
+        var result = new HashSet<(int gtx, int gty)>();
+        bool wantRoot   = (flag & CellFlags.LivingRoot) != 0;
+        bool wantRot    = (flag & CellFlags.Rot) != 0;
+        bool wantCharge = (flag & CellFlags.Charged) != 0;
+        foreach (var (pos, chunk) in _dict)
+        {
+            if (wantRoot && chunk.LivingRootCount == 0 && !wantRot && !wantCharge) continue;
+            if (wantRot && chunk.RotCount == 0 && !wantRoot && !wantCharge) continue;
+            if (wantCharge && chunk.ChargedCount == 0 && !wantRoot && !wantRot) continue;
+            if (!chunk.HasAnyFlags) continue;
+            int bx = pos.X * Chunk.Size, by = pos.Y * Chunk.Size;
+            for (int tx = 0; tx < Chunk.Size; tx++)
+                for (int ty = 0; ty < Chunk.Size; ty++)
+                    if ((chunk.Flags[tx, ty] & flag) == flag)
+                        result.Add((bx + tx, by + ty));
+        }
+        return result;
+    }
+
+    internal Dictionary<(int gtx, int gty), LivingRootCell> CollectLivingRoots(Dictionary<(int gtx, int gty), int> broken)
+    {
+        var result = new Dictionary<(int gtx, int gty), LivingRootCell>(TotalLivingRootCount);
+        if (TotalLivingRootCount == 0) return result;
+        foreach (var (pos, chunk) in _dict)
+        {
+            if (chunk.LivingRootCount == 0) continue;
+            int bx = pos.X * Chunk.Size, by = pos.Y * Chunk.Size;
+            for (int tx = 0; tx < Chunk.Size; tx++)
+                for (int ty = 0; ty < Chunk.Size; ty++)
+                {
+                    if ((chunk.Flags[tx, ty] & CellFlags.LivingRoot) == 0) continue;
+                    var key = (bx + tx, by + ty);
+                    result[key] = new LivingRootCell
+                    {
+                        OriginalType = chunk.RegenType[tx, ty],
+                        RegenFrames  = chunk.RegenFrames[tx, ty],
+                        BrokenFrame  = broken.TryGetValue(key, out int bf) ? bf : -1,
+                    };
+                }
+        }
+        return result;
+    }
+
+    internal Dictionary<(int gtx, int gty, TileZLayer z), float> CollectDamagedCells()
+    {
+        var result = new Dictionary<(int gtx, int gty, TileZLayer z), float>(TotalDamagedCount);
+        if (TotalDamagedCount == 0) return result;
+        foreach (var (pos, chunk) in _dict)
+        {
+            if (chunk.DamagedCount == 0) continue;
+            int bx = pos.X * Chunk.Size, by = pos.Y * Chunk.Size;
+            for (int tx = 0; tx < Chunk.Size; tx++)
+                for (int ty = 0; ty < Chunk.Size; ty++)
+                {
+                    float dm = chunk.DamageMid[tx, ty];
+                    if (dm > 0f) result[(bx + tx, by + ty, TileZLayer.Mid)] = dm;
+                    float db = chunk.DamageBack[tx, ty];
+                    if (db > 0f) result[(bx + tx, by + ty, TileZLayer.Background)] = db;
+                    float df = chunk.DamageFront[tx, ty];
+                    if (df > 0f) result[(bx + tx, by + ty, TileZLayer.Foreground)] = df;
+                }
+        }
+        return result;
+    }
+
+    private static void RecountChunk(Chunk chunk)
+    {
+        ushort lr = 0, rot = 0, ch = 0, dmg = 0;
+        for (int tx = 0; tx < Chunk.Size; tx++)
+            for (int ty = 0; ty < Chunk.Size; ty++)
+            {
+                CellFlags f = chunk.Flags[tx, ty];
+                if (f != CellFlags.None)
+                {
+                    if ((f & CellFlags.LivingRoot) != 0) lr++;
+                    if ((f & CellFlags.Rot) != 0) rot++;
+                    if ((f & CellFlags.Charged) != 0) ch++;
+                }
+                if (chunk.DamageMid[tx, ty] > 0f) dmg++;
+                if (chunk.DamageBack[tx, ty] > 0f) dmg++;
+                if (chunk.DamageFront[tx, ty] > 0f) dmg++;
+            }
+        chunk.LivingRootCount = lr;
+        chunk.RotCount        = rot;
+        chunk.ChargedCount    = ch;
+        chunk.DamagedCount    = dmg;
+    }
+
+    private void AddChunkCounts(Chunk chunk)
+    {
+        TotalLivingRootCount += chunk.LivingRootCount;
+        TotalRotCount        += chunk.RotCount;
+        TotalChargedCount    += chunk.ChargedCount;
+        TotalDamagedCount    += chunk.DamagedCount;
+    }
+
+    private void SubtractChunkCounts(Chunk chunk)
+    {
+        TotalLivingRootCount -= chunk.LivingRootCount;
+        TotalRotCount        -= chunk.RotCount;
+        TotalChargedCount    -= chunk.ChargedCount;
+        TotalDamagedCount    -= chunk.DamagedCount;
+    }
 
     // Lazily materialize a chunk, journaling the creation so a restore can drop it.
     private Chunk GetOrCreateChunk(Point pos)
@@ -300,22 +602,67 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     private static ulong ZCellHash(Point cp, int tx, int ty, TileZLayer z, TileState state, TileType type)
         => state == TileState.Empty ? 0UL : CellHash(cp, tx, ty, state, type, 0, 0, ZSalt(z));
 
+    // Dense cell attribute hash contribution (Flags + LivingRoot RegenType/RegenFrames).
+    // Returns 0UL for default cells so untouched chunks contribute nothing.
+    private static ulong CellAttrHash(Point cp, int tx, int ty, CellFlags flags, TileType regenType, ushort regenFrames)
+    {
+        if (flags == CellFlags.None && regenType == default && regenFrames == 0) return 0UL;
+        ulong k = (ulong)(uint)cp.X * 0x9E3779B97F4A7C15UL
+                ^ (ulong)(uint)cp.Y * 0xC2B2AE3D27D4EB4FUL
+                ^ (ulong)(uint)(tx * 31 + ty) * 0x165667B19E3779F9UL
+                ^ ((ulong)(byte)flags     << 56)
+                ^ ((ulong)(byte)regenType << 48)
+                ^ ((ulong)regenFrames     << 32)
+                ^ (0xA7UL << 24);
+        k ^= k >> 33; k *= 0xFF51AFD7ED558CCDUL;
+        k ^= k >> 33; k *= 0xC4CEB9FE1A85EC53UL;
+        return k ^ (k >> 33);
+    }
+
+    // Dense tile damage hash contribution for one Z-layer. Undamaged (0f) returns 0UL.
+    private static ulong CellDamageHash(Point cp, int tx, int ty, TileZLayer z, float damage)
+    {
+        if (damage == 0f) return 0UL;
+        ulong k = (ulong)(uint)cp.X * 0x9E3779B97F4A7C15UL
+                ^ (ulong)(uint)cp.Y * 0xC2B2AE3D27D4EB4FUL
+                ^ (ulong)(uint)(tx * 31 + ty) * 0x165667B19E3779F9UL
+                ^ ((ulong)(uint)BitConverter.SingleToInt32Bits(damage) << 32)
+                ^ ZSalt(z)
+                ^ (0xC9UL << 24);
+        k ^= k >> 33; k *= 0xFF51AFD7ED558CCDUL;
+        k ^= k >> 33; k *= 0xC4CEB9FE1A85EC53UL;
+        return k ^ (k >> 33);
+    }
+
+    // Recompute dense attribute counters and TerrainHash without waking fluids (used by
+    // RestoreDense where fluid active queues were restored separately).
+    private void RecomputeTerrainHashOnly()
+    {
+        ulong h = 0;
+        TotalLivingRootCount = 0;
+        TotalRotCount        = 0;
+        TotalChargedCount    = 0;
+        TotalDamagedCount    = 0;
+        foreach (var (_, chunk) in _dict)
+        {
+            RecountChunk(chunk);
+            AddChunkCounts(chunk);
+            h ^= ChunkHash(chunk);
+        }
+        TerrainHash = h;
+    }
+
     // Seed the fingerprint from the current grid. Terrain arrives via TerrainLoader
     // writing cells directly (not through WriteTile), so without this the hash would
     // only cover EDITS — and two peers that started from different levels would agree
     // until someone dug. Called once after load; O(cells), never on the hot path.
     public void RecomputeTerrainHash()
     {
-        ulong h = 0;
+        RecomputeTerrainHashOnly();
         foreach (var (pos, chunk) in _dict)
-        {
-            // Same per-cell terms as WriteTile/WriteZTile maintain (keyed by ChunkPos).
-            h ^= ChunkHash(chunk);
             for (int tx = 0; tx < Chunk.Size; tx++)
                 for (int ty = 0; ty < Chunk.Size; ty++)
                     if (chunk.Tiles[tx, ty].Fluid != 0) Fluids.Wake(pos.X * Chunk.Size + tx, pos.Y * Chunk.Size + ty);
-        }
-        TerrainHash = h;
     }
 
     // Set when a break (or a sprout cancellation) may have stranded Pending
@@ -392,6 +739,9 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         get => _dict[pos];
         set
         {
+            if (_dict.TryGetValue(pos, out var prev)) SubtractChunkCounts(prev);
+            RecountChunk(value);
+            AddChunkCounts(value);
             _dict[pos] = value;
             _lastChunkPos = pos;
             _lastChunk = value;
@@ -432,6 +782,8 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         if (Generator == null || _dict.ContainsKey(pos)) return false;
         var chunk = GetOrCreateChunk(pos);
         Generator.Generate(chunk);
+        RecountChunk(chunk);
+        AddChunkCounts(chunk);
         TerrainHash ^= ChunkHash(chunk);
         WakeChunkFluids(chunk);
         return true;
@@ -456,6 +808,8 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     private static ulong ChunkHash(Chunk chunk)
     {
         ulong h = 0;
+        bool hasFlags  = chunk.HasAnyFlags;
+        bool hasDamage = chunk.DamagedCount > 0;
         for (int tx = 0; tx < Chunk.Size; tx++)
             for (int ty = 0; ty < Chunk.Size; ty++)
             {
@@ -465,6 +819,21 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
                 h ^= ZCellHash(chunk.ChunkPos, tx, ty, TileZLayer.Background, b.State, b.Type);
                 ref var f = ref chunk.FrontTiles[tx, ty];
                 h ^= ZCellHash(chunk.ChunkPos, tx, ty, TileZLayer.Foreground, f.State, f.Type);
+                if (hasFlags)
+                {
+                    CellFlags fl = chunk.Flags[tx, ty];
+                    if (fl != CellFlags.None)
+                        h ^= CellAttrHash(chunk.ChunkPos, tx, ty, fl, chunk.RegenType[tx, ty], chunk.RegenFrames[tx, ty]);
+                }
+                if (hasDamage)
+                {
+                    float dm = chunk.DamageMid[tx, ty];
+                    if (dm > 0f) h ^= CellDamageHash(chunk.ChunkPos, tx, ty, TileZLayer.Mid, dm);
+                    float db = chunk.DamageBack[tx, ty];
+                    if (db > 0f) h ^= CellDamageHash(chunk.ChunkPos, tx, ty, TileZLayer.Background, db);
+                    float df = chunk.DamageFront[tx, ty];
+                    if (df > 0f) h ^= CellDamageHash(chunk.ChunkPos, tx, ty, TileZLayer.Foreground, df);
+                }
             }
         return h;
     }
@@ -478,6 +847,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     {
         if (!_dict.TryGetValue(pos, out var chunk)) return;
         TerrainHash ^= ChunkHash(chunk);
+        SubtractChunkCounts(chunk);
         _dict.Remove(pos);
         if (_lastChunk != null && _lastChunkPos == pos) _lastChunk = null;
     }
@@ -1012,9 +1382,42 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
 
     // A node just became visible terrain (Sprouting): its placer owns the cell from this
     // frame. An unowned node clears any claim, so "re-placing re-stamps" holds for
-    // every placer, not just players.
+    // every placer, not just players. Also notifies BlockRotOverlay for mid-plane builds.
     private void StampPlaced(TileSproutNode n)
-        => Ownership.Stamp(n.Gtx, n.Gty, n.Layer, n.Owner, TerrainFrame);
+    {
+        Ownership.Stamp(n.Gtx, n.Gty, n.Layer, n.Owner, TerrainFrame);
+        if (n.Layer == TileZLayer.Mid)
+            RotOverlay.OnBlockPlaced(this, n.Gtx, n.Gty, TerrainFrame);
+    }
+
+    // Restore a broken living-root cell directly back to Solid with its original material.
+    // Journaled via WriteTile, cancels any conflicting sprout/pending ghost, clears
+    // transient per-cell state, and does NOT trigger RotOverlay.OnBlockPlaced because this
+    // is the host block's own regeneration rather than a foreign placed block.
+    internal void RestoreLivingRootCell(int gtx, int gty, TileType originalType)
+    {
+        var (chunkPos, tx, ty) = GlobalCellToChunkLocal(gtx, gty);
+        var chunk = GetOrCreateChunk(chunkPos);
+        ref var t = ref chunk.Tiles[tx, ty];
+        if (t.State == TileState.Sprouting && t.Sprout != null)
+            Graph.Remove(t.Sprout);
+        WriteTile(chunk, tx, ty, TileState.Solid, originalType, null);
+        Damage.Clear(gtx, gty);
+        Charge.Clear(gtx, gty);
+        Foam.Clear(gtx, gty);
+        Ownership.Clear(gtx, gty);
+        Waves.ForgetCell(gtx, gty);
+        BlockEater.Clear(gtx, gty);
+        Blight.Clear(gtx, gty);
+        Rot.Clear(gtx, gty);
+        RotOverlay.ClearDecaying(gtx, gty);
+        if (Graph.TryGet(gtx, gty, TileZLayer.Mid, out var pending))
+        {
+            Graph.Remove(pending);
+            _ghostsDirty = true;
+        }
+        NotifyTilePlaced(CellCenter(gtx, gty), originalType, TileZLayer.Mid);
+    }
 
     // Advance every Growing sprout, finalize the complete ones (cell flips to
     // Solid, sprout dropped from the graph), then promote any Pending ghost that
@@ -1053,6 +1456,10 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         Blight.Tick(this, TerrainFrame);
         // ── Thorn rot ── root, spread, eat (may break cells through DamageCell).
         Rot.Tick(this, TerrainFrame);
+        // ── Living roots ── regenerate broken living-root blocks back to Solid.
+        LivingRoots.Tick(this, TerrainFrame);
+        // ── Destructive rot overlay ── rapidly decay placed blocks touching rot-infested blocks.
+        RotOverlay.Tick(this, TerrainFrame);
         // Bleed stale partial build mass so the table stays bounded (see TileMassField).
         Mass.Tick(dt);
         // ── Fluids ── one double-buffered step every Fluids.StepFrames (World/Fluids.cs).
@@ -1527,6 +1934,9 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         BlockEater.Clear(gtx, gty);   // ── Block-eater ──
         Blight.Clear(gtx, gty);       // ── Root blight ──
         Rot.Clear(gtx, gty);          // ── Thorn rot ──
+        RotOverlay.ClearDecaying(gtx, gty);
+        // LivingRoots & RotOverlay._infested deliberately survive BreakCell.
+        LivingRoots.OnCellBroken(gtx, gty, brokenType, TerrainFrame);
         // Spikes clinging only to this cell fall with it (no refund: see TileSpikeSeeds).
         ClearOrphanedSpikesAround(gtx, gty);
         // Foam decay entry (if any) is invalidated by the break — without this,
@@ -1565,6 +1975,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         Charge.Clear(gtx, gty);
         Ownership.Clear(gtx, gty);
         Waves.ForgetCell(gtx, gty);
+        RotOverlay.ClearDecaying(gtx, gty);
         DropSupportFor(gtx, gty);
         return sproutType;
     }
@@ -1620,6 +2031,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         BlockEater.Clear(gtx, gty);   // ── Block-eater ──
         Blight.Clear(gtx, gty);       // ── Root blight ──
         Rot.Clear(gtx, gty);          // ── Thorn rot ──
+        RotOverlay.ClearDecaying(gtx, gty);
         if (state == TileState.Empty) { DropSupportFor(gtx, gty); ClearOrphanedSpikesAround(gtx, gty); }
         return true;
     }
@@ -1721,12 +2133,11 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
 
         t ^= CellF(TerrainFrame, _nextSproutOrder, SproutClock, 0x7F);
 
-        if (Damage.Damaged.Count > 0)
-            foreach (var d in Damage.Damaged) t ^= CellF(d.Key.gtx, d.Key.gty, d.Value, 0x01 ^ ZSalt(d.Key.z));
+        // Dense cell attributes (TileDamage across all 3 layers, TileCharge, LivingRoots
+        // static flags/types/durations, and RotOverlay static flags) are already folded
+        // incrementally into TerrainHash in O(1). Only sparse active side-tables remain here.
         if (Foam.Entries.Count > 0)
             foreach (var d in Foam.Entries) t ^= CellF(d.Key.gtx, d.Key.gty, d.Value, 0x02 ^ ZSalt(d.Key.z));
-        if (Charge.Cells.Count > 0)
-            foreach (var c in Charge.Cells) t ^= CellF(c.gtx, c.gty, 0f, 0x03);
         if (SpikeSeeds.Entries.Count > 0)
             foreach (var d in SpikeSeeds.Entries) t ^= CellF(d.Key.gtx, d.Key.gty, d.Value, 0x09);
         if (SpikeWear.Entries.Count > 0)
@@ -1832,6 +2243,20 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             var z = zones[i];
             t ^= CellF(z.X, z.Y, (float)(z.Width * 65536 + z.Height), 0x2C);
         }
+        if (LivingRoots.DefaultRegenFrames != LivingRootOverlay.InitialDefaultRegenFrames || LivingRoots.RawBroken.Count > 0)
+        {
+            t ^= CellF(LivingRoots.DefaultRegenFrames, LivingRoots.RawBroken.Count, 0f, 0x61);
+            foreach (var d in LivingRoots.RawBroken)
+                t ^= CellF(d.Key.gtx, d.Key.gty, 0f, 0x62 ^ ((ulong)(uint)(d.Value + 1) * 0x9E3779B1UL));
+        }
+        if (RotOverlay.DecayFrames != BlockRotOverlay.InitialDecayFrames || RotOverlay.RawDecaying.Count > 0)
+        {
+            t ^= CellF(RotOverlay.DecayFrames, RotOverlay.RawDecaying.Count, 0f, 0x63);
+            foreach (var d in RotOverlay.RawDecaying)
+                t ^= CellF(d.Key.gtx, d.Key.gty, 0f,
+                           0x65 ^ ((ulong)(uint)d.Value.StartFrame << 16)
+                                ^ ((ulong)(uint)d.Value.DurationFrames * 0xC2B2AE35UL));
+        }
         return t;
     }
 
@@ -1845,8 +2270,6 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     {
         JournalMark = _journal.Mark,
         Graph       = Graph.Capture(),
-        Damage      = Damage.Capture(),
-        Charge      = Charge.Capture(),
         SpikeSeeds  = SpikeSeeds.Capture(),
         SpikeWear   = SpikeWear.Capture(),
         Crystals    = Crystals.Capture(),
@@ -1859,7 +2282,10 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         BlockEater  = BlockEater.Capture(),   // ── Block-eater ──
         Rot         = Rot.Capture(),          // ── Thorn rot ──
         Blight      = Blight.Capture(),       // ── Root blight ──
-        FluidActive = Fluids.Capture(),
+        LivingRoots = LivingRoots.Capture(),  // ── Living root active regen timers ──
+        RotOverlay  = RotOverlay.Capture(),   // ── Destructive rot active decays ──
+        FluidActive     = Fluids.Capture(),
+        LavaFluidActive = Fluids.CaptureLava(),
         SproutClock = SproutClock,
         TerrainFrame = TerrainFrame,
         NextSproutOrder = _nextSproutOrder,
@@ -1867,14 +2293,13 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
 
     public void RestoreTerrain(TerrainSnapshot s)
     {
-        // 1. Roll the dense grid back by undoing journaled writes/creations past the
-        //    mark. RevertTile clears Sprout refs (re-linked in step 3).
-        _journal.RewindTo(s.JournalMark, RevertTile, DropChunk);
+        // 1. Roll the dense grid + dense cell attributes (Flags, RegenType, RegenFrames,
+        //    per-layer Damage) back by undoing journaled writes/creations past the mark.
+        //    RevertTile clears Sprout refs (re-linked in step 3).
+        _journal.RewindTo(s.JournalMark, RevertTile, RevertCellAttr, RevertDamage, DropChunk);
 
-        // 2. Restore the sparse structures by value.
+        // 2. Restore the sparse ephemeral structures by value.
         Graph.Restore(s.Graph);
-        Damage.Restore(s.Damage);
-        Charge.Restore(s.Charge);
         SpikeSeeds.Restore(s.SpikeSeeds);
         SpikeWear.Restore(s.SpikeWear);
         Crystals.Restore(s.Crystals);
@@ -1886,7 +2311,10 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         BlockEater.Restore(s.BlockEater);     // ── Block-eater ──
         Rot.Restore(s.Rot);                   // ── Thorn rot ──
         Blight.Restore(s.Blight);             // ── Root blight ──
-        Fluids.Restore(s.FluidActive);   // after the rewind: reverted writes must not leave wakes behind
+        LivingRoots.Restore(s.LivingRoots);   // ── Living root active regen timers ──
+        RotOverlay.Restore(s.RotOverlay);     // ── Destructive rot active decays ──
+        Fluids.Restore(s.FluidActive);        // after the rewind: reverted writes must not leave wakes behind
+        Fluids.RestoreLava(s.LavaFluidActive);
         SproutClock = s.SproutClock;
         TerrainFrame = s.TerrainFrame;
         _nextSproutOrder = s.NextSproutOrder;
@@ -1927,6 +2355,37 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         TerrainHash ^= CellHash(chunkPos, tx, ty, prevState, prevType, prevTeam, prevFluid);
     }
 
+    private void RevertCellAttr(Point chunkPos, int tx, int ty, CellFlags prevFlags, TileType prevRegenType, ushort prevRegenFrames)
+    {
+        if (!_dict.TryGetValue(chunkPos, out var chunk)) return;
+        CellFlags curFlags = chunk.Flags[tx, ty];
+        TileType  curType  = chunk.RegenType[tx, ty];
+        ushort    curRegen = chunk.RegenFrames[tx, ty];
+        TerrainHash ^= CellAttrHash(chunkPos, tx, ty, curFlags, curType, curRegen);
+        chunk.Flags[tx, ty]       = prevFlags;
+        chunk.RegenType[tx, ty]   = prevRegenType;
+        chunk.RegenFrames[tx, ty] = prevRegenFrames;
+        ApplyFlagCountDelta(chunk, curFlags, prevFlags);
+        TerrainHash ^= CellAttrHash(chunkPos, tx, ty, prevFlags, prevRegenType, prevRegenFrames);
+    }
+
+    private void RevertDamage(Point chunkPos, int tx, int ty, TileZLayer layer, float prevDamage)
+    {
+        if (!_dict.TryGetValue(chunkPos, out var chunk)) return;
+        var arr = DamageLayer(chunk, layer);
+        float cur = arr[tx, ty];
+        TerrainHash ^= CellDamageHash(chunkPos, tx, ty, layer, cur);
+        arr[tx, ty] = prevDamage;
+        bool wasPos = cur > 0f, isPos = prevDamage > 0f;
+        if (wasPos != isPos)
+        {
+            int d = isPos ? 1 : -1;
+            chunk.DamagedCount = (ushort)(chunk.DamagedCount + d);
+            TotalDamagedCount += d;
+        }
+        TerrainHash ^= CellDamageHash(chunkPos, tx, ty, layer, prevDamage);
+    }
+
     // ── Full dense capture (in-game recorder) ───────────────────────────────────
     // The journal-based snapshot above can't support free back-and-forth scrubbing
     // (RewindTo truncates history), so the recorder captures the whole dense grid each
@@ -1938,7 +2397,8 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         int idx = 0;
         foreach (var kv in _dict)
         {
-            var tiles = kv.Value.Tiles;
+            var chunk = kv.Value;
+            var tiles = chunk.Tiles;
             var state = new TileState[Chunk.Size * Chunk.Size];
             var type  = new TileType[Chunk.Size * Chunk.Size];
             var team  = new byte[Chunk.Size * Chunk.Size];
@@ -1954,11 +2414,57 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
                         (fluid ??= new byte[Chunk.Size * Chunk.Size])[i] = tiles[tx, ty].Fluid;
                 }
             var cc = new DenseTerrainCapture.ChunkCells { Pos = kv.Key, State = state, Type = type, Team = team, Fluid = fluid };
-            CaptureZLayer(kv.Value.BackTiles,  out cc.BackState,  out cc.BackType);
-            CaptureZLayer(kv.Value.FrontTiles, out cc.FrontState, out cc.FrontType);
+            CaptureZLayer(chunk.BackTiles,  out cc.BackState,  out cc.BackType);
+            CaptureZLayer(chunk.FrontTiles, out cc.FrontState, out cc.FrontType);
+            if (chunk.HasAnyFlags)
+            {
+                cc.Flags = new CellFlags[Chunk.Size * Chunk.Size];
+                if (chunk.LivingRootCount > 0)
+                {
+                    cc.RegenType   = new TileType[Chunk.Size * Chunk.Size];
+                    cc.RegenFrames = new ushort[Chunk.Size * Chunk.Size];
+                }
+                for (int tx = 0; tx < Chunk.Size; tx++)
+                    for (int ty = 0; ty < Chunk.Size; ty++)
+                    {
+                        int i = tx * Chunk.Size + ty;
+                        cc.Flags[i] = chunk.Flags[tx, ty];
+                        if (cc.RegenType != null)
+                        {
+                            cc.RegenType[i]   = chunk.RegenType[tx, ty];
+                            cc.RegenFrames[i] = chunk.RegenFrames[tx, ty];
+                        }
+                    }
+            }
+            if (chunk.DamagedCount > 0)
+            {
+                cc.DamageMid   = CaptureDamageLayer(chunk.DamageMid);
+                cc.DamageBack  = CaptureDamageLayer(chunk.DamageBack);
+                cc.DamageFront = CaptureDamageLayer(chunk.DamageFront);
+            }
             chunks[idx++] = cc;
         }
         return new DenseTerrainCapture { Chunks = chunks };
+    }
+
+    private static float[] CaptureDamageLayer(float[,] layer)
+    {
+        float[] dst = null;
+        for (int tx = 0; tx < Chunk.Size; tx++)
+            for (int ty = 0; ty < Chunk.Size; ty++)
+            {
+                float v = layer[tx, ty];
+                if (v <= 0f) continue;
+                (dst ??= new float[Chunk.Size * Chunk.Size])[tx * Chunk.Size + ty] = v;
+            }
+        return dst;
+    }
+
+    private static void RestoreDamageLayer(float[,] layer, float[] src)
+    {
+        for (int tx = 0; tx < Chunk.Size; tx++)
+            for (int ty = 0; ty < Chunk.Size; ty++)
+                layer[tx, ty] = src?[tx * Chunk.Size + ty] ?? 0f;
     }
 
     // Both arrays stay null when the layer is empty (an Empty cell is all-default).
@@ -2024,7 +2530,21 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
                 }
             RestoreZLayer(chunk.BackTiles,  cc.BackState,  cc.BackType);
             RestoreZLayer(chunk.FrontTiles, cc.FrontState, cc.FrontType);
+            for (int tx = 0; tx < Chunk.Size; tx++)
+                for (int ty = 0; ty < Chunk.Size; ty++)
+                {
+                    int i = tx * Chunk.Size + ty;
+                    chunk.Flags[tx, ty]       = cc.Flags?[i] ?? CellFlags.None;
+                    chunk.RegenType[tx, ty]   = cc.RegenType?[i] ?? default;
+                    chunk.RegenFrames[tx, ty] = cc.RegenFrames?[i] ?? 0;
+                }
+            RestoreDamageLayer(chunk.DamageMid,   cc.DamageMid);
+            RestoreDamageLayer(chunk.DamageBack,  cc.DamageBack);
+            RestoreDamageLayer(chunk.DamageFront, cc.DamageFront);
         }
+
+        // Recount dense chunk + map totals and refresh TerrainHash without waking fluids.
+        RecomputeTerrainHashOnly();
 
         // Re-link tile→sprout refs from the restored graph (same as RestoreTerrain step 3).
         foreach (var n in Graph.Growing)

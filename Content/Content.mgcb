@@ -65,6 +65,24 @@
 /processorParam:Quality=Best
 /build:../Assets/Sounds/ambient_wind_01.ogg;Sounds/ambient_wind_01.xnb
 
+#begin ../Assets/Sounds/bird_caw_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/bird_caw_01.ogg;Sounds/bird_caw_01.xnb
+
+#begin ../Assets/Sounds/bird_caw_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/bird_caw_02.ogg;Sounds/bird_caw_02.xnb
+
+#begin ../Assets/Sounds/bird_caw_03.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/bird_caw_03.ogg;Sounds/bird_caw_03.xnb
+
 #begin ../Assets/Sounds/burst_01.ogg
 /importer:OggImporter
 /processor:SoundEffectProcessor

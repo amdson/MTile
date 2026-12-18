@@ -82,6 +82,7 @@ public enum SoundKind
     TutorialDoor,    // TutorialDoor latched open
     TutorialCrystal, // TutorialCrystal lit
     EnemyDeath,      // EnemyEntity defeated
+    BirdCaw,         // DiveBird entering dive-windup telegraph (stop + flap up + caw)
 
     // Shield & plant cues.
     GuardRaise,      // GuardAction stance up
@@ -168,7 +169,8 @@ public static class SoundKinds
     public static int MaxPerFrame(SoundKind k) => k switch
     {
         SoundKind.TileBreak or SoundKind.TilePlace
-            or SoundKind.ThornGrow or SoundKind.ThornCrumble => 1,
+            or SoundKind.ThornGrow or SoundKind.ThornCrumble
+            or SoundKind.BirdCaw => 1,
         SoundKind.HitConnect or SoundKind.Footstep or SoundKind.ShotBurst => 2,
         _ => 3,
     };

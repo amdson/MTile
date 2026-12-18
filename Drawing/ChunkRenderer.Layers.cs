@@ -78,8 +78,12 @@ public sealed partial class ChunkRenderer
         return z == TileZLayer.Background ? TerrainLayerLook.BackTint(c) : c;
     }
 
-    private float LayerDamage(ChunkMap chunks, int gtx, int gty, TileType type, TileZLayer z)
-        => MathF.Min(chunks.Damage.Get(gtx, gty, z) / chunks.MaxHPFor(gtx, gty, type, z), 1f);
+    private float LayerDamage(Chunk chunk, ChunkMap chunks, int tx, int ty, int gtx, int gty, TileType type, TileZLayer z)
+    {
+        if (chunk.DamagedCount == 0) return 0f;
+        float raw = z == TileZLayer.Background ? chunk.DamageBack[tx, ty] : chunk.DamageFront[tx, ty];
+        return raw > 0f ? MathF.Min(raw / chunks.MaxHPFor(gtx, gty, type, z), 1f) : 0f;
+    }
 
     private void DrawLayerInkFills(Chunk chunk, ChunkMap chunks, TileZLayer z)
     {
@@ -97,7 +101,7 @@ public sealed partial class ChunkRenderer
                 bool painted = Painted(type);
                 float shade = _light.LayerShadeAt(gtx, gty);
                 float bright = TileVariation.Brightness(type, gtx, gty) * shade;
-                float dmg = LayerDamage(chunks, gtx, gty, type, z);
+                float dmg = LayerDamage(chunk, chunks, tx, ty, gtx, gty, type, z);
                 // A painted material carries its own colour (and a leaf its own alpha), so
                 // its tint is brightness only; a flat one is the neutral wash tinted.
                 Color lit = painted ? Scale(Color.White, back ? bright * TerrainLayerLook.BackBrightness : bright)
@@ -224,7 +228,7 @@ public sealed partial class ChunkRenderer
                 var baseColor = TilePalette.BaseColor(type);
                 var lit = Scale(baseColor, TileVariation.Brightness(type, gtx, gty) * _light.LayerShadeAt(gtx, gty));
                 if (!front) lit = TerrainLayerLook.BackTint(lit);
-                _tileColor[i] = TerrainLayerLook.Fill(lit, LayerDamage(chunks, gtx, gty, type, z), DamageDarkness, z, ownAlpha: false);
+                _tileColor[i] = TerrainLayerLook.Fill(lit, LayerDamage(chunk, chunks, tx, ty, gtx, gty, type, z), DamageDarkness, z, ownAlpha: false);
                 int flags = LayerEdgeFlags(_light, gtx, gty, z);
                 _tileFlags[i] = (byte)(flags | 128);
 

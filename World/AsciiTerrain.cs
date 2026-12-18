@@ -7,7 +7,7 @@ namespace MTile;
 // Builds a ChunkMap from a multi-line ASCII string. Lives in the library (not the
 // test project) so the fighter arena and the forge CLI can build terrain from it;
 // MTile.Tests.Sim.SimTerrain delegates here.
-// 'X' = solid tile, '~' = water source, any other printable character = empty.
+// 'X' = solid tile, '~' = water source, '%' = lava source, any other printable character = empty.
 // Each character is one tile (16×16 px). Leading whitespace is stripped.
 // originTileX/Y are the absolute tile coordinates of the top-left ASCII character.
 public static class AsciiTerrain
@@ -24,7 +24,8 @@ public static class AsciiTerrain
             {
                 bool solid = line[col] == 'X' || line[col] == 'x';
                 bool water = line[col] == '~';
-                if (!solid && !water) continue;
+                bool lava  = line[col] == '%';
+                if (!solid && !water && !lava) continue;
 
                 // Absolute tile coordinate
                 int tx = originTileX + col;
@@ -47,7 +48,7 @@ public static class AsciiTerrain
                 if (solid) chunk.Tiles[ltx, lty].IsSolid = true;
                 else
                 {
-                    chunk.Tiles[ltx, lty].Fluid = Fluid.SourceCell;
+                    chunk.Tiles[ltx, lty].Fluid = lava ? Fluid.LavaSourceCell : Fluid.SourceCell;
                     chunks.Fluids.WakeSlope(tx, ty);
                 }
             }

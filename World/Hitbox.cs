@@ -225,6 +225,18 @@ public readonly struct Hitbox
     public readonly StickPhase  Stick;
     public readonly Vector2     CarryVelocity;     // world velocity of the thing the victim is stuck to
 
+    // Post-throw self-harm override: when non-None, CombatSystem allows this hitbox (and
+    // sensor) to connect against the hurtbox whose Target == SelfHarmTarget even when
+    // Owner matches or Coop is enabled. Used by LobbedAreaProjectile once a thrown clod
+    // has cleared its thrower following the initial throw, while keeping Faction intact
+    // for mound ownership, plants, co-op teammate immunity, and bot sensing.
+    public readonly EntityId    SelfHarmTarget;
+
+    // Instant-death hit override (e.g. explosive bird_cliff DiveBirds). Keeps BodyDamage
+    // low enough that a timed Blade slash still beats it in ResolveClanks, while an
+    // unblocked contact kills the player outright with no knockback.
+    public readonly bool        InstantKill;
+
     // Input cheat-sheet (details on the fields above):
     //   Identity   region (broad AABB) · hitId (dedupe key) · owner/source · targets
     //              · shape/shapePos/shapeRotation (optional narrow-phase polygon)
@@ -248,6 +260,7 @@ public readonly struct Hitbox
     //   Sensor     sensor (report first contact to Source, no effects) · sweep (this frame's travel)
     //   Sticky     stick (None / Hold = carry what it hit / Release = let go, as a throw)
     //              · carryVelocity (what a stuck victim is driven toward)
+    //   Self-harm  selfHarmTarget (EntityId.None = off; bypasses same-faction/co-op for that target)
     public Hitbox(BoundingBox region, int hitId, float damage,
                   Vector2 knockbackImpulse, Faction owner, EntityId source,
                   Color? debugColor = null, HitTargets targets = HitTargets.All,
@@ -275,8 +288,12 @@ public readonly struct Hitbox
                   bool sensor = false,
                   bool sweetSpot = false,
                   StickPhase stick = StickPhase.None,
-                  Vector2 carryVelocity = default)
+                  Vector2 carryVelocity = default,
+                  EntityId selfHarmTarget = default,
+                  bool instantKill = false)
     {
+        InstantKill          = instantKill;
+        SelfHarmTarget       = selfHarmTarget;
         Stick                = stick;
         CarryVelocity        = carryVelocity;
         SweetSpot            = sweetSpot;

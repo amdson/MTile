@@ -3,11 +3,12 @@ using Microsoft.Xna.Framework;
 
 namespace MTile;
 
-// Plain-data capture of the terrain's *sparse* state plus a mark into the dense-grid
-// journal (roadmap goal 6). The dense tile arrays themselves are NOT copied here —
-// they're rolled back via TerrainJournal.RewindTo(JournalMark). Everything else (the
-// sprout graph, per-cell HP, foam timers, impact accumulator) is small and mutates
-// every frame, so it's snapshotted by value.
+// Plain-data capture of the terrain's *sparse* ephemeral state plus a mark into the
+// dense-grid journal (roadmap goal 6). Dense tile arrays and dense per-chunk attributes
+// (CellFlags: Charged/LivingRoot/Rot, RegenType/RegenFrames, and per-layer TileDamage)
+// are NOT copied here — they roll back via TerrainJournal.RewindTo(JournalMark).
+// Only small ephemeral active sets (sprout graph, active broken living-root timers,
+// active rot decays, foam timers, fluid active queues, etc.) are value-snapshotted.
 //
 // Caveat: JournalMark is meaningful only against the ChunkMap it was captured from
 // (deltas are relative to that instance's grid). Restoring a terrain snapshot onto a
@@ -18,8 +19,6 @@ public sealed class TerrainSnapshot
 {
     public int JournalMark;
     public SproutGraphData Graph;
-    public Dictionary<(int gtx, int gty, TileZLayer z), float> Damage;
-    public HashSet<(int gtx, int gty)>           Charge;
     public Dictionary<(int gtx, int gty), int>   SpikeSeeds;   // cell → seeded TerrainFrame
     public Dictionary<(int gtx, int gty), TileSpikeWear.Entry> SpikeWear;   // cell → attack wear
     public CrystalWaveField.Data Crystals;
@@ -36,7 +35,11 @@ public sealed class TerrainSnapshot
     public ThornRot.Data Rot;
     // ── Root blight ── zones + doomed cells
     public RootBlight.Data Blight;
-    public (int gtx, int gty)[] FluidActive;   // cells awaiting a fluid re-evaluation (World/Fluids.cs)
+    // ── Living root & destructive rot overlays ──
+    public LivingRootOverlay.Data LivingRoots;
+    public BlockRotOverlay.Data   RotOverlay;
+    public (int gtx, int gty)[] FluidActive;       // water cells awaiting re-evaluation (World/Fluids.cs)
+    public (int gtx, int gty)[] LavaFluidActive;   // lava cells awaiting re-evaluation (World/Fluids.cs)
     public float SproutClock;
     public int   TerrainFrame;
     public int   NextSproutOrder;

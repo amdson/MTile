@@ -12,8 +12,9 @@ public struct OverlayRequest
     public string            Key;
     public AnimationDocument Clip;
     public float             Tau;
-    public OverlayRequest(string key, AnimationDocument clip, float tau)
-    { Key = key; Clip = clip; Tau = tau; }
+    public bool              LowPriority;
+    public OverlayRequest(string key, AnimationDocument clip, float tau, bool lowPriority = false)
+    { Key = key; Clip = clip; Tau = tau; LowPriority = lowPriority; }
 }
 
 // The overlay compositor: an ordered stack of crossfading motion layers painted over the
@@ -34,22 +35,25 @@ public sealed class OverlayStack
     // Asymmetric on purpose: GroundSlash1 lasts ~0.14s, so the overlay must register almost
     // immediately; the slow ease-out keeps the arm raised across the brief ReadyAction gaps
     // between combo hits instead of dipping back to the walk pose.
-    private const float EaseIn    = 25f;   // 1/s — weight rise rate while a clip is bound
-    private const float EaseOut   = 8f;    // 1/s — weight release rate while fading
-    private const int   SlotCount = 3;     // Action (0) + two movement overlays
-    private const float WeightEps = 0.02f; // snap invisible <2% fade tails cleanly to 0 (~0.5s)
+    private const float EaseIn             = 25f;   // 1/s — weight rise rate while a clip is bound
+    private const float EaseOut            = 8f;    // 1/s — weight release rate while fading
+    private const float LowPriorityEaseIn  = 14f;   // 1/s — fluid raise for ambient/build overlays
+    private const float LowPriorityEaseOut = 18f;   // 1/s — prompt yield when higher-priority motion enters
+    private const int   SlotCount          = 3;     // Action (0) + two movement/background overlays
+    private const float WeightEps          = 0.02f; // snap invisible <2% fade tails cleanly to 0 (~0.5s)
 
     private sealed class Slot
     {
-        public string             Key;        // source id (action / request key); null = idle
-        public AnimationDocument  Clip;       // target clip this frame; null = idle / fading out
-        public bool[]             Mask;       // Region bone mask (held through the fade-out)
-        public float              OffWeight;  // Clip.OffRegionWeight for bones outside Mask (0 = hard mask)
-        public float              Weight;     // eased opacity 0..1
+        public string             Key;         // source id (action / request key); null = idle
+        public AnimationDocument  Clip;        // target clip this frame; null = idle / fading out
+        public bool[]             Mask;        // Region bone mask (held through the fade-out)
+        public float              OffWeight;   // Clip.OffRegionWeight for bones outside Mask (0 = hard mask)
+        public float              Weight;      // eased opacity 0..1
         public float              Tau;
-        public bool               Active;     // composed this frame (Weight>eps && Mask!=null)
-        public readonly SkeletonPose Pose;    // last-sampled overlay pose (persisted for the fade-out)
-        public readonly float[]   BoneWeight; // per-bone opacity ((Mask?1:OffWeight)*Weight) — compose scratch
+        public bool               LowPriority; // ambient/build layer: prefers back-most slot & yields promptly
+        public bool               Active;      // composed this frame (Weight>eps && Mask!=null)
+        public readonly SkeletonPose Pose;     // last-sampled overlay pose (persisted for the fade-out)
+        public readonly float[]   BoneWeight;  // per-bone opacity ((Mask?1:OffWeight)*Weight) — compose scratch
         public Slot(Skeleton rig) { Pose = rig.CreatePose(); BoneWeight = new float[rig.Count]; }
     }
 
@@ -58,6 +62,7 @@ public sealed class OverlayStack
     private readonly Slot[]   _slots;
     private readonly float[]  _baseBlend;                      // per-bone Π(1−w) over the active slots
     private readonly bool[]   _claimed = new bool[SlotCount];  // request→slot assignment scratch
+    private readonly int[]    _slotReq = new int[SlotCount];   // slot→request index scratch (-1 = unbound)
     private readonly SkeletonPose _kfA, _kfB, _kfC, _kfD;      // sampling scratch (C1 keyframe quad)
 
     public OverlayStack(Skeleton rig, bool[][] regionMasks)
@@ -108,6 +113,24 @@ public sealed class OverlayStack
     }
 
     public bool    AnyActive { get; private set; }   // any slot composed this frame
+
+    internal bool IsKeyBound(string key)
+    {
+        if (string.IsNullOrEmpty(key)) return false;
+        for (int si = 1; si < _slots.Length; si++)
+            if (_slots[si].Clip != null && string.Equals(_slots[si].Key, key, StringComparison.Ordinal))
+                return true;
+        return false;
+    }
+
+    internal float KeyWeight(string key)
+    {
+        if (string.IsNullOrEmpty(key)) return 0f;
+        for (int si = 1; si < _slots.Length; si++)
+            if (string.Equals(_slots[si].Key, key, StringComparison.Ordinal))
+                return _slots[si].Weight;
+        return 0f;
+    }
     // Per-bone Π(1−w): the base layer's surviving coefficient under the active overlays. The
     // cadence Jacobian's Δφ channel is scaled by this (advancing the phase only moves the base
     // layer; an overlay at opacity w absorbs fraction w of that motion). The array identity is
@@ -121,29 +144,52 @@ public sealed class OverlayStack
     public void Update(string actionKey, AnimationDocument actionClip, float actionTau,
                        List<OverlayRequest> requests, float dt)
     {
-        Bind(_slots[0], actionKey, actionClip);
+        Bind(_slots[0], actionKey, actionClip, lowPriority: false);
         Ease(_slots[0], actionClip, actionTau, dt);
 
         Array.Clear(_claimed, 0, _claimed.Length);
+        for (int si = 1; si < _slots.Length; si++) _slotReq[si] = -1;
+        int reqCount = Math.Min(requests.Count, _claimed.Length);
+
+        // Pass 1: keep in-progress slots bound to their existing key so weight stays continuous.
         for (int si = 1; si < _slots.Length; si++)
         {
-            int req = -1;
-            // prefer the request already on this slot (key match) to keep the weight continuous
-            for (int k = 0; k < requests.Count && k < _claimed.Length; k++)
+            for (int k = 0; k < reqCount; k++)
                 if (!_claimed[k] && string.Equals(requests[k].Key, _slots[si].Key, StringComparison.Ordinal))
-                { req = k; break; }
-            if (req < 0 && _slots[si].Weight <= WeightEps)   // else adopt a new request on an idle slot
-                for (int k = 0; k < requests.Count && k < _claimed.Length; k++)
-                    if (!_claimed[k]) { req = k; break; }
+                { _slotReq[si] = k; _claimed[k] = true; break; }
+        }
+
+        // Pass 2a: adopt new normal-priority movement overlays on the highest-priority idle slots (1..N-1).
+        for (int k = 0; k < reqCount; k++)
+        {
+            if (_claimed[k] || requests[k].LowPriority) continue;
+            for (int si = 1; si < _slots.Length; si++)
+                if (_slotReq[si] < 0 && _slots[si].Weight <= WeightEps)
+                { _slotReq[si] = k; _claimed[k] = true; break; }
+        }
+
+        // Pass 2b: adopt new low-priority overlays (e.g. ambient build poses) on the back-most idle
+        // slots (N-1..1), so any higher-priority movement or action overlay paints over them.
+        for (int k = 0; k < reqCount; k++)
+        {
+            if (_claimed[k] || !requests[k].LowPriority) continue;
+            for (int si = _slots.Length - 1; si >= 1; si--)
+                if (_slotReq[si] < 0 && _slots[si].Weight <= WeightEps)
+                { _slotReq[si] = k; _claimed[k] = true; break; }
+        }
+
+        for (int si = 1; si < _slots.Length; si++)
+        {
+            int req = _slotReq[si];
             if (req >= 0)
             {
-                _claimed[req] = true;
-                Bind(_slots[si], requests[req].Key, requests[req].Clip);
-                Ease(_slots[si], requests[req].Clip, requests[req].Tau, dt);
+                var r = requests[req];
+                Bind(_slots[si], r.Key, r.Clip, r.LowPriority);
+                Ease(_slots[si], r.Clip, r.Tau, dt);
             }
             else
             {
-                Bind(_slots[si], _slots[si].Key, null);   // fade out (holds mask/pose)
+                Bind(_slots[si], _slots[si].Key, null, _slots[si].LowPriority);   // fade out (holds mask/pose)
                 Ease(_slots[si], null, 0f, dt);
             }
         }
@@ -189,15 +235,24 @@ public sealed class OverlayStack
     // Point a slot at a target overlay (key + clip). On a KEY change rebind the clip and (when
     // non-null) its Region mask; a null clip keeps the prior mask/pose so a fade-out blends away
     // from the last sample, not garbage. Weight is NOT reset → a combo rebind keeps the arm up.
-    private void Bind(Slot slot, string key, AnimationDocument clip)
+    private void Bind(Slot slot, string key, AnimationDocument clip, bool lowPriority)
     {
         if (!string.Equals(key, slot.Key, StringComparison.Ordinal))
         {
             slot.Key = key;
             slot.Clip = clip;
-            if (clip != null) { slot.Mask = _regionMasks[(int)clip.Region]; slot.OffWeight = clip.OffRegionWeight; }
+            if (clip != null)
+            {
+                slot.Mask = _regionMasks[(int)clip.Region];
+                slot.OffWeight = clip.OffRegionWeight;
+                slot.LowPriority = lowPriority;
+            }
         }
-        else slot.Clip = clip;
+        else
+        {
+            slot.Clip = clip;
+            if (clip != null) slot.LowPriority = lowPriority;
+        }
     }
 
     // Ease a slot's opacity toward 1 (clip bound) or 0 (fading), sample its pose at τ when
@@ -207,7 +262,9 @@ public sealed class OverlayStack
     {
         bool bound = clip != null;
         slot.Tau = tau;
-        float wRate = bound ? EaseIn : EaseOut;
+        float wRate = slot.LowPriority
+            ? (bound ? LowPriorityEaseIn : LowPriorityEaseOut)
+            : (bound ? EaseIn : EaseOut);
         slot.Weight += ((bound ? 1f : 0f) - slot.Weight) * (1f - MathF.Exp(-wRate * dt));
         if (bound)
             AnimationSampler.SampleSmooth(clip, tau, _kfA, _kfB, _kfC, _kfD, slot.Pose);
@@ -215,6 +272,6 @@ public sealed class OverlayStack
         if (slot.Active)
             for (int i = 0; i < _rig.Count; i++)
                 slot.BoneWeight[i] = (slot.Mask[i] ? 1f : slot.OffWeight) * slot.Weight;
-        else if (!bound) { slot.Weight = 0f; slot.Key = null; }   // snap the fade tail, free the slot
+        else if (!bound) { slot.Weight = 0f; slot.Key = null; slot.LowPriority = false; }   // snap the fade tail, free the slot
     }
 }

@@ -77,6 +77,7 @@ public sealed class GameAudio
     private readonly Dictionary<EntityId, int>     _crystalClankFlash = new();
     private readonly Dictionary<EntityId, bool>    _siegeFired        = new();
     private readonly Dictionary<EntityId, int>     _snapperPhase      = new();
+    private readonly Dictionary<EntityId, byte>    _diveBirdMode      = new();
     private readonly HashSet<EntityId>             _liveEntities      = new();
     private readonly List<EntityId>                _staleEntities     = new();
     private int _lastThornPatches = -1;
@@ -145,6 +146,7 @@ public sealed class GameAudio
         _crystalClankFlash.Clear();
         _siegeFired.Clear();
         _snapperPhase.Clear();
+        _diveBirdMode.Clear();
         _liveEntities.Clear();
         _staleEntities.Clear();
         _lastThornPatches = -1;
@@ -1207,6 +1209,21 @@ public sealed class GameAudio
                     }
                     _snapperPhase[snapper.Id] = phase;
                 }
+            }
+            else if (e is DiveBirdEnemy diveBird && !diveBird.IsDead)
+            {
+                byte mode = (byte)diveBird.Mode;
+                bool wasWindup = _diveBirdMode.TryGetValue(diveBird.Id, out byte prevMode)
+                              && prevMode == (byte)DiveBirdMode.Windup;
+                if (mode == (byte)DiveBirdMode.Windup && !wasWindup)
+                {
+                    _mixer.Fire(new SoundId(SoundKind.BirdCaw, diveBird.Id.Index, sim.Frame),
+                                simFrame: sim.Frame,
+                                gain:     0.86f,
+                                pitch:    Jitter(diveBird.Id.Index * 11 + sim.Frame),
+                                pos:      diveBird.Body.Position);
+                }
+                _diveBirdMode[diveBird.Id] = mode;
             }
             else if (e is SpitProjectile spit)
             {

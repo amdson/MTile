@@ -94,6 +94,9 @@ public class Entity : IHittable
     private Vector2 _heldVelocity;
     // HitId of the sticky attack (Hitbox.Stick) this entity is stuck to; 0 = none.
     private int     _stuckHitId;
+    // Last Simulation.Frame this entity took a lava burn tick (World/Fluids.cs).
+    // Snapshotted via EntityData.LastLavaFrame.
+    public  int     LastLavaFrame = -1000;
 
     public bool IsDead => Health <= 0f;
 
@@ -281,6 +284,7 @@ public class Entity : IHittable
         d.HoldingBody    = _holdingBody;
         d.HeldVelocity   = _heldVelocity;
         d.StuckHitId     = _stuckHitId;
+        d.LastLavaFrame  = LastLavaFrame;
         WriteState(ref d);
         world.Get<BodyStateComp>(Id).State = BodyState.Capture(Body);
     }
@@ -303,6 +307,7 @@ public class Entity : IHittable
         _holdingBody   = d.HoldingBody;
         _heldVelocity  = d.HeldVelocity;
         _stuckHitId    = d.StuckHitId;
+        LastLavaFrame  = d.LastLavaFrame;
         ReadState(in d);
         world.Get<BodyStateComp>(Id).State.RestoreInto(Body);
     }

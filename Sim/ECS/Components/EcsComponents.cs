@@ -235,6 +235,14 @@ public struct EntityData
     public float    ChaseTime;    // ball: seconds chasing a released point (detach cap)
     public ClodShapeMask ClodShape; // ball: 16x16 post-CA shape mask derived from pulled blocks
     public float    ClodSpinAngle;// ball: deterministic roll angle (shared by sensor polygon & sprite)
+    public EntityId ThrowerId;    // ball: entity that threw it (for post-throw self-harm targeting)
+    public bool     SelfHarmArmed;// ball: true once clear of thrower following the initial throw
+
+    // Lava burn cadence cooldown for non-player entities.
+    public int      LastLavaFrame;
+
+    // Diving/flocking bird runtime state (Entities/Enemies/Types/DiveBirdEnemy.cs).
+    public DiveBirdData DiveBird;
 
     // Plants (Entities/Plants/PlantEntity.cs): every rollback-varying field of a plant,
     // in its own block rather than squatting on the projectile slots above.
@@ -243,6 +251,27 @@ public struct EntityData
     // Tutorial props (Entities/Tutorial/): every rollback-varying field of a prop. Slot
     // meanings are per kind and documented on each class.
     public TutorialData Tutorial;
+}
+
+// Rollback-snapshotted state for DiveBirdEnemy (swarming/hovering, windup, swooping dive, swatted tumble).
+public struct DiveBirdData
+{
+    public byte    Mode;            // 0=Swarm, 1=Windup, 2=Dive, 3=Swatted
+    public byte    Flags;           // bit 0 = OneHitKill, bit 1 = ExplosiveDive (bird_cliff variant)
+    public int     ModeFrames;      // frames spent in current mode
+    public int     DiveCooldown;    // frames remaining before eligible to dive again
+    public int     DiveHitId;       // HitId for the active swoop hitbox
+    public int     PatrolDir;       // -1 or +1 horizontal patrol heading
+    public float   FlapPhase;       // continuous wingbeat phase (radians)
+    public float   FlapSpeed;       // current wingbeat angular rate (rad/s)
+    public float   AltitudeOffset;  // deterministic per-bird preferred height above target
+    public float   PatrolSpan;      // deterministic per-bird horizontal patrol half-width
+    public Vector2 DiveStart;       // world position where the swoop arc began
+    public Vector2 DiveTarget;      // locked target point (nadir of swoop arc)
+    public Vector2 DiveExit;        // recovery point on the far upswing of the arc
+    public float   DiveAngle;       // chosen approach angle in radians below horizontal (0 = flat skim, up to ~0.58 rad)
+    public float   DiveArcPos;      // arc-length progress (px) along the current 3-phase swoop curve
+    public float   TumbleSpin;      // visual spin angle while swatted
 }
 
 // Everything a PlayerCharacter needs snapshotted EXCEPT its body pose (BodyStateComp)
@@ -259,6 +288,7 @@ public struct PlayerData
     public float HitInvulnRemaining;
     public int   LastCrushFrame;
     public int   LastWavePinFrame;   // wall-pin crush re-bill cooldown (PlayerCharacter)
+    public int   LastLavaFrame;      // lava burn tick cooldown (PlayerCharacter)
     // Last frame ANY HP was lost (hit or crush) — anchors the out-of-combat regen
     // delay, so it has to survive a rollback like LastCrushFrame does.
     public int   LastDamageFrame;

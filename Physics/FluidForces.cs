@@ -9,22 +9,26 @@ namespace MTile;
 // of snapping at tile boundaries.
 public readonly struct FluidSample
 {
-    public readonly float   Submersion;    // [0..1] fraction of body AABB below fluid surfaces
-    public readonly Vector2 Flow;          // area-weighted average flow direction (len <= 1)
-    public readonly float   SurfaceY;      // highest water surface Y overlapping the body (NaN if none)
-    public readonly bool    HeadSubmerged; // top quarter of the body is under water
-    public readonly bool    FeetSubmerged; // bottom quarter of the body is under water
+    public readonly float   Submersion;     // [0..1] fraction of body AABB below fluid surfaces (water + lava)
+    public readonly float   LavaSubmersion; // [0..1] fraction of body AABB specifically below lava surfaces
+    public readonly Vector2 Flow;           // area-weighted average flow direction (len <= 1)
+    public readonly float   SurfaceY;       // highest fluid surface Y overlapping the body (NaN if none)
+    public readonly bool    HeadSubmerged;  // top quarter of the body is under fluid
+    public readonly bool    FeetSubmerged;  // bottom quarter of the body is under fluid
 
     public bool InWater => Submersion > 0f;
+    public bool InLava  => LavaSubmersion > 0f;
 
     public FluidSample(float submersion, Vector2 flow, float surfaceY,
-                       bool headSubmerged, bool feetSubmerged)
+                       bool headSubmerged, bool feetSubmerged,
+                       float lavaSubmersion = 0f)
     {
-        Submersion    = submersion;
-        Flow          = flow;
-        SurfaceY      = surfaceY;
-        HeadSubmerged = headSubmerged;
-        FeetSubmerged = feetSubmerged;
+        Submersion     = submersion;
+        LavaSubmersion = lavaSubmersion;
+        Flow           = flow;
+        SurfaceY       = surfaceY;
+        HeadSubmerged  = headSubmerged;
+        FeetSubmerged  = feetSubmerged;
     }
 }
 
@@ -67,6 +71,7 @@ public static class FluidForces
         float feetY = bounds.Bottom - bh * 0.25f;
 
         float subArea = 0f;
+        float lavaArea = 0f;
         float topY = float.PositiveInfinity;
         Vector2 flowSum = Vector2.Zero;
         bool headSub = false, feetSub = false;
@@ -80,7 +85,8 @@ public static class FluidForces
 
             for (int gy = y0; gy <= y1; gy++)
             {
-                if (chunks.GetCellFluid(gx, gy) == Fluid.None) continue;
+                byte f = chunks.GetCellFluid(gx, gy);
+                if (f == Fluid.None) continue;
                 float waterTop = Fluid.SurfaceTopY(chunks, gx, gy);
                 float waterBot = (gy + 1) * T;
                 float iy0 = MathF.Max(bounds.Top, waterTop);
@@ -90,6 +96,7 @@ public static class FluidForces
 
                 float area = iw * ih;
                 subArea += area;
+                if (Fluid.IsLava(f)) lavaArea += area;
                 if (waterTop < topY) topY = waterTop;
                 flowSum += Fluid.GetFlow(chunks, gx, gy) * area;
 
@@ -104,7 +111,8 @@ public static class FluidForces
             flowSum / subArea,
             topY,
             headSub,
-            feetSub);
+            feetSub,
+            Math.Clamp(lavaArea / bodyArea, 0f, 1f));
     }
 
     public static void Apply(List<PhysicsBody> bodies, ChunkMap chunks, float dt, Vector2 gravity)

@@ -769,6 +769,23 @@ public sealed partial class CharacterAnimator
         }
         else if (!ResolveSettle(in s, out actKey, out actClip, out actTau))
             _settleClip = null;
+        // Low-priority building overlay (holding RMB: BlockPaintAction / plain BlockPlaceAction).
+        // Kept outside IsOverlayAction / Slot 0 so it never steals Slot 0 from combat actions,
+        // BlockPlaceAction.Seed, or post-attack settle tails, and never spikes UpperBodyStiffness.
+        // Yields to any Slot 0 overlay, any driver movement overlay (ClimbHands, LowRun, RunPivot,
+        // WalkPivot, LandRun, RunStart), and any non-ambient base clip (Dash, WallSlide, TrunkSlide,
+        // Hang, Swim*, Stunned, Tumble, ...).
+        bool isLowPriorityBuild = IsLowPriorityBuildAction(s.Action, s.ActionVariant);
+        AnimationDocument buildClip = null;
+        float buildTau = 0f;
+        if (isLowPriorityBuild && actClip == null && _frame.Overlays.Count == 0
+            && IsLowPriorityBuildBaseClip(clip)
+            && _actionClips.TryGetValue(s.Action, out var candidateBuildClip))
+        {
+            buildClip = candidateBuildClip;
+            buildTau  = AnimationSampler.NormalizedTime(buildClip, s.ActionTime);
+            _frame.Overlays.Add(new OverlayRequest("build:" + s.Action, buildClip, buildTau, lowPriority: true));
+        }
         UpdateStabChargeBridge(wasStandingCharge, actKey, actClip, in s, dt);
         _overlays.Update(actKey, actClip, actTau, _frame.Overlays, dt);
         if (_stabBridgeActive)
@@ -833,7 +850,10 @@ public sealed partial class CharacterAnimator
                 _surfaces.Add(s.Surfaces[i]);
         }
         _surfacesNear = s.SurfacesNear && _surfaces.Count > 0;
-        ResolveActionAim(in s, actClip, actTau);
+        AnimationDocument aimClip = actClip ?? buildClip;
+        float aimTau = actClip != null ? actTau : buildTau;
+        bool suppressBuildAim = isLowPriorityBuild && actClip == null && buildClip == null;
+        ResolveActionAim(in s, aimClip, aimTau, suppressBuildAim);
         ContributeChargeSupport(anim, hasClip, locomotion, actKey, in s);
 
         // 1.8 Assemble this frame's composite objective: the geometric core head, then any
@@ -1038,7 +1058,7 @@ public sealed partial class CharacterAnimator
         // Declarative driven bones (e.g. aim_pivot with Driver="aim" or "upright"): evaluated
         // post-emit so they track runtime parameters without smoothing lag and never leak into
         // _thetaEmitted or solver priors.
-        ClipParameterDriver.ApplyDrivenBones(_pose, ResolveDrivenAim(in s), _displayFacing);
+        ClipParameterDriver.ApplyDrivenBones(_pose, suppressBuildAim ? null : ResolveDrivenAim(in s), _displayFacing);
 
         _history.EndFrame(in s);
     }
@@ -1112,6 +1132,10 @@ public sealed partial class CharacterAnimator
     internal bool  StabBridgeActive  => _stabBridgeActive;
     internal int   ChargeSupportBone => _chargeSupportBone;
     internal float ChargeSupportFloorY => _chargeSupportFloorY;
+    internal bool  BuildOverlayBound => _overlays.IsKeyBound("build:BlockPaintAction")
+                                     || _overlays.IsKeyBound("build:BlockPlaceAction");
+    internal float BuildOverlayWeight => MathF.Max(_overlays.KeyWeight("build:BlockPaintAction"),
+                                                   _overlays.KeyWeight("build:BlockPlaceAction"));
 
     // The clip's bundled center-of-mass reference point (the "com" Point addition),
     // in rig-local space, sampled at the pose drawn this frame. This is the anchor a
@@ -1454,8 +1478,21 @@ public sealed partial class CharacterAnimator
         => !string.IsNullOrEmpty(action)
            && action != "None" && action != "NullAction"
            && action != "ReadyAction" && action != "RecoveryAction"
-           // Near-instant terrain gestures: no pose of their own, the movement stays on screen.
+           // Low-priority build gestures ride a background overlay slot rather than Slot 0,
+           // so they never hijack Slot 0 from combat/seed overlays or spike UpperBodyStiffness.
            && action != "BlockPlaceAction" && action != "BlockPaintAction";
+
+    internal static bool IsLowPriorityBuildAction(string action, string variant)
+        => action == "BlockPaintAction"
+           || (action == "BlockPlaceAction" && string.IsNullOrEmpty(variant));
+
+    internal static bool IsLowPriorityBuildBaseClip(AnimClip clip)
+        => clip is AnimClip.Idle or AnimClip.Walk or AnimClip.WalkBack or AnimClip.Run
+                or AnimClip.Crouch or AnimClip.CrouchWalk or AnimClip.DuckUnder
+                or AnimClip.StepUp or AnimClip.Stairs or AnimClip.StairsDown
+                or AnimClip.Land or AnimClip.RunStop
+                or AnimClip.Jump or AnimClip.Apex or AnimClip.Fall
+                or AnimClip.Leap or AnimClip.LegTuck;
 
     private static float SettleShareOf(AnimationDocument clip)
         => MathHelper.Clamp(clip.SettleShare, 0f, 0.95f);
@@ -1977,9 +2014,16 @@ public sealed partial class CharacterAnimator
     // windowed `AimSpan` entries (`AnimationDocument.Aims`), those govern whether aim is active
     // at the current overlay normalized time and which bones/points are aimed. Otherwise falls
     // back to legacy whole-clip `AimFrom`/`AimTo`/`AimTo2` (or default L→R hands) gated by `s.HasAim`.
-    private void ResolveActionAim(in CharacterAnimSample s, AnimationDocument activeClip, float activeTau)
+    private void ResolveActionAim(in CharacterAnimSample s, AnimationDocument activeClip, float activeTau,
+                                  bool suppressAim = false)
     {
         _aimActive = false;
+        if (suppressAim)
+        {
+            _problem.AimBoneL = _aimBoneL; _problem.AimBoneR = _aimBoneR; _problem.AimBoneR2 = _aimBoneR2;
+            if (!SettleWanted(in s)) { _settleHasAim = false; _settleAim = default; }
+            return;
+        }
         // Declarative windowed AimSpan path: takes precedence whenever the clip authors Aims.
         if (activeClip?.Aims is { Count: > 0 })
         {

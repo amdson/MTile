@@ -1,5 +1,41 @@
 # Done (moved out of todo.txt on 2026-11-05). Newest at the top of each section; see git history for the commits.
 
+## Moved 2026-12-17 (audited against the code and git history)
+- [x] Group C:
+  - Gameplay visual polish (`Plans/GAMEPLAY_VISUAL_POLISH.md`), all sections: charge cue and stance (8ece6dc), forest
+    backdrop (da0d4ea), shared zoom (d0671c8), two-player camera (df05002), movement poses (2123aa1), swings and impacts
+    (474baae), cutouts, turf and build brush (583d578), HUD, web menu, rooms and settings (f71db9a, 4bf8085). Built, but
+    the plan's "Pass when" checks and the human playtest of the two-player camera are not recorded as done.
+  - Background nature and wind loops, sourced CC-BY recordings (`ambient_nature_01`, `ambient_wind_01`; 53b779d).
+  - Larger clods much harder to pull: 3-4 embedded stone is slow, 5+ impossible, 1 dirt fast, 10 loose or barely attached
+    stone still pullable (`Peel*` tuning; f97395e).
+  - Block crumbling noise replaced with CC0 soil foley (`thorn_crumble_01..04`; 53b779d).
+- [x] Group A (all in 0d31a44 unless noted):
+  - Wavy dirt/stone boundary on the island stage (`IslandDirtDepth`).
+  - Thorn growth and crumble sounds (`ThornGrow`, `ThornCrumble`).
+  - Thorn-infested blocks lose 80% durability (`MaterialStrengths.ThornInfestedDurabilityScale`).
+  - Clods no longer throwable through terrain; pushing into blocks resists breakaway (`PeelPushResistance`;
+    `BlockClodTerrainTests`).
+  - Block-break particles follow the attack direction, with a shockwave on big hits (`BlockBreakCombatEffectsTests`).
+  - Browser PvP: quick match, accounts, Elo, rooms, menu, pause, settings, disconnect and desync screens, net soak tests
+    (0d31a44, f71db9a, 4bf8085). The TURN relay is still open in `BACKLOG.md` 4.1.
+  - Sprouts grow in player placement order (`BlockSproutOrderTests`).
+  - Visible clod arc streak (`PullPointEntity.EmitPullArcStreak`).
+- [x] Group B (0d31a44):
+  - RMB then LMB in air summons a charged timed explosive (`TntSummonAction`, `TntExplosive`).
+  - Four small satellite islands on the island stage (`IslandSatellites`).
+  - Fractured island stage (`Stages/FracturedIslandStage.cs`).
+  - Bots use avalanche to force players off-stage (`BotManeuverAvalancheEdgeTests`).
+  - Bots destroy terrain with spikes (`BotManeuverSpikeTerrainTests`).
+  - Bot difficulty ladder, four tiers (`Net/Bot/Ladder/`).
+- [x] Jumping while holding forwards under a ceiling (`LatticePathPlanner` ray tie-break; `JumpUnderCeilingTests`; 0d31a44).
+- [x] Guard hit-bounce prototype (2026-12-08): grounded blocks halt forward momentum and launch the attacker back a
+  little, airborne blocks reflect along the hit/shield angle, attacker jump/dash locked for the recoil window
+  (`GuardRecoilJumpLocked`).
+- [x] `SwingTargetsEnabled` evaluated and turned on by default (`configs/anim_solver_config.json`; 0d31a44).
+- [x] Water and ten more block materials, from "More block types & fluids" (`World/Fluids.cs`, `TileType`); lava and
+  decorative blocks stay open.
+
 ## 2026-12-15 / 12-16 (the block at the top of todo.txt)
 - [x] Spikes are block-eating thorns (`World/ThornRot.cs`): placed thorns rot the block under them; rot spreads
   sideways and 2x as fast up through fresh player blocks, and at most 1 sideways / 2 up from its source through natural

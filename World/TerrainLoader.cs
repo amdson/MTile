@@ -124,7 +124,8 @@ public static class TerrainLoader
                 // legacy solid char — Stone, matching the old default-type behavior.
                 ref var t = ref chunk.Tiles[tx, ty];
                 char c = line[tx];
-                if (c == '~') { t.IsSolid = false; t.Fluid = Fluid.SourceCell; continue; }   // water source (World/Fluids.cs)
+                if (c == '~') { t.IsSolid = false; t.Fluid = Fluid.SourceCell; continue; }      // water source (World/Fluids.cs)
+                if (c == '%') { t.IsSolid = false; t.Fluid = Fluid.LavaSourceCell; continue; }  // lava source (World/Fluids.cs)
                 if (!TryParseMaterial(c, out var type)) { t.IsSolid = false; continue; }
                 var z = TileTypes.DefaultZLayer(type);
                 if (z == TileZLayer.Mid) { t.IsSolid = true; t.Type = type; continue; }

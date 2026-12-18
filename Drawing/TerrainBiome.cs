@@ -97,20 +97,30 @@ public sealed class BiomeSkin
         (12, "obsidian"),
         (13, "magma"),
         (WaterSlot, "water"),
+        (LavaSlot,  "lava"),
     };
 
-    // Water is a fluid, not a TileType, so it has a slot but no SlotOf entry.
+    // Water and lava are fluids, not TileTypes, so they occupy slots 14 and 15 with no SlotOf entries.
     private const int WaterSlot = 14;
+    private const int LavaSlot  = 15;
     public bool HasWater => _loaded[WaterSlot];
+    public bool HasLava  => _loaded[LavaSlot];
     public Rectangle WaterSource(int gtx, int gty) => SlotRect(WaterSlot, gtx, gty);
+    public Rectangle LavaSource(int gtx, int gty)  => SlotRect(LavaSlot, gtx, gty);
 
-    // Draw a water rectangle with arbitrary sub-tile texel scrolling inside the 512×512
-    // tileable WaterSlot. Wraps cleanly across the slot's right/bottom edges so scrolling
+    // Draw a fluid rectangle with arbitrary sub-tile texel scrolling inside a 512×512
+    // tileable fluid slot. Wraps cleanly across the slot's right/bottom edges so scrolling
     // is completely continuous in any flow direction.
     public void DrawWaterRect(SpriteBatch sb, Rectangle dest, int texX, int texY, int texW, int texH, Color tint)
+        => DrawFluidSlotRect(sb, WaterSlot, dest, texX, texY, texW, texH, tint);
+
+    public void DrawLavaRect(SpriteBatch sb, Rectangle dest, int texX, int texY, int texW, int texH, Color tint)
+        => DrawFluidSlotRect(sb, LavaSlot, dest, texX, texY, texW, texH, tint);
+
+    private void DrawFluidSlotRect(SpriteBatch sb, int slot, Rectangle dest, int texX, int texY, int texW, int texH, Color tint)
     {
         if (dest.Width <= 0 || dest.Height <= 0 || texW <= 0 || texH <= 0) return;
-        int col = WaterSlot & (GridCols - 1), row = WaterSlot / GridCols;
+        int col = slot & (GridCols - 1), row = slot / GridCols;
         int ox = col * Pitch + 1, oy = row * Pitch + 1;
 
         int sx = ((texX % Slot) + Slot) % Slot;

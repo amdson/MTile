@@ -294,24 +294,92 @@ def loam():
 
 
 def moss_stone():
-    """Forest rock: grey-brown, blocky joints, moss settled into the damp patches."""
-    rgb = pigment((126, 116, 104), 200, light=(150, 140, 124), dark=(98, 90, 84), hue=(134, 114, 98))
-    edge, ids, n = voronoi(201, 74, jitter=0.85, aspect=0.72)
-    dx, dy = 5 * blobs(202, 40), 5 * blobs(203, 40)
-    edge, ids = warp(edge, dx, dy), warp(ids.astype(np.float64), dx, dy)
-    rgb = rgb * (1 + 0.07 * np.random.default_rng(204).random(n)[np.clip(ids.round().astype(int), 0, n - 1)] - 0.035)[..., None]
-    # Facet shading: each block a touch lighter toward its top-left.
-    lightdir = blur(edge, 3) - np.roll(np.roll(blur(edge, 3), 3, 0), 3, 1)
-    rgb = rgb * (1 - 0.012 * np.clip(lightdir, -3, 3))[..., None]
-    moss = smooth(0.12, 0.62, fbm(205, 95, 4)) * (0.55 + 0.45 * smooth(-0.4, 0.5, blobs(206, 7)))
-    rgb = mix(rgb, col((102, 126, 72)), moss * 0.72)
-    rgb = mix(rgb, col((134, 152, 86)), smooth(0.5, 0.9, moss * (0.6 + 0.4 * blobs(207, 4))) * 0.5)
-    rgb = speckle(rgb, 208, (70, 64, 60), density=0.02, alpha=0.4)
-    rgb = watercolour(rgb, 209)
-    line = cracks(edge, 210, width=1.5, breaks=0.22)
-    # Keep intact stone seams soft so fresh damage fractures and exposed silhouettes read sharply.
-    rgb = mix(rgb, col(SEPIA), line * 0.30)
-    return rgb
+    """Forest / island rock: cohesive painterly coastal limestone & warm slate — broad
+    irregular sedimentary beds, soft terraced rock planes (no Voronoi crack web or
+    pillowy cells), gentle muted olive-moss tucked along damp shelves, subtle mineral
+    flecks, and sparse hand-inked ledge whispers matching loam's calm finish."""
+    rng = np.random.default_rng(201)
+    yy = np.mgrid[0:S, 0:S][0].astype(np.float64)
+
+    # 1. Harmonious warm-slate / cool-limestone watercolor wash.
+    rgb = pigment(
+        (126, 122, 114), 200,
+        light=(154, 148, 136),
+        dark=(92, 92, 94),
+        hue=(136, 124, 108),
+        wl=165,
+        amount=0.88,
+    )
+
+    # 2. Broad irregular sedimentary rock beds across the full 512px height (non-repeating),
+    #    softly folded and blurred like wet-on-wet watercolor washes.
+    fold = 22.0 * blobs(202, 220, 140) + 6.5 * blobs(203, 78, 48)
+    y_bed = (yy + fold) % S
+    bed_tones = np.array([
+        (146, 140, 128),  # warm sunlit limestone
+        (112, 112, 114),  # cool slate recess
+        (134, 128, 118),  # mid coastal rock
+        (100, 100, 104),  # deep slate seam
+        (144, 136, 122),  # pale weathered shelf
+        (118, 116, 112),  # calm neutral stone
+        (138, 130, 118),  # warm grey-ochre bed
+        (106, 106, 108),  # cool lower stratum
+    ], dtype=np.float64) / 255.0
+    bed_h = np.array([72, 54, 80, 48, 66, 62, 74, 56], dtype=np.float64)
+    bed_h = bed_h / bed_h.sum() * S
+    bed_bounds = np.cumsum(bed_h)
+    bed_idx = np.searchsorted(bed_bounds, y_bed, side="right") % len(bed_tones)
+    beds_rgb = np.stack([blur(bed_tones[bed_idx][..., c], (5.5, 2.2)) for c in range(3)], axis=-1)
+    rgb = mix(rgb, beds_rgb, np.full((S, S), 0.44))
+
+    # 3. Soft terraced rock masses & subtle upper-left ledge relief (anisotropic fbm, no Voronoi).
+    planes = (
+        0.54 * fbm(204, 142, 3, aspect=2.6)
+        + 0.30 * fbm(205, 58, 3, aspect=2.1)
+        + 0.16 * blobs(206, 28, 14)
+    )
+    terraced = planes + 0.16 * np.sin(planes * 5.2)
+    relief = blur(terraced, 2.2)
+    slope = (
+        np.roll(np.roll(relief, -3, 0), -2, 1)
+        - np.roll(np.roll(relief, 3, 0), 2, 1)
+    )
+    # Catch-light on upper-left rock faces, gentle cool shade beneath ledges.
+    rgb = rgb * (1.0 + 0.11 * terraced)[..., None]
+    rgb = rgb * (1.0 + 0.30 * np.clip(slope, -0.35, 0.35))[..., None]
+    # Cool blue-slate shadow tucked softly into deeper cliff hollows.
+    hollow = smooth(0.18, 0.78, -planes)
+    rgb = mix(rgb, col((84, 88, 96)), hollow * 0.24)
+
+    # 4. Gentle muted olive-moss undertones tucked softly along damp ledges.
+    moss_patch = smooth(0.14, 0.68, fbm(209, 118, 3, aspect=1.6))
+    moss_shelf = 0.45 + 0.55 * smooth(-0.25, 0.55, slope * 2.2 + 0.5 * blobs(210, 44, 24))
+    moss_grain = 0.60 + 0.40 * smooth(-0.4, 0.5, blobs(211, 9))
+    moss = moss_patch * moss_shelf * moss_grain
+    rgb = mix(rgb, col((104, 120, 82)), moss * 0.46)
+    rgb = mix(rgb, col((126, 138, 92)), smooth(0.42, 0.84, moss) * 0.26)
+
+    # 5. Subtle mineral flecks & shared watercolour wash (matches loam & silt finish).
+    rgb = speckle(rgb, 212, (70, 66, 66), density=0.026, size=0.95, alpha=0.36)
+    rgb = speckle(rgb, 213, (188, 182, 168), density=0.022, size=0.8, alpha=0.32)
+    rgb = watercolour(rgb, 214, blot=0.072, tide=0.062, grain=0.034, paper=0.018)
+
+    # 6. Sparse hand-inked horizontal bedding whispers & flat embedded limestone facets
+    #    (same calm level of detail as loam's roots & pebbles — never busy).
+    ink = Ink()
+    for (x, y) in scatter(rng, 18, 92):
+        r = 4.5 + 5.5 * rng.random()
+        ang = (rng.random() - 0.5) * 0.28
+        fill = [(142, 138, 128), (114, 112, 110), (132, 126, 116)][int(rng.integers(3))]
+        ink.poly(blob_outline(rng, x, y, r, r * (0.42 + 0.16 * rng.random()), ang, lumps=0.14, n=12),
+                 color=fill, alpha=0.32, outline=(68, 60, 54), outline_alpha=0.18, width=0.7)
+    for (x, y) in scatter(rng, 24, 78):
+        ang = (rng.random() - 0.5) * 0.22
+        pts = wobble_line(rng, x, y, 18 + 28 * rng.random(), ang, wobble=1.4, step=4.0)
+        hl_pts = [(px, py - 1.3) for px, py in pts]
+        ink.line(hl_pts, (186, 180, 166), 0.18, 0.85)
+        ink.line(pts, (62, 54, 48), 0.26, 0.90)
+    return ink.over(rgb)
 
 
 def silt():

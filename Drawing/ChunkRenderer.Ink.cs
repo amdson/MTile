@@ -31,6 +31,15 @@ public sealed partial class ChunkRenderer
     // Interior seam: the tile's own colour pulled toward black, drawn translucent.
     private const float SeamDarkness = 0.45f;
     private const float SeamAlpha    = 0.55f;
+    // Softened interior seam scales: natural blended boundaries let the texture feather
+    // shine through; same-material Stone seams calm down so cliffs read as cohesive rock.
+    private const float BlendedSeamScale = 0.28f;
+    private const float StoneSeamScale   = 0.52f;
+    // Mild boundary feathering: 4 organic 8-texel segments along a shared 32-texel edge.
+    // Each segment feathers 3..5 wash texels inward from the seam in 3 soft alpha steps.
+    private const int BlendSegments  = 4;
+    private const int BlendSegTexels = TerrainInk.WashTexels / BlendSegments;   // 8
+    private static readonly float[] BlendStepAlpha = { 0.42f, 0.24f, 0.11f };
     // Pigment pooled inside an exposed edge; weaker on tops, stronger on undersides.
     private const float PoolDarkness = 0.55f;
     private const float PoolAlpha    = 0.36f;
@@ -72,14 +81,14 @@ public sealed partial class ChunkRenderer
                          (int)(c.B + (lum - c.B) * amount), 255);
     }
 
-    private int InkFlags(ChunkMap chunks, int gtx, int gty)
+    private int InkFlags(Chunk chunk, int tx, int ty, int gtx, int gty)
     {
         int flags = 0;
         if (!_light.IsSolid(gtx - 1, gty)) flags |= EdgeLeft;
         if (!_light.IsSolid(gtx, gty - 1)) flags |= EdgeTop;
         if (!_light.IsSolid(gtx + 1, gty)) flags |= EdgeRight;
         if (!_light.IsSolid(gtx, gty + 1)) flags |= EdgeBottom;
-        if (chunks.Charge.IsCharged(gtx, gty)) flags |= TileCharged;
+        if (chunk.ChargedCount > 0 && (chunk.Flags[tx, ty] & CellFlags.Charged) != 0) flags |= TileCharged;
         return flags;
     }
 
@@ -104,6 +113,56 @@ public sealed partial class ChunkRenderer
         => type == TileType.Dirt && CapWash != null && (flags & (EdgeTop | TileCharged)) == EdgeTop
             ? _grass.GrowthAt(gtx, gty) : 0f;
 
+    // Natural earthy / geological boundaries that gently feather into one another instead
+    // of showing a sharp voxel step. Symmetric; artificial/foliage materials stay crisp.
+    public static bool CanBlendBoundary(TileType a, TileType b)
+    {
+        if (a == b) return false;
+        if (a > b) (a, b) = (b, a);
+        return (a, b) switch
+        {
+            (TileType.Stone,       TileType.Dirt)        => true,
+            (TileType.Stone,       TileType.Sand)        => true,
+            (TileType.Stone,       TileType.Cobblestone) => true,
+            (TileType.Stone,       TileType.Gravel)      => true,
+            (TileType.Stone,       TileType.Ore)         => true,
+            (TileType.Stone,       TileType.Obsidian)    => true,
+            (TileType.Dirt,        TileType.Sand)        => true,
+            (TileType.Dirt,        TileType.Mud)         => true,
+            (TileType.Dirt,        TileType.Gravel)      => true,
+            (TileType.Sand,        TileType.Mud)         => true,
+            (TileType.Sand,        TileType.Gravel)      => true,
+            (TileType.Cobblestone, TileType.Gravel)      => true,
+            (TileType.Obsidian,    TileType.Magma)       => true,
+            _                                            => false,
+        };
+    }
+
+    // Interior seam alpha multiplier between two adjacent solid tiles.
+    public static float InteriorSeamScale(TileType a, TileType b)
+    {
+        if (CanBlendBoundary(a, b)) return BlendedSeamScale;
+        if (a == TileType.Stone && b == TileType.Stone) return StoneSeamScale;
+        return 1f;
+    }
+
+    private static bool TryNeighborSolidType(Chunk chunk, ChunkMap chunks, int tx, int ty,
+                                             int gtx, int gty, int dx, int dy, out TileType type)
+    {
+        int ntx = tx + dx, nty = ty + dy;
+        if ((uint)ntx < Chunk.Size && (uint)nty < Chunk.Size)
+        {
+            ref var nt = ref chunk.Tiles[ntx, nty];
+            if (!nt.IsSolid) { type = default; return false; }
+            type = nt.Type;
+            return true;
+        }
+        int ngx = gtx + dx, ngy = gty + dy;
+        if (chunks.GetCellState(ngx, ngy) != TileState.Solid) { type = default; return false; }
+        type = chunks.GetCellType(ngx, ngy);
+        return true;
+    }
+
     private bool InkWindow(Chunk chunk, out int baseX, out int baseY, out int tx0, out int tx1, out int ty0, out int ty1)
     {
         baseX = chunk.ChunkPos.X * Chunk.Size; baseY = chunk.ChunkPos.Y * Chunk.Size;
@@ -121,16 +180,18 @@ public sealed partial class ChunkRenderer
         for (int tx = tx0; tx <= tx1; tx++)
             for (int ty = ty0; ty <= ty1; ty++)
             {
-                if (!chunk.Tiles[tx, ty].IsSolid) continue;
                 int gtx = baseX + tx, gty = baseY + ty;
+                if (!PrepareCell(chunks, chunk, tx, ty, gtx, gty)) continue;
                 var type = chunk.Tiles[tx, ty].Type;
-                int flags = InkFlags(chunks, gtx, gty);
+                int flags = InkFlags(chunk, tx, ty, gtx, gty);
                 // A painted material carries its own colour, so its tint is just the
                 // brightness; everything else is the neutral wash tinted to its colour.
                 bool painted = Painted(type);
-                float bright = TileVariation.Brightness(type, gtx, gty) * _light.ShadeAt(gtx, gty);
+                float shade = _light.ShadeAt(gtx, gty);
+                float bright = TileVariation.Brightness(type, gtx, gty) * shade;
                 var color = painted ? Scale(Color.White, bright) : InkTileColor(type, gtx, gty);
-                float dmgFrac = MathF.Min(chunks.Damage.Get(gtx, gty) / chunks.MaxHPFor(gtx, gty, type), 1f);
+                float rawDmg = chunk.DamagedCount > 0 ? chunk.DamageMid[tx, ty] : 0f;
+                float dmgFrac = rawDmg > 0f ? MathF.Min(rawDmg / chunks.MaxHPFor(gtx, gty, type), 1f) : 0f;
                 if (dmgFrac > 0f) color = Color.Lerp(color, Color.Black, dmgFrac * DamageDarkness);
                 bool charged = (flags & TileCharged) != 0;
                 if (charged && !painted) color = Color.Lerp(color, Color.White, ChargeTint);
@@ -140,7 +201,6 @@ public sealed partial class ChunkRenderer
 
                 bool tl = Rounded(flags, 0), tr = Rounded(flags, 1), br = Rounded(flags, 2), bl = Rounded(flags, 3);
                 int top = tl || tr ? R : 0, bot = bl || br ? R : 0;
-                if (grass > 0f) top = TurfRows + TurfFadeRows;
                 // With a skin the whole pass stays on its atlas; `wash` is the neutral
                 // slot the cap and the charge veil are cut from.
                 var tex  = Skin != null ? Skin.Texture : Ink.Texture;
@@ -148,20 +208,11 @@ public sealed partial class ChunkRenderer
                 var wash = Skin != null ? Skin.NeutralSource(gtx, gty) : src;
                 float x = gtx * Chunk.TileSize, y = gty * Chunk.TileSize;
 
+                // 1. Base material wash fill (clipped to rounded convex corners).
                 for (int r = 0; r < top; r++)
                 {
-                    int l  = tl && r < R ? CornerInset[r] : 0;
-                    int rr = tr && r < R ? CornerInset[r] : 0;
-                    float w = grass <= 0f ? 0f
-                            : (r < TurfRows ? 1f : 1f - (r - TurfRows + 1) / (float)(TurfFadeRows + 1)) * grass;
-                    if (painted)
-                    {
-                        // The cap is laid over the painted row, not mixed into its tint.
-                        WashStrip(tex, src, x, y, l, r, W - l - rr, 1, color);
-                        if (w > 0f) WashStrip(tex, wash, x, y, l, r, W - l - rr, 1, turf * w);
-                    }
-                    else
-                        WashStrip(tex, src, x, y, l, r, W - l - rr, 1, w > 0f ? Color.Lerp(color, turf, w) : color);
+                    int l = tl ? CornerInset[r] : 0, rr = tr ? CornerInset[r] : 0;
+                    WashStrip(tex, src, x, y, l, r, W - l - rr, 1, color);
                 }
                 WashStrip(tex, src, x, y, 0, top, W, W - top - bot, color);
                 for (int r = 0; r < bot; r++)
@@ -169,9 +220,115 @@ public sealed partial class ChunkRenderer
                     int l = bl ? CornerInset[r] : 0, rr = br ? CornerInset[r] : 0;
                     WashStrip(tex, src, x, y, l, W - 1 - r, W - l - rr, 1, color);
                 }
-                // A tint can only darken a painted tile, so its charge is a white veil.
+
+                // 2. Mild feathered material boundary blend along shared natural transitions.
+                if (!charged)
+                    DrawBoundaryBlends(chunk, chunks, tex, tx, ty, gtx, gty, type, flags, x, y, shade, dmgFrac);
+
+                // 3. Grass / snow turf cap laid cleanly over the top rows (above side blends).
+                if (grass > 0f)
+                {
+                    int capRows = TurfRows + TurfFadeRows;
+                    for (int r = 0; r < capRows; r++)
+                    {
+                        int l  = tl && r < R ? CornerInset[r] : 0;
+                        int rr = tr && r < R ? CornerInset[r] : 0;
+                        float w = (r < TurfRows ? 1f : 1f - (r - TurfRows + 1) / (float)(TurfFadeRows + 1)) * grass;
+                        if (w > 0f) WashStrip(tex, wash, x, y, l, r, W - l - rr, 1, turf * w);
+                    }
+                }
+
+                // 4. A tint can only darken a painted tile, so its charge is a white veil.
                 if (charged && painted) WashStrip(tex, wash, x, y, 0, 0, W, W, Color.White * ChargeTint);
             }
+    }
+
+    // Mild organic boundary feathering across cardinal natural transitions (Stone/Dirt,
+    // Dirt/Sand, etc.), staying on the active single atlas with zero shaders.
+    // Because rounded corners require BOTH adjacent faces to be open air, any solid-neighbour
+    // side is at least W - CornerWash = 23 texels from any rounded corner, so blend strips
+    // (depth <= 5 wash texels) never poke past a convex corner.
+    private void DrawBoundaryBlends(Chunk chunk, ChunkMap chunks, Texture2D tex,
+                                    int tx, int ty, int gtx, int gty, TileType type, int flags,
+                                    float x, float y, float shade, float dmgFrac)
+    {
+        for (int s = 0; s < 4; s++)
+        {
+            if ((flags & SideBit[s]) != 0) continue;
+            int dx = s == 1 ? 1 : s == 3 ? -1 : 0;
+            int dy = s == 2 ? 1 : s == 0 ? -1 : 0;
+            if (!TryNeighborSolidType(chunk, chunks, tx, ty, gtx, gty, dx, dy, out var nType)) continue;
+            if (!CanBlendBoundary(type, nType)) continue;
+
+            // Sample the neighbour's continuous world-space texture at THIS tile's coords
+            // (gtx, gty), lit and darkened identically to this tile so shading stays seamless.
+            bool nPainted = Painted(nType);
+            float nBright = TileVariation.Brightness(nType, gtx, gty) * shade;
+            var nColor = nPainted
+                ? Scale(Color.White, nBright)
+                : Scale(Desaturate(TilePalette.BaseColor(nType), InkDesaturate), nBright);
+            if (dmgFrac > 0f) nColor = Color.Lerp(nColor, Color.Black, dmgFrac * DamageDarkness);
+            var nSrc = Skin != null ? Skin.Source(nType, gtx, gty) : TerrainInk.WashSource(gtx, gty);
+
+            DrawFeatheredSide(tex, nSrc, x, y, gtx, gty, s, nColor);
+        }
+    }
+
+    private void DrawFeatheredSide(Texture2D tex, Rectangle nSrc, float x, float y,
+                                   int gtx, int gty, int side, Color nColor)
+    {
+        const int W = TerrainInk.WashTexels;
+        uint h = TerrainInk.Hash(gtx, gty, unchecked(0xB1E4D000u ^ ((uint)side * 0x9E3779B9u)));
+        Color c0 = nColor * BlendStepAlpha[0];
+        Color c1 = nColor * BlendStepAlpha[1];
+        Color c2 = nColor * BlendStepAlpha[2];
+
+        if (side == 0 || side == 2)
+        {
+            // Horizontal shared edge (top or bottom).
+            int y0 = side == 0 ? 0 : W - 1;
+            WashStrip(tex, nSrc, x, y, 0, y0, W, 1, c0);
+            for (int seg = 0; seg < BlendSegments; seg++)
+            {
+                int sx = seg * BlendSegTexels;
+                uint bits = (h >> (seg * 4)) & 0xFu;
+                int midDepth = 1 + (int)(bits & 1u);
+                int farDepth = 1 + (int)((bits >> 1) & 1u);
+                if (side == 0)
+                {
+                    WashStrip(tex, nSrc, x, y, sx, 1, BlendSegTexels, midDepth, c1);
+                    WashStrip(tex, nSrc, x, y, sx, 1 + midDepth, BlendSegTexels, farDepth, c2);
+                }
+                else
+                {
+                    WashStrip(tex, nSrc, x, y, sx, W - 1 - midDepth, BlendSegTexels, midDepth, c1);
+                    WashStrip(tex, nSrc, x, y, sx, W - 1 - midDepth - farDepth, BlendSegTexels, farDepth, c2);
+                }
+            }
+        }
+        else
+        {
+            // Vertical shared edge (right or left).
+            int x0 = side == 3 ? 0 : W - 1;
+            WashStrip(tex, nSrc, x, y, x0, 0, 1, W, c0);
+            for (int seg = 0; seg < BlendSegments; seg++)
+            {
+                int sy = seg * BlendSegTexels;
+                uint bits = (h >> (seg * 4)) & 0xFu;
+                int midDepth = 1 + (int)(bits & 1u);
+                int farDepth = 1 + (int)((bits >> 1) & 1u);
+                if (side == 3)
+                {
+                    WashStrip(tex, nSrc, x, y, 1, sy, midDepth, BlendSegTexels, c1);
+                    WashStrip(tex, nSrc, x, y, 1 + midDepth, sy, farDepth, BlendSegTexels, c2);
+                }
+                else
+                {
+                    WashStrip(tex, nSrc, x, y, W - 1 - midDepth, sy, midDepth, BlendSegTexels, c1);
+                    WashStrip(tex, nSrc, x, y, W - 1 - midDepth - farDepth, sy, farDepth, BlendSegTexels, c2);
+                }
+            }
+        }
     }
 
     // A sub-rect of a tile's wash, in wash texels from the tile's top-left. Positions
@@ -194,22 +351,34 @@ public sealed partial class ChunkRenderer
             {
                 if (!chunk.Tiles[tx, ty].IsSolid) continue;
                 int gtx = baseX + tx, gty = baseY + ty;
+                if (CellOverlayRenderer.Splitting(chunks, gtx, gty)) continue;
                 var type = chunk.Tiles[tx, ty].Type;
-                int flags = InkFlags(chunks, gtx, gty);
+                int flags = InkFlags(chunk, tx, ty, gtx, gty);
                 var color = InkTileColor(type, gtx, gty);
                 uint h = TerrainInk.Hash(gtx, gty, 0x51EDu);
                 var centre = new Vector2(gtx * T + T * 0.5f, gty * T + T * 0.5f);
                 bool charged = (flags & TileCharged) != 0;
 
                 // Interior seams, on the right and bottom boundaries this tile owns.
-                var seam = Color.Lerp(color, Color.Black, SeamDarkness) * SeamAlpha;
+                // Soften across blended natural transitions and between cohesive Stone tiles.
+                var seamBase = Color.Lerp(color, Color.Black, SeamDarkness);
                 var seamOrigin = new Vector2(K * 0.5f, TerrainInk.SeamRow);
                 if ((flags & EdgeBottom) == 0 && !charged)
-                    _spriteBatch.Draw(Ink.Texture, new Vector2(centre.X, gty * T + T), TerrainInk.Seam((int)(h & 3)), seam,
-                        0f, seamOrigin, InkScale, (h & 4) != 0 ? SpriteEffects.FlipHorizontally : SpriteEffects.None, 0f);
+                {
+                    float scale = TryNeighborSolidType(chunk, chunks, tx, ty, gtx, gty, 0, 1, out var botType)
+                        ? InteriorSeamScale(type, botType) : 1f;
+                    _spriteBatch.Draw(Ink.Texture, new Vector2(centre.X, gty * T + T), TerrainInk.Seam((int)(h & 3)),
+                        seamBase * (SeamAlpha * scale), 0f, seamOrigin, InkScale,
+                        (h & 4) != 0 ? SpriteEffects.FlipHorizontally : SpriteEffects.None, 0f);
+                }
                 if ((flags & EdgeRight) == 0 && !charged)
-                    _spriteBatch.Draw(Ink.Texture, new Vector2(gtx * T + T, centre.Y), TerrainInk.Seam((int)((h >> 3) & 3)), seam,
-                        MathHelper.PiOver2, seamOrigin, InkScale, (h & 64) != 0 ? SpriteEffects.FlipHorizontally : SpriteEffects.None, 0f);
+                {
+                    float scale = TryNeighborSolidType(chunk, chunks, tx, ty, gtx, gty, 1, 0, out var rightType)
+                        ? InteriorSeamScale(type, rightType) : 1f;
+                    _spriteBatch.Draw(Ink.Texture, new Vector2(gtx * T + T, centre.Y), TerrainInk.Seam((int)((h >> 3) & 3)),
+                        seamBase * (SeamAlpha * scale), MathHelper.PiOver2, seamOrigin, InkScale,
+                        (h & 64) != 0 ? SpriteEffects.FlipHorizontally : SpriteEffects.None, 0f);
+                }
 
                 // A charged tile is outlined white on every side: the fill tint alone
                 // cannot carry the state on a near-white material.

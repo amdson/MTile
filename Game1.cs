@@ -111,7 +111,7 @@ public class Game1 : Game
 
         // Offline dev modes that would otherwise outlive the old sim. Creative edits and
         // recorder playback mutate a sim outside Step; a paused stepper would freeze it.
-        if (_creative.Active) _creative.Toggle(_camera, _config.CameraZoom * _dpiScale);
+        if (_creative.Active) _creative.Toggle(_camera, EffectiveCameraZoom() * _dpiScale);
         _recorder.Discard();
         _stepper.Reset();
 
@@ -249,6 +249,7 @@ public class Game1 : Game
     private readonly ClearanceRow[] _rowScratch  = new ClearanceRow[ClearanceConstraintBuilder.MaxEvents];
     private HudRenderer _hud;
     private readonly DepthsHud _depthsHud = new();
+    private readonly BirdCliffHud _birdCliffHud = new();
     private readonly BossBarHud _bossBars = new();
     private readonly MarkerRenderer _markers = new();
     private PrimitiveBatch _prims;
@@ -360,6 +361,11 @@ public class Game1 : Game
         && !string.IsNullOrEmpty(_activeStage)
         && Stages.Get(_activeStage).Versus;
 
+    private float EffectiveCameraZoom()
+        => !string.IsNullOrEmpty(_activeStage) && Stages.Get(_activeStage).CameraZoom is float z
+            ? z
+            : _config.CameraZoom;
+
     private void SyncCameraZoom()
     {
         if (_creative.Active) { _versusView = null; _camera.ClearDuelFrame(); return; }
@@ -375,7 +381,7 @@ public class Game1 : Game
         else
         {
             _versusView  = null;
-            _camera.Zoom = _config.CameraZoom * _dpiScale;
+            _camera.Zoom = EffectiveCameraZoom() * _dpiScale;
         }
     }
 
@@ -1282,7 +1288,7 @@ public class Game1 : Game
             }
             catch (Exception) { /* cosmetic only — falls back to whatever was built */ }
         }
-        // Hand-inked thorn brambles and progressive interior vine-crack masks.
+        // Block-eater heart and interior vine-crack masks.
         try { _chunkRenderer.ThornArt = ThornArt.Load(GraphicsDevice, OpenAsset); }
         catch (Exception) { /* cosmetic only — falls back to DrawContext shapes */ }
         BootMark("rock atlas built");
@@ -1637,7 +1643,7 @@ public class Game1 : Game
                         $"--- {DateTime.Now:HH:mm:ss}"
                         + $"  bg={(_config.DrawBackground ? _config.BackgroundStyle : "off")}"
                         + $"  {GraphicsDevice.Viewport.Width}x{GraphicsDevice.Viewport.Height}"
-                        + $"  zoom={_config.CameraZoom}"
+                        + $"  zoom={EffectiveCameraZoom()}"
                         + $"  stage={_activeStage} ---\n{dump}\n");
                     Toast($"perf -> {path}");
                 }
@@ -1678,7 +1684,7 @@ public class Game1 : Game
         if (_session == null && !_recorder.IsPlayback
             && keyboardState.IsKeyDown(Keys.Tab) && !_prevKeys.IsKeyDown(Keys.Tab))
         {
-            _creative.Toggle(_camera, _config.CameraZoom * _dpiScale);
+            _creative.Toggle(_camera, EffectiveCameraZoom() * _dpiScale);
             creativeToggled = true;
             _inputLog.Tainted = true;   // edits change the sim outside Step: a saved replay may not reproduce
             Toast(_creative.Active ? "creative mode: sim frozen - Tab to play" : "play");
@@ -2021,7 +2027,9 @@ public class Game1 : Game
         using (_prof.Measure(_sChunks))
         {
             ApplyBiome();
-            _chunkRenderer.Draw(_sim, (float)gameTime.TotalGameTime.TotalSeconds);
+            float terrainTime = (float)gameTime.TotalGameTime.TotalSeconds;
+            _chunkRenderer.Draw(_sim, terrainTime);
+            _chunkRenderer.DrawOverlays(_sim.Chunks, _prims, _camera.GetDrawTransform(_screenCenter), terrainTime);
             _blobShadows.Draw(_sim);
         }
 
@@ -2397,6 +2405,8 @@ public class Game1 : Game
                        (float)gameTime.ElapsedGameTime.TotalSeconds);
         if (string.Equals(_activeStage, "depths", StringComparison.OrdinalIgnoreCase))
             _depthsHud.Draw(_spriteBatch, _debugFont, hudVp, _sim);
+        if (string.Equals(_activeStage, "bird_cliff", StringComparison.OrdinalIgnoreCase))
+            _birdCliffHud.Draw(_spriteBatch, _debugFont, hudVp, _sim);
         if (_config.DrawFighterNames)
             FightHud.DrawNameLabels(_spriteBatch, _debugFont, hudCam, entities);
         _markers.Draw(_draw, _debugFont, hudCam, hudVp,

@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MTile · Fracture study</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#171a1c;color:#f3efe5;font:14px system-ui,sans-serif}
+main{padding:26px 20px;max-width:1100px;margin:auto}
+h1,h2,p{margin:0}
+h1{font-size:26px;letter-spacing:-.035em;font-weight:550}
+h2{font-size:16px;font-weight:550}
+p{font-size:13px;color:#b2b7ba;line-height:1.5}
+header,nav,label,.controls,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,footer{justify-content:space-between}
+nav{gap:18px}
+label{font-size:13px;color:#bdc2c3;gap:7px}
+select,button{border:1px solid #454a4d;color:#f0f1ea;background:#24292c;font:inherit;border-radius:6px;padding:7px 10px;cursor:pointer}
+button[aria-pressed=true],button:hover{background:#394543;border-color:#869a8c}
+input{min-width:0;cursor:pointer;accent-color:#f4cb8f}
+#weight{width:82px}
+#seek{flex:1;width:100%}
+#play{min-width:82px}
+#time{min-width:96px;font-variant-numeric:tabular-nums;text-align:center}
+.controls{margin:14px 0 25px}
+small,.labels,.steps{display:block;text-transform:uppercase;letter-spacing:.12em;font-size:11px;font-weight:550;color:#c0c5c4}
+small{color:#eac691;margin-bottom:5px}
+.labels,.steps,.strip{display:grid;align-items:center;text-align:center}
+.labels{grid-template-columns:repeat(4,1fr);margin:25px 0 10px}
+.strip{grid-template-columns:145px 1fr;text-align:left;border-top:1px solid #343a3d}
+.strip p{margin-top:5px}
+.steps{grid-template-columns:repeat(6,1fr);margin-left:145px;margin-bottom:9px;font-variant-numeric:tabular-nums}
+.steps span{color:#959e9f}
+canvas{display:block;width:100%}
+#scene{border-radius:7px}
+#stage{max-width:100%;width:924px;margin:auto}
+footer{margin-top:12px;border-top:1px solid #343a3d;padding-top:14px}
+a{color:inherit}
+@media(max-width:760px){.strip{grid-template-columns:96px 1fr}.strip p{display:none}.steps{margin-left:96px}main{padding:16px 10px}.labels,.steps{font-size:9px}nav{gap:7px}.controls{gap:5px}.strip h2{font-size:13px}}
+</style>
+<main>
+<header>
+<div><small>MTile &nbsp; / &nbsp; 02</small><h1>Fractures &amp; regrowth</h1></div>
+<nav>
+<label>Surface <select id="surface"><option value="loam">Loam</option><option value="moss_stone">Moss stone</option><option value="snow">Snow</option><option value="obsidian">Obsidian</option></select></label>
+<label>Team <select id="team"><option value="#ff786e">Red</option><option value="#78c8ff">Blue</option><option value="#c878ff">Violet</option><option value="#8ceb82">Green</option></select></label>
+<label>Crack width <input type="range" id="weight" min="50" max="180" value="100"></label>
+<button id="bare" aria-pressed="false">Bare ground</button>
+</nav>
+</header>
+<div id="stage">
+<div class="labels" id="labels"><span>Thorns</span><span>Living root</span><span>Rot</span><span>Root + rot</span></div>
+<canvas id="scene" width="2880" height="624" aria-label="Overlay examples at game scale"></canvas>
+<div class="controls">
+<button id="play">▶ Play</button>
+<input type="range" id="seek" min="0" max="36" value="22" aria-label="Animation frame">
+<span id="time"></span>
+<select id="rate" aria-label="Playback speed"><option value="1">Real time</option><option value=".25">¼ speed</option></select>
+<button id="cliff" aria-pressed="false">Bird Cliff</button>
+</div>
+</div>
+<div class="steps" id="steps"></div>
+<div class="strip"><div><h2>Rot</h2><p>Fractures spread from the contact face.</p></div><canvas id="rot" aria-label="Six stages of a decaying block"></canvas></div>
+<div class="strip"><div><h2>Living root</h2><p>Fine roots draw the pieces back together.</p></div><canvas id="root" aria-label="Six stages of a regenerating block"></canvas></div>
+<div class="strip"><div><h2>Thorns</h2><p>Barbs extend, then split the block beneath.</p></div><canvas id="thorn" aria-label="Thorn growth and penetration"></canvas></div>
+<footer><p id="note">Loading terrain…</p><label>Intact root <select id="idle"><option value="0">Hidden</option><option value=".14">Hairline</option></select></label></footer>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const art = {};
+let c, surface, team, weight, bare, cliff, idle;
+const clamp = x => Math.max(0, Math.min(x, 1));
+function ease(x) { x=clamp(x); return x*x*(3-2*x); }
+const mix = (a,b,t) => a+(b-a)*t;
+function rand(i,k) {
+  let h=Math.imul(i,73856093)^Math.imul(k,2654435761);
+  h=Math.imul(h^(h>>>16),0x7feb352d); h=Math.imul(h^(h>>>15),0x846ca68b);
+  return ((h^(h>>>16))&0xffffff)/16777216;
+}
+function at(x,y,draw,sx=1,sy=sx,angle=0) {
+  c.save(); c.translate(x,y); c.rotate(angle); c.scale(sx,sy); draw(); c.restore();
+}
+function alpha(a,fn) { c.save(); c.globalAlpha*=clamp(a); fn(); c.restore(); }
+function box(x,y,w,h,color){c.fillStyle=color;c.fillRect(x,y,w,h)}
+function wash(y,end,a,b){
+  const g=c.createLinearGradient(0,y,0,end);g.addColorStop(0,a);g.addColorStop(1,b);return g;
+}
+function polygon(pts) {
+  c.beginPath(); c.moveTo(...pts[0]);
+  for(let i=1;i<pts.length;i++) c.lineTo(...pts[i]);
+  c.closePath();
+}
+function fill(color,...pts) { polygon(pts); c.fillStyle=color; c.fill(); }
+function crop(fn) { c.save(); c.beginPath(); c.rect(0,0,100,100); c.clip(); fn(); c.restore(); }
+function tile(i,j=0) {c.drawImage(art[surface],((i+3)%16)*32,(j+5)*32,32,32,0,0,100,100)}
+// All overlay geometry uses 100 units per tile. A tapered segment is two triangles.
+function segment(a,b,w,v,color){
+  const dx=b[0]-a[0],dy=b[1]-a[1],len=Math.hypot(dx,dy);
+  if(len<.01)return;
+  const x=-dy/(2*len), y=dx/(2*len);
+  fill(color,[a[0]+w*x,a[1]+w*y],[b[0]+v*x,b[1]+v*y],
+             [b[0]-v*x,b[1]-v*y],[a[0]-w*x,a[1]-w*y]);
+}
+// Each branch keeps its joints while the tip advances along the polyline.
+function trace(points,t,width,color){
+  if(t<=0)return;
+  const n=points.length-1, end=clamp(t)*n;
+  for(let i=0;i<end;i++){
+    const a=points[i],b=points[i+1],u=Math.min(end-i,1);
+    const tip=[mix(a[0],b[0],u),mix(a[1],b[1],u)];
+    const radius=j=>width*(1-.63*j/end)*clamp((end-j)*1.8);
+    const w=radius(i);
+    segment(a,tip,w,radius(i+u),color);
+    if(i>0){c.beginPath();c.arc(...a,w*.48,0,Math.PI*2);c.fillStyle=color;c.fill()}
+  }
+}
+const dark='#211c24', edge='#f2d9bb', amber='#ffe4a5';
+// Irregular cracks meet at shared vertices. The same vertices bound the moving
+// pieces, so no second pattern appears when they start to separate.
+function fracture(seed){
+  let index=0;
+  function joint(x,y){
+    return [x===0||x===100?x:x+12*rand(seed,index++)-6,
+            y===0||y===100?y:y+12*rand(seed,index++)-6];
+  }
+  const a=joint(37,100),b=joint(45,79),d=joint(41,67),e=joint(56,49),
+    f=joint(51,32),g=joint(61,23),h=joint(57,0),l=joint(21,61),
+    m=joint(13,46),n=joint(0,41),r=joint(77,46),s=joint(85,31),
+    u=joint(100,29),v=joint(66,70),w=joint(78,76),z=joint(87,100),
+    q=joint(26,32),j=joint(19,13),k=joint(5,0);
+  // start time, duration, width and connected points
+  const lines=[
+    [0,.79,1,[a,b,d,e,f,g,h]], [.23,.48,.68,[d,l,m,n]],
+    [.35,.49,.77,[e,r,s,u]], [.46,.47,.61,[e,v,w,z]],
+    [.56,.39,.52,[m,q,j,k]], [.59,.26,.32,[g,[76,16],[79,5]]],
+    [.33,.35,.36,[b,[26,85],[17,95]]], [.69,.25,.3,[r,[89,57],[100,59]]],
+    [.53,.26,.28,[l,[12,72],[1,69]]], [.8,.18,.32,[w,[88,71],[98,80]]],
+  ];
+  const pieces=[
+    [[0,100],a,b,d,l,m,n], [n,m,q,j,k,[0,0]], [k,j,q,m,l,d,e,f,g,h],
+    [h,g,f,e,r,s,u,[100,0]], [u,s,r,e,v,w,z,[100,100]], [z,w,v,e,d,b,a]
+  ];
+  if(seed%2){
+    const vertices=new Set(lines.flatMap(line=>line[3]).concat(pieces.flat()));
+    for(const point of vertices)point[0]=100-point[0];
+  }
+  return {lines,pieces};
+}
+const patterns=Array.from({length:24},(_,i)=>fracture(i));
+function cracks(seed,p,tint){
+  const ink=surface==='obsidian'?'#100f17':dark;
+  const width=(2.5+5*p)*weight;
+  const lines=patterns[seed].lines;
+  function pass(color,mult){
+    for(let [start,duration,size,pts] of lines)
+      trace(pts,(p-start)/duration,width*size*mult,color);
+  }
+  alpha(surface==='obsidian' ? .75 : .45,()=>at(1.2,1.6,()=>pass(edge,1.26)));
+  pass(ink,1);
+  if(tint)alpha(.72,()=>pass(tint,.29));
+}
+// Dust travels out of the split under gravity. Reverse the clock to gather it.
+function chips(seed,p,reverse=false){
+  for(let i=0;i<13;i++){
+    const r=rand(seed,i+48), t=clamp((p-.32-.35*r)/.33);
+    if(t<=0||t>=1)continue;
+    const side=i%2?1:-1;
+    const x=50+side*(31+rand(seed,i)*19+t*(18+r*26));
+    const y=85-73*r-(26+rand(seed,i+73)*30)*t+67*t*t;
+    const size=(2+r*4)*Math.sin(t*Math.PI);
+    at(x,y,()=>fill(reverse?amber:(i%4===0?edge:dark),[-1,0],[.8,-.65],[.1,.9]),size,size,i+side*t*5);
+  }
+}
+function whole(i){
+  tile(i);
+  box(0,0,100,100,wash(0,100,'#fff5c80b','#241b1b28'));
+}
+function pieces(i,p,returning){
+  const spread=returning?clamp((p-.17)/.83):clamp((p-.77)/.23);
+  if(spread===0){whole(i);return}
+  patterns[i].pieces.forEach((pts,k)=>{
+    const x=pts.reduce((s,a)=>s+a[0],0)/pts.length;
+    const y=pts.reduce((s,a)=>s+a[1],0)/pts.length;
+    const t=ease((spread-rand(i,k)*.19)/.81);
+    if(t===1)return;
+    const dx=(x-50)*t*.42,dy=returning?24*t:t*t*48-17*t;
+    at(x+dx,y+dy,()=>{
+      c.translate(-x,-y); polygon(pts); c.clip(); whole(i);
+      c.strokeStyle='#2218219a';c.lineWidth=3;c.stroke();
+    },1-t,1-t,(rand(i,k+18)-.5)*t*1.5);
+  });
+}
+function breakBlock(i,p){
+  if(p>=1)return;
+  pieces(i,p,false);
+  if(p<.9)crop(()=>{
+    alpha(1-ease((p-.78)/.12),()=>{
+      box(0,0,100,100,wash(0,100,'#281b2b00','#281b2b50'));
+      cracks(i,p**.78,'#836078');
+    });
+  });
+  chips(i,p);
+}
+function living(i,p){
+  if(p>=1){whole(i);return}
+  const inv=1-p;
+  crop(()=>{
+    pieces(i,inv,true);
+    const lines=patterns[i].lines;
+    alpha(1-ease((p-.48)/.5),()=>{
+      for(let [start,duration,size,pts] of lines.slice(0,5)){
+        const t=(p-start*.54)/(duration*.8);
+        trace(pts,t,5*size*weight,'#5c3c25');
+        trace(pts,t,2.4*size*weight,amber);
+      }
+    });
+  });
+  chips(i,inv,true);
+}
+function hairline(i) {
+  if(!idle)return;
+  alpha(idle,()=>trace(patterns[i].lines[0][3],.24,2.4,'#4b3121'));
+}
+// Short splits at the lip identify rotten ground even before anything is placed.
+function lip(i,time){
+  const f=rand(i,17), x=22+52*f;
+  const y=12+27*rand(i,41), dir=i%3===0?-1:1;
+  const pts=[[x,0],[x-8*dir,y*.43],[x+2*dir,y*.6],[x-(9+f*5)*dir,y]];
+  alpha(.87,()=>{
+    at(1,1,()=>trace(pts,1,6*weight,'#d8adbc'));
+    trace(pts,1,5.4*weight,'#352330');
+    fill('#352330',[x-10,0],[x+6,0],pts[1]);
+    trace([pts[1],[x-16*dir,y*.4],[x-23*dir,y*.61]],1,3*weight,'#352330');
+    if(f>.4) trace([[x-24,0],[x-31,7],[x-28,17]],1,3.4*weight,'#352330');
+  });
+  if(f<.38)return;
+  const t=(time*.7+rand(i,2))%1;
+  alpha(Math.sin(t*Math.PI),()=>at(x+7*t,-6-33*t,()=>{
+    fill('#452b40',[-4,0],[1,-5],[4,3]);
+  },1,1,t*4));
+}
+function thorn(i,p,crown=false){
+  const height=ease(p/.52);
+  const grow=.12+.88*height;
+  const f=rand(i,7);
+  // Broad dark base, flat team-coloured face. All points refer to the support.
+  function spike(x,w,h,lean){
+    const tip=[x+lean*grow,-h*grow], l=[x-w/2,2],r=[x+w/2,2];
+    fill(dark,l,tip,r);
+    if(height>0)alpha(height,()=>{
+      fill(team,[x-w*.26,-h*grow*.21],[x+lean*grow*.97,-h*grow*.95],[x+w*.06,-h*grow*.18]);
+    });
+  }
+  fill(dark,[0,2],[21,-4],[53,-2],[79,-6],[100,2],[86,5],[42,3],[18,7]);
+  spike(17,25,28+25*f,-10+7*f);
+  spike(77,30,40+18*rand(i,2),13);
+  spike(44+4*f,crown?43:37,crown?103:68+22*f,crown?0:32*f-15);
+  if(crown) {
+    spike(23,20,70,-15);spike(69,21,74,16);
+  }
+}
+function thornCell(i,p,crown=false){
+  const damage=clamp((p-.38)/.62);
+  if(damage)at(100,100,()=>crop(()=>cracks(i,damage*.88,team)),-1,-1);
+  thorn(i,p,crown);
+}
+function makeSky(){
+  const bg=document.createElement('canvas');
+  bg.width=2880;bg.height=624;
+  c=bg.getContext('2d');c.scale(1.2,1.2);
+  box(0,0,2400,520,wash(0,520,'#a8c9df','#ece7cb'));
+  for(let layer=0;layer<2;layer++){
+    c.globalAlpha=.09+layer*.10;
+    for(let i=-1;i<25;i++){
+      let h=300+rand(i,layer+1)*390;
+      c.drawImage(art.trees_all_layers,i*125-80,115+155*rand(i,layer+2)-h*.25,h*.58,h);
+    }
+  }
+  c.globalAlpha=1;
+  box(0,0,2400,520,wash(0,520,'#d5e6dc22','#65858688'));
+  return bg;
+}
+function ledge(n,hole,placed,roots,rot,barbs,p,time){
+  const w=n*100;
+  const outline=new Path2D();
+  outline.roundRect(0,0,w,335,15);
+  c.save(); c.clip(outline);
+  for(let j=0;j<4;j++)for(let i=0;i<n;i++)at(100*i,100*j,()=>{
+    tile(i,j);
+    if(!bare&&roots)hairline(i);
+    box(0,0,2,100,'#251c191b');box(0,0,100,2,'#251c191b');
+  });
+  box(0,0,w,335,wash(0,320,'#29181006','#22181669'));
+  if(surface==='loam')box(0,0,w,36,wash(15,36,'#829549db','#72855000'));
+  c.lineWidth=10;c.strokeStyle='#31251eee';c.stroke(outline);c.restore();
+  if(surface==='loam')for(let i=0;i<n;i++){
+    if(i===hole||i===placed||(barbs&&i>=1&&i<=3))continue;
+    let h=20+rand(i,45)*36;
+    c.drawImage(art.grass_tufts,(i*5%9)*77,0,77,120,12+i*100,3-h,45,h);
+  }
+  if(!bare&&rot){
+    for(let i=0;i<n;i++)if(i!==hole)at(i*100,0,()=>lip(i,time));
+    for(let j=0;j<3;j++){
+      at(0,(j+1)*100,()=>lip(5+j,time),1,1,-Math.PI/2);
+      at(w,j*100,()=>lip(9+j,time),1,1,Math.PI/2);
+    }
+  }
+  if(!bare&&barbs)for(let i=1;i<=3;i++)at(i*100,0,()=>{
+    const phase=clamp(p*(i===2?1.5:1.08));
+    thornCell(i,phase,i===2);
+  });
+  if(hole>=0&&p<1)at(hole*100,0,()=>{
+    const transform=c.getTransform();
+    c.drawImage(art.sky,transform.e,transform.f,120,120,0,0,100,100);
+    if(!bare)living(hole,p);
+  });
+  if(placed>=0&&p<1)at(placed*100,-100,()=>bare?whole(placed):breakBlock(placed,p));
+}
+function scene(frame,time){
+  const p=frame/36;
+  c=$('scene').getContext('2d');
+  c.setTransform(1.2,0,0,1.2,0,0);
+  c.drawImage(art.sky,0,0,2400,520);
+  if(cliff)at(300,210,()=>ledge(18,8,11,true,true,true,p,time));
+  else for(let k=0;k<4;k++)at(50+600*k,210,()=>{
+    ledge(5,k===1?2:-1,k===2?2:-1,k===1||k===3,k>=2,k===0,p,time);
+  });
+}
+const frames=[0,8,16,24,32,36];
+function strips(){
+  for(let id of ['rot','root','thorn']){
+    const canvas=$(id);
+    canvas.width=2520;canvas.height=372;
+    c=canvas.getContext('2d');c.scale(2.1,2.1);
+    frames.forEach((frame,k)=>at(k*200+100,88,()=>{
+      const p=frame/36;
+      c.beginPath();c.roundRect(-94,-82,188,164,7);
+      c.fillStyle=wash(-82,82,'#9db0b8','#79898c');c.fill();
+      c.clip();
+      if(id==='thorn'){
+        at(-40,0,()=>{whole(2);thornCell(2,p)},.8);
+      }else at(-54,-54,()=>{
+        c.strokeStyle='#d9e5df80';c.lineWidth=1;
+        c.strokeRect(0,0,100,100);
+        if(id==='rot')breakBlock(2,p);
+        else living(2,p);
+      },1.08);
+    }));
+  }
+}
+function update(){
+  const f=Number($('seek').value);
+  $('time').textContent=f+' / 36 frames';
+  scene(f,f/60);
+}
+function redraw(){
+  surface=$('surface').value;team=$('team').value;
+  weight=Number($('weight').value)/100;
+  idle=Number($('idle').value);
+  bare=$('bare').getAttribute('aria-pressed')==='true';
+  cliff=$('cliff').getAttribute('aria-pressed')==='true';
+  strips(); update();
+}
+let request=0,last=0,clock=0;
+function tick(now){
+  clock+=(now-last)*.06*Number($('rate').value);
+  last=now;
+  const frame=Math.min(36,Math.floor(clock%66));
+  $('seek').value=frame;
+  $('time').textContent=frame+' / 36 frames';
+  scene(frame,clock/60);
+  request=requestAnimationFrame(tick);
+}
+function pause(){cancelAnimationFrame(request);request=0;$('play').textContent='▶ Play'}
+async function init(){
+  await Promise.all(['Tiles/loam','Tiles/moss_stone','Tiles/snow','Tiles/obsidian',
+    'trees_small/trees_all_layers','grass_tufts'].map(async file=>{
+      const img=new Image();
+      img.src='../Assets/'+file+'.png';await img.decode();
+      art[file.split('/').pop()]=img;
+    }));
+  art.sky=makeSky();
+  const labels=$('labels').innerHTML;
+  for(let id of ['cliff','bare'])$(id).onclick=()=>{
+    $(id).setAttribute('aria-pressed',String($(id).getAttribute('aria-pressed')!=='true'));
+    redraw();
+    $('labels').innerHTML=cliff?'<span style="grid-column:1/-1">Bird Cliff &nbsp; / &nbsp; Living root and rot across 18 blocks</span>':labels;
+  };
+  for(let id of ['team','surface','weight','idle'])$(id).oninput=redraw;
+  $('steps').innerHTML=frames.map(f=>'<span>Frame '+f+'</span>').join('');
+  $('play').onclick=()=>{
+    if(request)return pause();
+    clock=0;last=performance.now();$('play').textContent='Ⅱ Pause';request=requestAnimationFrame(tick);
+  };
+  $('seek').oninput=()=>{pause();update()};
+  $('note').textContent='Play animates the ledge at the top. The enlarged rows show six stages. Thorn growth is condensed for comparison.';
+  redraw();
+  if(location.hash==='#cliff')$('cliff').click();
+}
+init().catch(err=>{$('note').textContent='Unable to load the study. '+err});
+</script>
+</html>

@@ -939,7 +939,7 @@ public class BlockThrowTests(ITestOutputHelper output)
                                 capturedCoreAlpha[k]   = t[coreStart + k].Color.A / 255f;
                             }
                             capturedCom = capturedCorePts[0];
-                            capturedVel = pt.ComputeAutoThrowVelocity(capturedCom, pt.PeelCount, pt.OrbType, cfg);
+                            capturedVel = pt.ComputeGuideArcVelocity(capturedCom, pt.PeelCount, pt.OrbType, cfg);
                         }
                     }
                 });
@@ -963,6 +963,70 @@ public class BlockThrowTests(ITestOutputHelper output)
             // Tail must fade noticeably dimmer than the body near the head.
             Assert.True(capturedCoreAlpha[1] > capturedCoreAlpha[^1] * 3f,
                         $"streak should fade smoothly along arc (seg1={capturedCoreAlpha[1]:F3}, last={capturedCoreAlpha[^1]:F3})");
+        }
+        finally
+        {
+            cfg.BlockPeelEnabled = prevPeel;
+            cfg.GrabAutoThrowOnBreakout = prevAuto;
+        }
+    }
+
+    [Fact]
+    public void PullArcStreak_ShowsFullOutwardSweepArcEvenWhenCursorHeldStill()
+    {
+        var cfg = MovementConfig.Current;
+        bool prevPeel = cfg.BlockPeelEnabled;
+        bool prevAuto = cfg.GrabAutoThrowOnBreakout;
+        cfg.BlockPeelEnabled = true;
+        cfg.GrabAutoThrowOnBreakout = true;
+        try
+        {
+            var onFloor = new Vector2(5 * Chunk.TileSize + Chunk.TileSize * 0.5f,
+                                      3 * Chunk.TileSize + Chunk.TileSize * 0.5f);
+            var aimDir  = Vector2.Normalize(new Vector2(1.4f, -1f));
+            var holdPos = onFloor + aimDir * 14f; // straining without breaking out
+
+            var script = new InputScript()
+                .For(10, new PlayerInput { MouseWorldPosition = onFloor })
+                .For(8,  new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = onFloor })
+                // Hold the cursor stationary at the aim angle so SwipeVel decays near zero.
+                .Forever(new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = holdPos });
+
+            Vector2? guideVel = null;
+            Vector2? liveVel  = null;
+            float    maxSwipe = MathF.Max(1f, cfg.GrabAutoThrowSwipeMaxSpeed);
+            Vector2? simulatedFullSweepVel = null;
+
+            SimRunner.RunMulti(Build(script, DeepGround(), 45),
+                onFrameEntities: (f, ps, es) =>
+                {
+                    if (f != 36) return;
+                    foreach (var e in es)
+                    {
+                        if (e is not PullPointEntity pt || pt.IsDead || pt.PeelCount == 0 || pt.PeelStrain <= 0.01f) continue;
+                        var t = new TelegraphList();
+                        pt.Telegraph(t);
+                        int coreStart = pt.PeelCount + PullPointEntity.ArcPreviewFrames;
+                        var com = t[coreStart].A;
+                        guideVel = pt.ComputeGuideArcVelocity(com, pt.PeelCount, pt.OrbType, cfg);
+                        liveVel  = pt.ComputeAutoThrowVelocity(com, pt.PeelCount, pt.OrbType, cfg);
+                        // Compare against an actual outward full-speed sweep along the current pull angle.
+                        var prevSwipe = pt.SwipeVel;
+                        pt.SwipeVel = Vector2.Normalize(pt.TargetPos - com) * maxSwipe;
+                        simulatedFullSweepVel = pt.ComputeAutoThrowVelocity(com, pt.PeelCount, pt.OrbType, cfg);
+                        pt.SwipeVel = prevSwipe;
+                    }
+                });
+
+            Assert.NotNull(guideVel);
+            Assert.NotNull(liveVel);
+            Assert.NotNull(simulatedFullSweepVel);
+            // Guide arc matches sweeping away at full speed along the current pull angle,
+            // strictly longer/faster than the momentary stationary-cursor release velocity.
+            Assert.Equal(simulatedFullSweepVel.Value.X, guideVel.Value.X, precision: 3);
+            Assert.Equal(simulatedFullSweepVel.Value.Y, guideVel.Value.Y, precision: 3);
+            Assert.True(guideVel.Value.Length() > liveVel.Value.Length() * 1.15f,
+                $"expected outward-sweep guide speed ({guideVel.Value.Length():F1}) > stationary live speed ({liveVel.Value.Length():F1})");
         }
         finally
         {

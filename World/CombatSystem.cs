@@ -299,11 +299,15 @@ public sealed class CombatSystem
             {
                 foreach (var hb in hurtboxes.All)
                 {
-                    if (hit.Owner == hb.Owner && !AcrossTeams(in hit, in hb, resolve)) continue;
-                    // Co-op: the two players are allies — no player-faction hit lands on
-                    // the other player (slashes, projectiles and thrown blocks all carry
-                    // their thrower's player faction as Owner).
-                    if (Coop && Factions.IsPlayer(hit.Owner) && Factions.IsPlayer(hb.Owner)) continue;
+                    bool selfHarm = !hit.SelfHarmTarget.IsNone && hb.Target == hit.SelfHarmTarget;
+                    if (!selfHarm)
+                    {
+                        if (hit.Owner == hb.Owner && !AcrossTeams(in hit, in hb, resolve)) continue;
+                        // Co-op: the two players are allies — no player-faction hit lands on
+                        // the other player (slashes, projectiles and thrown blocks all carry
+                        // their thrower's player faction as Owner).
+                        if (Coop && Factions.IsPlayer(hit.Owner) && Factions.IsPlayer(hb.Owner)) continue;
+                    }
                     // Sticky boxes keep talking to targets they already hit (below).
                     bool seen = alreadyHit.Contains(hb.Target);
                     if (seen && hit.Stick == StickPhase.None) continue;
@@ -520,8 +524,12 @@ public sealed class CombatSystem
             foreach (var hb in hurtboxes.All)
             {
                 if (hb.Target == hit.Source) continue;
-                if (hit.Owner == hb.Owner && !AcrossTeams(in hit, in hb, resolve)) continue;
-                if (Coop && Factions.IsPlayer(hit.Owner) && Factions.IsPlayer(hb.Owner)) continue;
+                bool selfHarm = !hit.SelfHarmTarget.IsNone && hb.Target == hit.SelfHarmTarget;
+                if (!selfHarm)
+                {
+                    if (hit.Owner == hb.Owner && !AcrossTeams(in hit, in hb, resolve)) continue;
+                    if (Coop && Factions.IsPlayer(hit.Owner) && Factions.IsPlayer(hb.Owner)) continue;
+                }
                 if (!SweptEntry(verts, axes, d, hb.Region, out float t, out var n)) continue;
                 if (t >= bestT) continue;
                 found = true; bestT = t; bestN = n; bestId = hb.Target;

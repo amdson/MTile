@@ -200,12 +200,16 @@ public sealed class MotionFxSystem
                     // Pushes kick from the feet; the water double jump from the body.
                     bool fromBody = p.CurrentMoveVars.WaterJumpKind == WaterJumpKind.DoubleJump;
                     var kickPos = fromBody ? pos : new Vector2(pos.X, p.Body.Bounds.Bottom);
-                    Effects.WaterKickBurst(_particles, kickPos, vel);
+                    bool kickLava = sim?.Chunks != null && FluidForces.Sample(p.Body, sim.Chunks).InLava;
+                    Effects.WaterKickBurst(_particles, kickPos, vel, lava: kickLava);
                     break;
-                case DashState when sim?.Chunks != null
-                        && FluidForces.Sample(p.Body, sim.Chunks).Submersion >= SwimmingState.ExitSubmersion:
-                    Effects.WaterDashWake(_particles, pos, p.CurrentMoveVars.DashDir);
+                case DashState when sim?.Chunks != null:
+                {
+                    var dashFluid = FluidForces.Sample(p.Body, sim.Chunks);
+                    if (dashFluid.Submersion >= SwimmingState.ExitSubmersion)
+                        Effects.WaterDashWake(_particles, pos, p.CurrentMoveVars.DashDir, lava: dashFluid.InLava);
                     break;
+                }
             }
         }
         if (dj && !t.DoubleJumped)
@@ -289,8 +293,9 @@ public sealed class MotionFxSystem
             int n = Tick(ref t.WallAcc, 8f + MathF.Abs(vel.Y) * 0.08f, dt);
             var contact = n > 0 ? WallHand(p, anim, wws.WallDir, pos + new Vector2(wws.WallDir * halfW, 6f))
                                 : default;
+            bool wallLava = n > 0 && sim?.Chunks != null && FluidForces.Sample(p.Body, sim.Chunks).InLava;
             for (int i = 0; i < n; i++)
-                Effects.SwimBubble(_particles, contact, new Vector2(-wws.WallDir * 14f, -vel.Y * 0.25f));
+                Effects.SwimBubble(_particles, contact, new Vector2(-wws.WallDir * 14f, -vel.Y * 0.25f), lava: wallLava);
         }
 
         // ── Trunk slide bark dust, leaf rustle ────────────────────────────────

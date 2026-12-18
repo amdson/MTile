@@ -38,8 +38,9 @@ public sealed class CosmeticUpdateSystem
     private float _localPeakFallSpeed;
     private float _localPeakFallAge;
 
-    // Render-only per-body submersion tracker for water entry/exit splashes & swim bubbles.
+    // Render-only per-body submersion tracker for water/lava entry/exit splashes & swim bubbles.
     private readonly Dictionary<EntityId, float> _prevSubmersion = new();
+    private readonly Dictionary<EntityId, bool>  _prevInLava     = new();
     private float _swimBubbleAccum;
 
     // Reused scratch for terrain no-penetration half-planes (TerrainSurfaces.Extract).
@@ -256,22 +257,25 @@ public sealed class CosmeticUpdateSystem
         if (p == null) return;
         var sample = FluidForces.Sample(p.Body, chunks);
         float prev = _prevSubmersion.TryGetValue(p.Id, out float s) ? s : 0f;
+        bool prevLava = _prevInLava.TryGetValue(p.Id, out bool l) && l;
         _prevSubmersion[p.Id] = sample.Submersion;
+        _prevInLava[p.Id]     = sample.InLava;
 
         float speed = p.Body.Velocity.Length();
         if (prev < 0.18f && sample.Submersion >= 0.18f && speed > 28f)
         {
             float surfaceY = float.IsFinite(sample.SurfaceY) ? sample.SurfaceY : p.Body.Position.Y;
-            Effects.WaterSplash(_particles, new Vector2(p.Body.Position.X, surfaceY), speed, entering: true);
+            Effects.WaterSplash(_particles, new Vector2(p.Body.Position.X, surfaceY), speed,
+                                entering: true, lava: sample.InLava);
         }
         else if (prev >= 0.25f && sample.Submersion < 0.10f && p.Body.Velocity.Y < -35f)
         {
             Effects.WaterSplash(_particles, new Vector2(p.Body.Position.X, p.Body.Bounds.Bottom),
-                                MathF.Abs(p.Body.Velocity.Y), entering: false);
+                                MathF.Abs(p.Body.Velocity.Y), entering: false, lava: sample.InLava || prevLava);
         }
         else if (emitBubble && sample.Submersion >= 0.35f && speed > 12f)
         {
-            Effects.SwimBubble(_particles, p.Body.Position, p.Body.Velocity);
+            Effects.SwimBubble(_particles, p.Body.Position, p.Body.Velocity, lava: sample.InLava);
         }
     }
 

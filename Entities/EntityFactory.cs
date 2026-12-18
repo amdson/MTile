@@ -89,6 +89,7 @@ public static class EntityFactory
         // Random stream, timers and state come back through ReadState.
         EntityKind.Frog       => new FrogEnemy(pos),
         EntityKind.FrogMutant => new FrogEnemy(pos, mutant: true),
+        EntityKind.DiveBird   => new DiveBirdEnemy(pos),
         _ => null,
     };
 

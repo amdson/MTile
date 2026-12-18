@@ -182,6 +182,15 @@ public class PlayerCharacter : IHittable
     // ordinary hit.
     private int _lastDamageFrame = int.MinValue / 2;
 
+    // Lava burn hazard (World/Fluids.cs): lava is swimmable like water, but rapidly
+    // damages any immersed player. Applied directly (no shield block, no hitstun/hitstop)
+    // so guard cannot cheese lava and the player can always swim or jump out.
+    public const int   LavaDamageIntervalFrames = 12;     // 5 ticks/s at 60 Hz
+    public const float LavaDamagePerTick        = 0.45f;  // 2.25 HP/s (~2.2 s to KO a 5 HP player)
+    public const float LavaSubmersionThreshold  = 0.12f;
+    private int _lastLavaFrame = -1000;
+    public  int LastLavaFrame => _lastLavaFrame;
+
     // Out-of-combat HP regen. Deliberately a slow trickle behind a long delay, not
     // the fast pool it was: under the escalation model direct hits cost no HP, so a
     // brisk 0.8/s refill only ever undid a crush landing, and the lasting pressure
@@ -214,6 +223,18 @@ public class PlayerCharacter : IHittable
         // Early-outs still return the authored impulse so a stab that pogoes off a
         // parrying/invulnerable player recoils the attacker exactly as before.
         if (_abilities.Combat.IsInvulnerable(_frame)) return hit.KnockbackImpulse;
+
+        // Instant-kill hazards (e.g. explosive bird_cliff DiveBirds): bypass block/knockback
+        // and KO the player outright (respawn i-frames already suppress PublishHurtboxes,
+        // and timed Blade slashes beat the swoop in CombatSystem.ResolveClanks).
+        if (hit.InstantKill)
+        {
+            float lethal = MathF.Max(Health, hit.BodyDamage);
+            Health = 0f;
+            _abilities.Combat.AddDamage(lethal);
+            _lastDamageFrame = _frame;
+            return Vector2.Zero;
+        }
 
         // Guard — timing-based (CombatState.ResolveGuard). A hit inside the aimed cone arriving
         // inside the window right after the stance came up is absorbed completely: no
@@ -442,6 +463,7 @@ public class PlayerCharacter : IHittable
         // by the hit that killed the last one.
         _abilities.Combat.DamageTaken = 0f;
         _lastDamageFrame = int.MinValue / 2;
+        _lastLavaFrame   = -1000;
         _abilities.Combat.HoldingBody  = false;
         _abilities.Combat.HeldVelocity = Vector2.Zero;
         _abilities.Combat.GuardRecoilJumpLocked = false;
@@ -864,10 +886,30 @@ public class PlayerCharacter : IHittable
             _lastCrushFrame = _frame;
         }
 
+        // Lava burn: swimmable fluid that rapidly damages immersed players. Applied
+        // directly (bypassing shield-guard and without hitstun/hitstop) so the player
+        // can never cheese lava with guard and is never stun-locked from swimming out.
+        if (IsAlive && chunks != null && _frame - _lastLavaFrame >= LavaDamageIntervalFrames)
+        {
+            var lavaSample = FluidForces.Sample(Body, chunks);
+            if (lavaSample.LavaSubmersion >= LavaSubmersionThreshold)
+            {
+                Health = MathF.Max(0f, Health - LavaDamagePerTick);
+                _abilities.Combat.AddDamage(LavaDamagePerTick);
+                _abilities.Combat.LastHitFrame       = _frame;
+                _abilities.Combat.LastHitDir         = -Vector2.UnitY;
+                _abilities.Combat.LastHitImpulse     = 40f;
+                _abilities.Combat.LastHitStopSeconds = 0f;
+                _abilities.Combat.LastHitWasSweet    = false;
+                _lastDamageFrame = _frame;
+                _lastLavaFrame   = _frame;
+            }
+        }
+
         // Out-of-combat regen: HP trickles back once you've been clear of damage —
         // hits included, not just crushes — for RegenDelaySeconds. Combat.DamageTaken
         // does NOT regen; it's the running tally of the whole life.
-        if (Health < MaxHealth
+        if (IsAlive && Health < MaxHealth
             && _frame - _lastDamageFrame >= SimFrames.FromSeconds(RegenDelaySeconds, dt))
             Health = MathF.Min(MaxHealth, Health + HealthRegenPerSecond * dt);
 
@@ -1345,6 +1387,7 @@ public class PlayerCharacter : IHittable
         d.HitInvulnRemaining = _hitInvulnRemaining;
         d.LastCrushFrame     = _lastCrushFrame;
         d.LastWavePinFrame   = _lastWavePinFrame;
+        d.LastLavaFrame      = _lastLavaFrame;
         d.LastDamageFrame    = _lastDamageFrame;
         d.Frame              = _frame;
         d.StateIndex         = _stateRegistry.IndexOf(_currentState);
@@ -1373,6 +1416,7 @@ public class PlayerCharacter : IHittable
         _hitInvulnRemaining = s.HitInvulnRemaining;
         _lastCrushFrame     = s.LastCrushFrame;
         _lastWavePinFrame   = s.LastWavePinFrame;
+        _lastLavaFrame      = s.LastLavaFrame;
         _lastDamageFrame    = s.LastDamageFrame;
         _frame              = s.Frame;
 

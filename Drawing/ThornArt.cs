@@ -5,18 +5,8 @@ using Microsoft.Xna.Framework.Graphics;
 
 namespace MTile;
 
-// Hand-inked watercolor sprite atlases and pixel-aligned team-tint masks for:
-//   - interior spreading thorn vine-cracks (Minecraft-style 10-stage progression,
-//     64x64 texels per tile matching TerrainInk.InkTexels);
-//   - the block-eater heart bulb (128x128);
-//   - surface thorns on block faces (128x128 slots: armed briar clumps, creeping
-//     runner bridges, unarmed coiled seeding sprouts, and Seed Crown mother roots).
-//
-// Each asset is a (Base, Accent) pair:
-//   Base   — carved dark fissures / sepia-inked watercolor briar wood (neutralized
-//            where accents sit so red/violet team tints never pick up cyan bleed);
-//   Accent — shaded grayscale-white + alpha mask for sharp thorn barbs, inner sap
-//            veins, and Seed Crown blossoms, tinted by team colour at draw time.
+// Block-eater heart and spreading vine cracks. ThornRenderer draws surface
+// spikes and their damage directly from triangles.
 //
 // Straight-alpha PNGs loaded via Texture2D.FromStream are premultiplied in place
 // (same convention as GrassTuftSheet) so SpriteBatch's default AlphaBlend renders
@@ -29,7 +19,7 @@ public sealed class ThornArt
     public const int CrackEdgeVariants   = 4;    // rows 0..3: directional entry from bottom
     public const int CrackRadialVariants = 2;    // rows 4..5: center-burst (hearts / omni)
 
-    // ── Surface thorn atlas (1408 x 128) ───────────────────────────────────────
+    // Legacy surface atlas layout retained for the art generator and asset tests.
     public const int SurfaceSlot       = 128;
     public const int SurfaceBaseY      = 121;    // block surface contact line inside 128px slot
     public const int ClumpStart        = 0;
@@ -45,23 +35,17 @@ public sealed class ThornArt
     public Texture2D CrackAccent   { get; }
     public Texture2D HeartBase     { get; }
     public Texture2D HeartAccent   { get; }
-    public Texture2D SurfaceBase   { get; }
-    public Texture2D SurfaceAccent { get; }
 
     public bool HasCracks  => CrackBase != null && CrackAccent != null;
     public bool HasHeart   => HeartBase != null && HeartAccent != null;
-    public bool HasSurface => SurfaceBase != null && SurfaceAccent != null;
 
     private ThornArt(Texture2D crackBase, Texture2D crackAccent,
-                     Texture2D heartBase, Texture2D heartAccent,
-                     Texture2D surfaceBase, Texture2D surfaceAccent)
+                     Texture2D heartBase, Texture2D heartAccent)
     {
         CrackBase     = crackBase;
         CrackAccent   = crackAccent;
         HeartBase     = heartBase;
         HeartAccent   = heartAccent;
-        SurfaceBase   = surfaceBase;
-        SurfaceAccent = surfaceAccent;
     }
 
     public static Rectangle CrackSource(int variant, int stage)
@@ -77,10 +61,8 @@ public sealed class ThornArt
         var ca = LoadPremul(device, open, "thorn_cracks_accent.png");
         var hb = LoadPremul(device, open, "eater_heart_base.png");
         var ha = LoadPremul(device, open, "eater_heart_accent.png");
-        var sb = LoadPremul(device, open, "thorns_base.png");
-        var sa = LoadPremul(device, open, "thorns_accent.png");
-        if (cb == null && hb == null && sb == null) return null;
-        return new ThornArt(cb, ca, hb, ha, sb, sa);
+        if (cb == null && hb == null) return null;
+        return new ThornArt(cb, ca, hb, ha);
     }
 
     private static Texture2D LoadPremul(GraphicsDevice device, Func<string, Stream> open, string file)

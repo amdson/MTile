@@ -1,8 +1,22 @@
-TODO group C
-- implement the astra style suggestions detailed in /Users/amdson/dev/MTile/Plans/GAMEPLAY_VISUAL_POLISH.md
-- source some background noises (wind, grass, nature, etc) DON"T GENERATE
-- make larger clods significantly harder to throw. (pulling more than 3-4 stone straight out of the ground should be impossible, pulling 3-4 stone straight out of ground should be possible, but should take significant time, pulling e.g. 1 dirt should still be fast, pretty large e.g. 10 blocks of stone should be pullable if they're disconnected from attachment points already, or attached to external blocks through few connections) all of this should be doable by tuning existing constants. 
-- fix the block crumbling noise. it should sound like soil crumbling, not this weird accordion sound
+- lower bird HP to zero in bird_cliff
+- make bird swoop more telegraphed e.g. visible stop to flight, a flap up, a subtle flash and a caw, and then the arc. 
+- reset birds on player death
+- fix player respawn after death, make sure they never spawn inside blocks (line search up from default spawn to first empty space)
+- make bird_cliff birds explode and cause instant death on hit, nevermind about the knockback. 
+
+- Following the initial throw, clods should hurt self
+- some kind of animation for building or attempting to build (holding RMB). low priority so that other animations override if happening simultaneously
+- a bird enemy with a stylized flapping animation that can naturally hover and swoop
+- a regenerating "living root" block overlay. wooden vine looking overall, with an internal looking glow showing in places. on breaking the infested block, the vine overlay should remain, and it should rapidly and visibly regenerate the broken block. the overlay should be visible when the block is broken, but otherwise subtle. the regeneration speed should be tunable, and default to fast enough that it's impossible to tunnel through ground. 
+- a destructive "rot" overlay that can be set on blocks. when blocks are placed on top of rot-invested blocks, they should rapidly be destroyed by a decay effect. rot and living root should be able to apply to a block simultaneously
+- more easily visible thorns, with less fine-detail. stylized, obviously spiky
+- a rework of stone textures for the island stage, so that the blocks are more cohesive. support for mild blending between stone/dirt, dirt/sand, etc, so that block boundaries don't look so bad. 
+- lava as a direct copy of water with slower propogation rules. lava should be swimmable, but should also rapidly damage the player.
+- a minigame set on a high, narrow, stone pillar, capped by a thicker layer of dirt, in which the player must avoid being knocked off by diving birds. the birds should alternate between swarming mode, in which they fly back and forth a decent distance away from the player, and diving mode in which they dive at the player in a swooping arc, slow enough to dodge, but not easy to dodge. if they miss, they should go back to swarming. over time, more and more birds should flock into the sky. on impact, the birds should do fairly high knockback to the player. the birds should be possible to hit away with a correctly timed slash, or hitable by clods. they should die after say 2 hp of damage. the cliff should have the living wood regeneration and rot effects
+- 
+
+
+
 
 TODO GROUP C-1
 make the tnt explosive more on-theme. maybe a stylized pinecone that emits spore-looking particles. 
@@ -11,61 +25,11 @@ TODO GROUP D
 - implement z-layer for blocks. all blocks have a default z-layer terraria style, eithe -1, 0, or +1. only 0 blocks block the player. the player walks in front of +1 (or behind, whatever photoshop convention is) and walks behind -1. for now, tree trunks are +1 and tree leaves are -1. although the player cannot run into non-zero z-layer blocks, they should be able to hit them with attacks like normal, and there should be a z-axis friction, configurable by block type. leaves should have modest friction. the player should be able to do the equivalent of wall jumping off of z-axis blocks like tree trunks, and should be able to slide down them and, jump-climb them, etc. this may require the introduction of new movement states. it should be possible to place blocks on top of each other in the z-layer, and the top block should be destroyed first. 
 - implement swimming movement state properly. player should hover in water with neutral buyancy. they should visibly lean forward with arms slightly forward and should slightly move arms and legs to swim. they should be able to push off from blocks below water with jump, etc, but should not be able to walk forward using them, defaulting to swimming. "air" resistance should be high, and force available should be low-ish so that movement is slightly sluggish. shift-dash should be available, and a water version of double jump should always be available, but should be fairly weak and have a moderate, move-specific, cooldown. 
 
-TODO GROUP A
-- add wavy, boundary between dirt and stone in island stage for a more natural appearance
-- add sounds for thorn growth (crumbling and growing)
-- update strength table for thorn infested blocks (minus 80 % durability)
-- fix clods being throwable through terrain (no-clip is strictly for when clods are being thrown at a shallow angle from surfaces, to prevent awkward physics. the obvious fix is to make no-clip less strong, but add a term to clod breakaway that accounts for pushing into blocks, so that it's difficult for the clod to break away when it's being pushed directly into other tiles)
-- when blocks are destroyed, especially by a big hit, account for the direction of the attack that destroyed them in the particles that are emitted. try for a shockwave like effect for big hits, built out of mostly the same vocabulary of particles
-- bring pvp mode for wasm online to professional standard. exhaustive bug fixes, quality checks, basic ui completeness, etc. it's been a while since wasm was updated, so first just get it all working
-- fix bug in building where if sprout outlines make contact with a surface, blocks grow backwards along sprout path. enforce that sprouts must grow in player placement order
-- make sure arc streak for clods is easily visible
-
-
-
-
-TODO GROUP B
-- make RMB followed by LMB in air summon a powerful explosive, but one which takes time to detonate. it should behave basically like TNT in minecraft, falling on creation and pulsing white ominously until its explosion several seconds later. the explosive should appear in the player's hands on LMB down, but should visibly charge while they hold LMB, only released at a preset time, or after LMB release. the charged explosive should be quite powerful, and it should be possible to hit it around with moves, but only fairly weakly (it should have an effective mass higher than the players, and high air resistance and friction). it should leave the player's hands with a small amount of momentum determined by player mouse position. 
-- add some small (5-9 block radius) islands in the 12-25 block range out from the main island in the island stage
-- add a fractured island stage with crumbled, cracked, terrain. 
-- make bots capable of exploiting avalanche properly, especially for forcing players off-stage. 
-- make bots willing/able to destroy terrain with spikes situationally
-- create a bot difficulty ladder
-
-
-
-1. it's a problem that terrain is so easy to fill the stage with. to guard against excessive towering, building under the stage, etc. to fix this, i'm thinking it'd be cool if we kept spikes functionally very similar to how they are now, but rebranded them as block eating thorns, combining several of the plant mechanics. over time, spike thorns would differ from their current behavior in that they would spread into the block supporting them and destroy it. on recently placed blocks from either player, they would be much more effective at spreading, being capable of spreading sideways into blocks and upwards. they would not be able to spread  in non-player placed blocks, player blocks old enough to solidify. 
-random spreading strategy for the thorns when embedded into a block. thorns may spread sideways once every x ticks, and up every x/2 ticks. when spreading into non-player placed blocks, they should track their source, and never spread more than one sideways or two up from their source. sources may be a player placed block however. thorns placed on surface may always spread down, even on non-player placed blocks. thorn infested blocks may generate spike thorns on top of them through growth as well. thorn infeested blocks should be destroyed over time, so that it's like a spreading rot destroying blocks
-also change spike avalanche to leave thorns on surface of blocks it touches
-
-
-
-
-- nerf kick sweet spot launch speed (so it's not instadeath on stages)
-- gate crouch slash on holding down and slashing, not on being in crouch state and slashing.
-- nerf max size of avalanches
-- lower groundslash combo click gap combo window
-- increase the strength of burst, especially charged burst, until it's about 50% the strength of a kick
-- fix bugs with clod passing through terrain long after spawn
-- remove aoe damage of clods, just keep the hitbox
-- threshold hitstun etc on a certain clod size
-- lower stun lengths across the board
-
-
-# MTile TODO (trimmed 2026-12-08)
-Completed items archived in `todo_done.txt`. Longer-horizon engineering debt & backlog live in `BACKLOG.md`.
-
-- fix movement bug, jumping while holding forwards under ceiling
-
-
-- [x] **Guard hit-bounce prototype (2026-12-08):** Implemented in `CombatState`/`PlayerCharacter`: grounded blocks halt forward momentum and apply a compact fast-decay `Launch` backward (keeping misspaced slashes inside shield-grab reach); airborne blocks reflect along the hit/shield angle; attacker jump/dash is locked for the recoil window (`GuardRecoilJumpLocked`) without stunning or setting `Helpless`. Play-test feel and tune speeds/decays.
-
----
 
 ## 1. Terrain, Building & Clods
 - [ ] **Fix mass ball hitbox:** `MassBall` currently has a 4 px body/hurtbox but publishes no attack hitbox—decide whether it should hit entities on contact and add one if so.
 - [ ] **Slow down avalanche block generation:** Tune down avalanche tile generation rate (see also `BACKLOG.md` §3.19 plant economy).
-- [ ] **More block types & fluids:** Decorative blocks, more block materials/types, and Minecraft/Terraria-style water/lava.
+- [ ] **Lava & decorative blocks:** Minecraft/Terraria-style lava, and purely decorative blocks. *(Done: water, and ten more block materials.)*
 
 ---
 
@@ -96,7 +60,6 @@ Completed items archived in `todo_done.txt`. Longer-horizon engineering debt & b
 - [ ] **Visual check & minor clip cleanup:** Eyeball `SiegePod` visuals on screen (`BACKLOG.md` §3.19); audit action particles/sprites against hitboxes; decide whether to retire unused single-keyframe `crouch.json`, `blockplace.json`, `blockpaint.json` and sync minor `biped` vs. `biped_rabbit` drift (`groundslash1–3` leftover `aim_pivot`/2nd attachment on `biped`, missing contacts on `biped/stepup.json`).
 
 ### Deferred Solver / Pipeline
-- [ ] **Evaluate `SwingTargetsEnabled`:** Test enabling `SwingTargetsEnabled` (currently `false` in `configs/anim_solver_config.json`) in play.
 - [ ] **Climb clip contact spans:** Either consume or prune inert `Contacts` spans on `arcjump`/`ledgepull`/`mantle`/`parkour`.
 - [ ] **Phase 4 solver (`BACKLOG.md` §2.7):** Horizontal `d.x` `ComOffset`, standalone `JointLimits` constraint class, local-SDF `NoPenetration`.
 

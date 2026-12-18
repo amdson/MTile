@@ -17,7 +17,7 @@ public sealed class PrimitiveBatch
 {
     private readonly GraphicsDevice _gd;
     private readonly BasicEffect _effect;
-    private VertexPositionColor[] _verts;
+    private readonly VertexPositionColorTexture[] _verts;
     private int _count;
     private PrimitiveType _type;
     private bool _active;
@@ -33,7 +33,8 @@ public sealed class PrimitiveBatch
             World              = Matrix.Identity,
             View               = Matrix.Identity,
         };
-        _verts = new VertexPositionColor[Math.Max(capacity, 6)];
+        // Flush on a whole primitive for both triangle and line lists.
+        _verts = new VertexPositionColorTexture[Math.Max(capacity / 6, 1) * 6];
     }
 
     // `transform` is the world->screen-pixel matrix (Camera.GetTransform). Projection
@@ -55,16 +56,25 @@ public sealed class PrimitiveBatch
         _active = true;
     }
 
-    public void Vertex(Vector2 pos, Color color)
+    // A textured run lets a broken piece keep the exact UVs of the original tile.
+    // Switch back to null for vertex colours alone.
+    internal void SetTexture(Texture2D texture)
+    {
+        if (!_active) throw new InvalidOperationException("Texture change outside Begin/End.");
+        if (_effect.Texture == texture) return;
+        Flush();
+        _effect.Texture = texture;
+        _effect.TextureEnabled = texture != null;
+        if (texture != null) _gd.SamplerStates[0] = SamplerState.LinearClamp;
+    }
+
+    public void Vertex(Vector2 pos, Color color) => Vertex(pos, color, Vector2.Zero);
+
+    internal void Vertex(Vector2 pos, Color color, Vector2 uv)
     {
         if (!_active) throw new InvalidOperationException("PrimitiveBatch.Vertex outside Begin/End.");
-        // Auto-flush on a primitive boundary so a triangle/line never straddles a flush.
-        int stride = _type == PrimitiveType.TriangleList ? 3 : 2;
-        if (_count + 1 > _verts.Length && _count % stride == 0)
-            Flush();
-        if (_count >= _verts.Length)
-            Array.Resize(ref _verts, _verts.Length * 2);
-        _verts[_count++] = new VertexPositionColor(new Vector3(pos, 0f), color);
+        if (_count == _verts.Length) Flush();
+        _verts[_count++] = new VertexPositionColorTexture(new Vector3(pos, 0f), color, uv);
     }
 
     public void Triangle(Vector2 a, Vector2 b, Vector2 c, Color ca, Color cb, Color cc)
@@ -102,6 +112,8 @@ public sealed class PrimitiveBatch
     {
         if (!_active) throw new InvalidOperationException("PrimitiveBatch.End without Begin.");
         Flush();
+        _effect.TextureEnabled = false;
+        _effect.Texture = null;
         _active = false;
     }
 }

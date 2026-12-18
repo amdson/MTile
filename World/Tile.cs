@@ -68,6 +68,23 @@ public struct ZTile
     public bool IsSolid => State == TileState.Solid;
 }
 
+// Per-cell attribute bitmask stored densely on Chunk.Flags[16, 16] (256 B/chunk).
+// Split into transient flags (cleared when a block breaks/empties) and persistent
+// overlays (survive BreakCell; cleared only on explicit removal). Journaled in
+// TerrainJournal and incrementally XOR-folded into ChunkMap.TerrainHash.
+[Flags]
+public enum CellFlags : byte
+{
+    None           = 0,
+    Charged        = 1 << 0,   // double-RMB charged block (replaces sparse TileCharge)
+    LivingRoot     = 1 << 1,   // persistent regenerating vine overlay
+    Rot            = 1 << 2,   // persistent destructive rot overlay
+    // bits 3..7 reserved for future block attributes
+
+    TransientMask  = Charged,
+    PersistentMask = LivingRoot | Rot,
+}
+
 public static class TileStates
 {
     // Air for every "is there room here" question: building, mass, line scans. A spike

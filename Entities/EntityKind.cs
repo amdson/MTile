@@ -198,6 +198,12 @@ public enum EntityKind
     // either player, and detonates after a fuse to crater terrain and hurt everyone.
     // See Entities/TntExplosive.cs.
     TntExplosive,
+
+    // DiveBird — flocking sky raptor with stylized 2-segment flapping animation:
+    // alternates between soaring/swarming passes above the player and telegraphed
+    // quadratic-Bezier swoop dives (high knockback, swattable via blade clank, 2 HP).
+    // See Entities/Enemies/Types/DiveBirdEnemy.cs.
+    DiveBird,
 }
 
 public static class EntityKinds

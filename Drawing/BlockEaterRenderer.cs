@@ -4,9 +4,7 @@ using Microsoft.Xna.Framework.Graphics;
 
 namespace MTile;
 
-// Spreading interior thorn-rot and block-eater tile art (World/ThornRot.cs,
-// Plans/PLANT_SEEDS_PLAN.md §4.5, §10). Render-only: reads ChunkMap.BlockEater / Rot /
-// Damage / TerrainFrame and writes nothing back into the sim.
+// Block-eater heart and radial infection. Placed thorn damage is drawn in ThornRenderer.
 //
 // Visual language (Minecraft block-breaking progression + spiky interior vines):
 //   * 10 strictly accreting fracture stages (ThornArt.CrackBase + CrackAccent) carved
@@ -15,8 +13,6 @@ namespace MTile;
 //   * dark sepia-charcoal rock fissures with slender gnarled briar vines threading inside
 //     (Base) and sharp team-colored barbs + inner sap filament (Accent) so P1/P2/enemy
 //     rot reads cleanly on both light sand/dirt and dark stone/obsidian;
-//   * rooting thorns (ThornRot.Roots) begin showing hairline stage-0 starter cracks
-//     creeping into their target block during the second half of RootDelayFrames;
 //   * BlockEater heart cells wear a hand-inked thorny calyx maw (ThornArt.Heart*) over
 //     radial fractures, pulsing gently on the spread cadence.
 // Drawn strictly through SpriteBatch (no custom shaders) with zero-origin flip placement
@@ -35,7 +31,6 @@ public sealed class BlockEaterRenderer
 
     private const int   CreepFrames       = 18;   // initial stage-0 fade-in on fresh infection
     private const int   EarlyBiteFrames   = 45;   // ensures slow-eating set stone visibly bites in right away
-    private const int   RootPreviewStart  = 48;   // frame of RootDelayFrames when starter cracks peek in
     private const float CrackScale        = Chunk.TileSize / (float)ThornArt.CrackCell;
     private static readonly Vector2 CrackPivot = new(ThornArt.CrackCell * 0.5f, ThornArt.CrackCell * 0.5f);
 
@@ -77,79 +72,6 @@ public sealed class BlockEaterRenderer
             DrawCracks(gtx, gty, left, top, c.From, team, heart, dmg, age, shade, time);
             if (heart) DrawHeart(left, top, c, team, dmg, now, shade, time);
         }
-    }
-
-    // Blocks a placed thorn is eating (World/ThornRot.cs), plus subtle stage-0 starter
-    // cracks creeping into the target block while a rooting thorn digs in.
-    public void DrawRot(ChunkMap chunks, Camera camera, Viewport viewport, float time, TerrainLightField light = null)
-    {
-        var rot = chunks.Rot;
-        if (rot.Count == 0 && rot.Roots.Count == 0) return;
-        const float T = Chunk.TileSize;
-        float halfW = viewport.Width  / (2f * camera.Zoom) + T;
-        float halfH = viewport.Height / (2f * camera.Zoom) + T;
-        int now = chunks.TerrainFrame;
-
-        // 1. Rooting preview: hairline stage-0 cracks peeking into the block a placed
-        //    thorn is about to infect, bridging the visual gap between placement and rot.
-        if (rot.Roots.Count > 0 && Art is { HasCracks: true })
-        {
-            foreach (var ((sgx, sgy), placed) in rot.Roots)
-            {
-                int el = now - placed;
-                if (el < RootPreviewStart) continue;
-                if (chunks.GetCellState(sgx, sgy) != TileState.Spike) continue;
-                if (!FindRootTarget(chunks, sgx, sgy, now, out int bx, out int by, out byte from)) continue;
-                float left = bx * T, top = by * T;
-                if (MathF.Abs(left - camera.Position.X) > halfW || MathF.Abs(top - camera.Position.Y) > halfH) continue;
-                float t = Math.Clamp((el - RootPreviewStart) / (float)(ThornRot.RootDelayFrames - RootPreviewStart), 0f, 1f);
-                float alpha = MathHelper.Lerp(0.22f, 0.82f, t * t * (3f - 2f * t));
-                float shade = light != null ? light.ShadeAt(bx, by) : 1f;
-                var   team  = TilePalette.SpikeColor(chunks.GetCellTeam(sgx, sgy));
-                DrawCrackSprite(bx, by, left, top, from, radial: false, stage: 0, alpha, team, dmg: 0f, shade, time);
-            }
-        }
-
-        // 2. Active rotting cells: progressive 10-stage fracture-vines.
-        foreach (var ((gtx, gty), r) in rot.Entries)
-        {
-            if (chunks.GetCellState(gtx, gty) != TileState.Solid) continue;
-            float left = gtx * T, top = gty * T;
-            if (MathF.Abs(left - camera.Position.X) > halfW || MathF.Abs(top - camera.Position.Y) > halfH) continue;
-            float maxHp = chunks.MaxHPFor(gtx, gty);
-            float dmg   = maxHp > 0f ? Math.Clamp(chunks.Damage.Get(gtx, gty) / maxHp, 0f, 1f) : 0f;
-            int   age   = Math.Max(0, now - r.InfectedFrame);
-            float shade = light != null ? light.ShadeAt(gtx, gty) : 1f;
-            DrawCracks(gtx, gty, left, top, r.From, TilePalette.SpikeColor(r.Team), heart: false, dmg, age, shade, time);
-        }
-    }
-
-    // Read-only mirror of ThornRot.Tick's root target selection: loose food block first,
-    // else FaceOrder (below, sides, above). Pure query — never mutates sim state.
-    private static bool FindRootTarget(ChunkMap chunks, int sgx, int sgy, int now,
-                                       out int bx, out int by, out byte from)
-    {
-        bx = by = 0; from = BlockEaterInfection.FromAbove;
-        bool found = false, foundLoose = false;
-        foreach (var face in TileSproutNode.FaceOrder)
-        {
-            var o = TileSproutNode.FaceOffset(face);
-            int x = sgx + o.X, y = sgy + o.Y;
-            if (foundLoose) break;
-            if (chunks.GetCellState(x, y) != TileState.Solid) continue;
-            if (TileTypes.IsUnbreakableWall(chunks.GetCellType(x, y))) continue;
-            if (chunks.Rot.Has(x, y)) continue;
-            bool loose = ThornRot.IsLoose(chunks, x, y, now);
-            if (found && !loose) continue;
-            found = true; foundLoose = loose; bx = x; by = y;
-        }
-        if (!found) return false;
-        int dx = sgx - bx, dy = sgy - by;
-        from = dy < 0 ? BlockEaterInfection.FromAbove
-             : dy > 0 ? BlockEaterInfection.FromBelow
-             : dx < 0 ? BlockEaterInfection.FromLeft
-                      : BlockEaterInfection.FromRight;
-        return true;
     }
 
     private void DrawCracks(int gtx, int gty, float left, float top, byte from,

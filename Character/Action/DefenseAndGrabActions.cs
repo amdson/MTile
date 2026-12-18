@@ -342,7 +342,7 @@ public class BlockGrabAction : ActionState
         vars.IsGrounded    = ctx.GroundedForActions;
         vars.GrabDir       = new Vector2(ab.Facing == 0 ? 1f : ab.Facing, 0f);
 
-        var point = new PullPointEntity(ctx.Input.MouseWorldPosition, ctx.Faction, ctx.ActiveBlockType)
+        var point = new PullPointEntity(ctx.Input.MouseWorldPosition, ctx.Faction, ctx.ActiveBlockType, ctx.SelfId)
         {
             OwnerPos = ctx.Body.Position,
             Team     = ctx.Team,

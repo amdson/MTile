@@ -58,6 +58,9 @@ public sealed class Stage
     // parallax damping, ray attenuation, atmospheric wash, and floating-stage void mist).
     // Null keeps the default underground tree-parallax behavior.
     public StageBackdrop      Backdrop;
+    // Optional render-only camera zoom override for stages that want wider sky framing
+    // (e.g. bird_cliff so swarming birds stay comfortably inside the viewport). Null = GameConfig.CameraZoom.
+    public float?             CameraZoom;
     // Render-only fixed shot (the website's menu picture). Null = a normal stage.
     public StageScene         Scene;
 }
@@ -241,6 +244,7 @@ public static partial class Stages
         RegisterDuels();
         RegisterIsland();
         RegisterFracturedIsland();
+        RegisterBirdCliff();   // Stages/BirdCliffStage.cs
         RegisterTutorial();    // Stages/TutorialStage.cs
         RegisterWallDummy();
         RegisterToyDummy();

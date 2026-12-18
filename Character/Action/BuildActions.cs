@@ -81,6 +81,14 @@ public class BlockPaintAction : ActionState
     // Unbounded hold → no meaningful progress fraction, so the clip must loop.
     public override float AnimationProgress(in ActionVars vars) => -1f;
 
+    // Lead sculpting hand tracks the RMB cursor within the character's facing hemisphere. Render-only.
+    public override bool TryAnimationAim(in ActionVars vars, out Vector2 dir)
+    {
+        if (vars.AttackDir.LengthSquared() <= 1e-6f) { dir = default; return false; }
+        dir = ClampAimToFacing(vars.AttackDir, vars.Facing);
+        return true;
+    }
+
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState ab)
     {
         // Plain RMB, no press-edge requirement: this is the resting state of a held right
@@ -121,6 +129,7 @@ public class BlockPaintAction : ActionState
         vars.BallPos     = ctx.Input.MouseWorldPosition;   // seeded under the cursor
         vars.BallVel     = Vector2.Zero;
         vars.SpikeMode   = ctx.SpikesSelected;
+        BlockEruptionHelpers.UpdateBuildAim(ctx, ab, ref vars);
         // The mode is decided HERE and does not get re-derived per frame: cursor buried at
         // the press means this hold is a charge, open air means it's a paint stroke —
         // UNLESS there's already a charge banked, in which case the hold is a charge
@@ -141,6 +150,7 @@ public class BlockPaintAction : ActionState
     public override void Update(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
         vars.TimeInState += ctx.Dt;
+        BlockEruptionHelpers.UpdateBuildAim(ctx, ab, ref vars);
         var ballFrom = vars.BallPos;
         SmoothPen.CriticallyDampedStep(ref vars.BallPos, ref vars.BallVel,
                                        ctx.Input.MouseWorldPosition, SmoothTime, ctx.Dt);
@@ -419,6 +429,15 @@ public class BlockPlaceAction : ActionState
     public override string AnimationVariant(in ActionVars vars)
         => vars.SeedMode && vars.SeedArmed && vars.SeedStarted ? "Seed" : null;
 
+    // Lead placing hand tracks the RMB cursor during Shift+RMB block placement; seed channeling
+    // keeps its own crouched planting pose untouched. Render-only.
+    public override bool TryAnimationAim(in ActionVars vars, out Vector2 dir)
+    {
+        if (vars.SeedMode || vars.AttackDir.LengthSquared() <= 1e-6f) { dir = default; return false; }
+        dir = ClampAimToFacing(vars.AttackDir, vars.Facing);
+        return true;
+    }
+
     // Shift+RMB places one block per cell — spikes included: Spike is just the selected
     // material, placed as a spike tile on an empty cell touching solid on any face.
     // On the seed bar plain RMB lands here too (seed mode): planting is a CROUCHED CHANNEL.
@@ -453,7 +472,12 @@ public class BlockPlaceAction : ActionState
         vars.SeedArmed         = false;
         vars.SeedStarted       = false;
         vars.SeedChannelFrames = 0;
-        if (!vars.SeedMode) return;
+        if (!vars.SeedMode)
+        {
+            BlockEruptionHelpers.UpdateBuildAim(ctx, ab, ref vars);
+            return;
+        }
+        vars.AttackDir = default;
 
         // Seed mode: ONE channel per RMB press. Only a hold that starts on the press edge,
         // on the ground (standing or crouched), on a cell legal from a crouch arms one; a
@@ -474,6 +498,7 @@ public class BlockPlaceAction : ActionState
     {
         vars.TimeInState += ctx.Dt;
         if (vars.SeedMode) { UpdateSeedChannel(ctx, ab, ref vars); return; }
+        BlockEruptionHelpers.UpdateBuildAim(ctx, ab, ref vars);
 
         // Every cell the cursor crossed since last frame, in order (CellWalk), so a fast
         // drag lays the same unbroken line a slow one does. Each placement needs a solid
@@ -612,6 +637,18 @@ public class BlockPlaceAction : ActionState
 
 internal static class BlockEruptionHelpers
 {
+    // Update the render-only build aim vector (body → cursor, clamped to the character's current
+    // facing hemisphere without mutating ab.Facing) for BlockPaintAction and BlockPlaceAction.
+    public static void UpdateBuildAim(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
+    {
+        int facing = ab != null && ab.Facing != 0 ? ab.Facing : 1;
+        vars.Facing = facing;
+        Vector2 raw = ctx.Body != null
+            ? ctx.Input.MouseWorldPosition - ctx.Body.Position
+            : new Vector2(facing, 0f);
+        vars.AttackDir = ActionState.ClampAimToFacing(raw, facing);
+    }
+
     // True if the cell under the cursor is currently solid on the layer the selected
     // material builds on (TileTypes.DefaultZLayer). Sprouting cells do NOT count — the
     // move is for shoving *out of* committed terrain, not for chaining off your own

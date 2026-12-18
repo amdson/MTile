@@ -126,6 +126,11 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
     private const float ShallowGrazeMaxOutCos   = 0.82f;   // sin(~55°) cap when starting inside solid
     private const float ShallowGrazeMaxDepth    = 0.65f;   // max tile depth below open edge
     private const float ShallowGrazeThinDepth   = 0.45f;   // tighter depth cap for 1-tile-thick slabs
+    // Post-throw self-harm arming ("following the initial throw"): once ballistic for at
+    // least SelfHarmMinAge seconds AND separated from the thrower's body by at least
+    // SelfHarmClearMargin px beyond DrawRadius, the clod arms against its own thrower.
+    private const float SelfHarmMinAge          = 0.12f;
+    private const float SelfHarmClearMargin     = 6f;
 
     private readonly int _hitId;
 
@@ -153,6 +158,9 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
     private bool     _contactPending;
     private bool     _contactBody;
     private Vector2  _contactVel;
+    // Post-throw self-harm targeting (snapshotted via EntityData.ThrowerId / SelfHarmArmed).
+    private EntityId _throwerId;
+    private bool     _selfHarmArmed;
 
     public override EntityKind Kind => EntityKind.LobbedArea;
 
@@ -169,6 +177,8 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
     // Touched something and bursts on the next update (pinned at the face if terrain).
     public bool     ContactPending => _contactPending;
     public Vector2  SpawnPos       => _spawnPos;
+    public EntityId ThrowerId      => _throwerId;
+    public bool     SelfHarmArmed  => _selfHarmArmed;
 
     // hitId/tileType are immutable (ctor) — recorded so Rehydrate can reconstruct via
     // the ctor. Budget bleeds during a carry; the tracking fields are per-frame state.
@@ -192,6 +202,8 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
         s.ContactPending  = _contactPending;
         s.ContactBody     = _contactBody;
         s.ContactVelocity = _contactVel;
+        s.ThrowerId       = _throwerId;
+        s.SelfHarmArmed   = _selfHarmArmed;
     }
 
     protected override void ReadState(in EntityData s)
@@ -212,9 +224,11 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
         _contactPending = s.ContactPending;
         _contactBody    = s.ContactBody;
         _contactVel     = s.ContactVelocity;
+        _throwerId      = s.ThrowerId;
+        _selfHarmArmed  = s.SelfHarmArmed;
     }
 
-    public LobbedAreaProjectile(Vector2 pos, Vector2 launchVelocity, int budget, TileType tileType, int hitId, Faction owner, int charged = 0, ClodShapeMask shape = default)
+    public LobbedAreaProjectile(Vector2 pos, Vector2 launchVelocity, int budget, TileType tileType, int hitId, Faction owner, int charged = 0, ClodShapeMask shape = default, EntityId throwerId = default)
         : base(new PhysicsBody(Polygon.CreateRegular(BodyRadius, 6), pos), health: 0.1f, lifetime: LifeSeconds, owner: owner)
     {
         var cfg          = MovementConfig.Current;
@@ -230,6 +244,7 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
         _hitId        = hitId;
         _spawnPos     = pos;
         _shapeMask    = shape;
+        _throwerId    = throwerId;
         Mass          = EntityMassFor(ComputeClodMass(_budget, _tileType, cfg));
     }
 
@@ -238,9 +253,9 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
     // behind _spawnPos without self-detonating on frame 1 (entities still detonate it).
     public static LobbedAreaProjectile MakeAutoThrown(
         Vector2 pos, Vector2 launchVelocity, int blocks, TileType tileType,
-        int hitId, Faction owner, int charged = 0, ClodShapeMask shape = default)
+        int hitId, Faction owner, int charged = 0, ClodShapeMask shape = default, EntityId throwerId = default)
     {
-        return new LobbedAreaProjectile(pos, launchVelocity, blocks, tileType, hitId, owner, charged, shape)
+        return new LobbedAreaProjectile(pos, launchVelocity, blocks, tileType, hitId, owner, charged, shape, throwerId)
         {
             _craterGrace = true,
         };
@@ -249,9 +264,9 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
     // A block grab's ball: born at rest, weightless, following `point` until detach.
     // `charged` is how many of the harvested tiles were charged — the peel counts them
     // before it breaks the cells, since BreakCell clears the flag.
-    public static LobbedAreaProjectile MakeTracking(Vector2 pos, int blocks, TileType tileType, int hitId, Faction owner, EntityId point, int charged = 0, ClodShapeMask shape = default)
+    public static LobbedAreaProjectile MakeTracking(Vector2 pos, int blocks, TileType tileType, int hitId, Faction owner, EntityId point, int charged = 0, ClodShapeMask shape = default, EntityId throwerId = default)
     {
-        var ball = new LobbedAreaProjectile(pos, Vector2.Zero, blocks, tileType, hitId, owner, charged, shape)
+        var ball = new LobbedAreaProjectile(pos, Vector2.Zero, blocks, tileType, hitId, owner, charged, shape, throwerId)
         {
             _tracking    = true,
             _pointId     = point,
@@ -274,6 +289,8 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
         Body.IgnoreTiles = true;
         if (_detonated) { Health = 0f; return; }
 
+        ResolveFallbackThrower(player, spawner);
+
         // Last frame's sensor touched something: burst here. A terrain touch already
         // pinned the body at the face; the velocity it arrived with aims the core hit.
         // A tracking clod detaches first, so the point and the action see it leave the
@@ -293,6 +310,14 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
         {
             held = Track(dt, spawner);
             if (Health <= 0f) return;
+        }
+
+        // Arm self-harm once ballistic, past the initial throw grace, and clear of the
+        // thrower's body. Never arms while tracking (held or post-release chasing).
+        if (!_tracking && !_selfHarmArmed && !_throwerId.IsNone
+            && Age >= SelfHarmMinAge && IsClearOfThrower(spawner))
+        {
+            _selfHarmArmed = true;
         }
 
         var chunks = (spawner as IChunkProvider)?.Chunks;
@@ -517,13 +542,51 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
         => chunks.GetCellState((int)MathF.Floor(p.X / Chunk.TileSize),
                                (int)MathF.Floor(p.Y / Chunk.TileSize)) == TileState.Solid;
 
+    // Fallback for legacy / direct-spawned projectiles that didn't pass throwerId:
+    // resolve deterministically from the spawner's fixed player list matching Faction
+    // (falling back to the primary `player` parameter for minimal test harnesses).
+    private void ResolveFallbackThrower(PlayerCharacter player, IEntitySpawner spawner)
+    {
+        if (!_throwerId.IsNone || !Factions.IsPlayer(Faction)) return;
+        if (spawner != null)
+        {
+            foreach (var p in spawner.Players)
+            {
+                if (p != null && p.Faction == Faction && !p.Id.IsNone)
+                {
+                    _throwerId = p.Id;
+                    return;
+                }
+            }
+        }
+        if (player != null && player.Faction == Faction && !player.Id.IsNone)
+            _throwerId = player.Id;
+    }
+
+    // True once the clod's orb has separated from the thrower's AABB by at least
+    // SelfHarmClearMargin px (or the thrower body no longer exists).
+    private bool IsClearOfThrower(IEntitySpawner spawner)
+    {
+        var body = spawner?.ResolveBody(_throwerId);
+        if (body == null) return true;
+        var b = body.Bounds;
+        var p = Body.Position;
+        float nearX = Math.Clamp(p.X, b.Left, b.Right);
+        float nearY = Math.Clamp(p.Y, b.Top,  b.Bottom);
+        float dx = p.X - nearX;
+        float dy = p.Y - nearY;
+        float clearDist = DrawRadius + SelfHarmClearMargin;
+        return dx * dx + dy * dy > clearDist * clearDist;
+    }
+
     // The fuse: a sensor shaped like the drawn clod (CA convex hull when pulled from
     // blocks, regular 12-gon otherwise), swept over the travel the physics step is about
     // to make (so even a small, fast clod can't skip a tile or a body).
-    // CombatSystem applies the faction / team / co-op gates, so a thrower never sets off
-    // their own throw and a clod passes a co-op teammate. A HELD clod senses bodies only
-    // — it scrapes through terrain while the player is still aiming it; thrown (chasing
-    // or free) it senses both.
+    // CombatSystem applies the faction / team / co-op gates, so a held or freshly-thrown
+    // clod never sets off on its thrower and a clod always passes a co-op teammate; once
+    // armed post-throw, selfHarmTarget enables sensing and hurting the thrower too.
+    // A HELD clod senses bodies only — it scrapes through terrain while the player is
+    // still aiming it; thrown (chasing or free) it senses both.
     private void PublishSensor(float dt, HitboxWorld hitboxes, bool held, Vector2? sweepOverride = null)
     {
         if (hitboxes == null) return;
@@ -541,12 +604,13 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
         hitboxes.Publish(new Hitbox(
             bounds,
             _hitId, 0f, Vector2.Zero, Faction, Id, Color.Sienna,
-            targets:       held ? HitTargets.EntitiesOnly : HitTargets.All,
-            shape:         _sensorShape,
-            shapePos:      p,
-            shapeRotation: _spinAngle,
-            sweep:         sweepOverride ?? (Body.Velocity * dt),
-            sensor:        true));
+            targets:        held ? HitTargets.EntitiesOnly : HitTargets.All,
+            shape:          _sensorShape,
+            shapePos:       p,
+            shapeRotation:  _spinAngle,
+            sweep:          sweepOverride ?? (Body.Velocity * dt),
+            sensor:         true,
+            selfHarmTarget: (!_tracking && _selfHarmArmed) ? _throwerId : EntityId.None));
     }
 
     // Read-only accessor for tests verifying collision polygon shape.
@@ -653,6 +717,7 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
                 ? Vector2.Normalize(vel)
                 : new Vector2(0f, -1f);
             float core = MathF.Max(CoreMinHalfSize, DrawRadius);
+            var   selfHarmTarget = _selfHarmArmed ? _throwerId : EntityId.None;
             // A plain clod's core is EntitiesOnly: the segments already carry the tile
             // damage, and the center cell is where the mound above is being deposited —
             // chipping it here would just fight the deposit. A charged clod deposits
@@ -668,7 +733,8 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
                 origin: center,
                 launchDecay: coreDecay,
                 hitstunSecondsOverride: coreStun,
-                hitstopSecondsOverride: BurstHitstopSeconds));
+                hitstopSecondsOverride: BurstHitstopSeconds,
+                selfHarmTarget: selfHarmTarget));
 
             // The ring grows with the charge, and the segments grow with it — the boxes
             // are spaced 2πR/N apart, so scaling R alone would just open gaps in the
@@ -693,7 +759,8 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
                     targets: ringTargets,
                     bodyDamage: bodyDmg,
                     origin: center,
-                    hitstopSecondsOverride: BurstHitstopSeconds));
+                    hitstopSecondsOverride: BurstHitstopSeconds,
+                    selfHarmTarget: selfHarmTarget));
             }
         }
         _detonated = true;
@@ -904,9 +971,10 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
     // Let go of the point: a free ballistic lob from here.
     private void Detach()
     {
-        _tracking    = false;
-        GravityScale = MovementConfig.Current.GrabClodGravityScale;
-        Age          = 0f;
+        _tracking      = false;
+        _selfHarmArmed = false;
+        GravityScale   = MovementConfig.Current.GrabClodGravityScale;
+        Age            = 0f;
     }
 
     // Drawn radius, for the sprite and the trail: tracks the blocks left.

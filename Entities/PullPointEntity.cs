@@ -68,6 +68,7 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
     public int      HarvestBlocks;  // blocks taken at break-out — >0 ⇔ this grab took something (recovery gate)
     public int      ChargedBlocks;  // how many of those were charged tiles — the ball's blast scaling
     public EntityId BallId;     // the ball spawned at break-out, EntityId.None until then
+    public EntityId ThrowerId;  // entity that initiated the grab (forwarded to the spawned clod)
     public float    HandoffTime;   // seconds since the action released the point
 
     private PeelGroupComp _group;
@@ -79,11 +80,12 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
     public bool  HasBall    => BallId.Index > 0;
     public PeelGroupComp Group => _group;   // struct copy — for test probes
 
-    public PullPointEntity(Vector2 pos, Faction owner, TileType blockType)
+    public PullPointEntity(Vector2 pos, Faction owner, TileType blockType, EntityId throwerId = default)
         : base(new PhysicsBody(Polygon.CreateRegular(2f, 4), pos), health: 1f)
     {
         Faction          = owner;
         OrbType          = blockType;
+        ThrowerId        = throwerId;
         TargetPos        = pos;
         OwnerPos         = pos;
         Body.IgnoreTiles = true;
@@ -165,20 +167,37 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
     public const int ArcPreviewFrames = 20;
 
     // Predicted ballistic launch velocity if the peel group broke out right now under
-    // GrabAutoThrowOnBreakout. Shared verbatim by SpawnBall and Telegraph so the pull
-    // arc indicator and the actual throw can never drift apart.
+    // GrabAutoThrowOnBreakout (using the live mouse swipe velocity).
     public Vector2 ComputeAutoThrowVelocity(Vector2 origin, int blocks, TileType type, MovementConfig cfg)
+        => ComputeAutoThrowVelocityForSwipe(origin, blocks, type, cfg, Driven ? SwipeVel : Body.Velocity);
+
+    // Predicted ballistic launch velocity if the player swept the mouse away from the
+    // clod along the current pull angle (origin → TargetPos) at full sweep speed.
+    // Used by EmitPullArcStreak so the guide arc always shows the intuitive trajectory
+    // produced by actually yanking the clod out at the current aim angle.
+    public Vector2 ComputeGuideArcVelocity(Vector2 origin, int blocks, TileType type, MovementConfig cfg)
     {
-        // Static pull line: crater COM → mouse (fallback: player → mouse, or up).
+        var pullDir = ResolvePullDirection(origin);
+        float fullSwipeSpeed = MathF.Max(1f, cfg.GrabAutoThrowSwipeMaxSpeed);
+        return ComputeAutoThrowVelocityForSwipe(origin, blocks, type, cfg, pullDir * fullSwipeSpeed);
+    }
+
+    private Vector2 ResolvePullDirection(Vector2 origin)
+    {
         var pullVec = TargetPos - origin;
         if (pullVec.LengthSquared() < 1e-4f) pullVec = TargetPos - OwnerPos;
-        var pullDir = pullVec.LengthSquared() >= 1e-4f ? Vector2.Normalize(pullVec) : new Vector2(0f, -1f);
+        return pullVec.LengthSquared() >= 1e-4f ? Vector2.Normalize(pullVec) : new Vector2(0f, -1f);
+    }
 
-        // Live mouse velocity at break-out (from action EMA while driven, or flying
-        // point velocity after hand-off). Speed saturates cleanly at 1.0 once mouse
-        // speed reaches GrabAutoThrowSwipeMaxSpeed, so reasonable yanks reliably hit
-        // the full mass-scaled arc without needing extreme flicks.
-        var   mouseVel      = Driven ? SwipeVel : Body.Velocity;
+    private Vector2 ComputeAutoThrowVelocityForSwipe(Vector2 origin, int blocks, TileType type, MovementConfig cfg, Vector2 mouseVel)
+    {
+        // Static pull line: crater COM → mouse (fallback: player → mouse, or up).
+        var pullDir = ResolvePullDirection(origin);
+
+        // Mouse velocity at break-out (live EMA / point velocity on actual breakout, or
+        // a full-speed outward sweep along pullDir for the guide arc). Speed saturates
+        // cleanly at 1.0 once mouse speed reaches GrabAutoThrowSwipeMaxSpeed, so reasonable
+        // yanks reliably hit the full mass-scaled arc without needing extreme flicks.
         float mouseSpeed    = mouseVel.Length();
         float maxMouseSpeed = MathF.Max(1f, cfg.GrabAutoThrowSwipeMaxSpeed);
         float speedFrac     = Math.Clamp(mouseSpeed / maxMouseSpeed, 0f, 1f);
@@ -219,11 +238,11 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
         if (cfg.GrabAutoThrowOnBreakout)
         {
             var launchVel = ComputeAutoThrowVelocity(at, blocks, type, cfg);
-            ball = LobbedAreaProjectile.MakeAutoThrown(at, launchVel, blocks, type, spawner.HitIds.Next(), Faction, charged, shape);
+            ball = LobbedAreaProjectile.MakeAutoThrown(at, launchVel, blocks, type, spawner.HitIds.Next(), Faction, charged, shape, ThrowerId);
         }
         else
         {
-            ball = LobbedAreaProjectile.MakeTracking(at, blocks, type, spawner.HitIds.Next(), Faction, Id, charged, shape);
+            ball = LobbedAreaProjectile.MakeTracking(at, blocks, type, spawner.HitIds.Next(), Faction, Id, charged, shape, ThrowerId);
         }
         ball.Team = Team;      // the ball fights for whoever pulled it
         spawner.SpawnEntity(ball);
@@ -600,6 +619,7 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
         s.ChargedBlocks = ChargedBlocks;
         s.LinkedId      = BallId;
         s.HandoffTime   = HandoffTime;
+        s.ThrowerId     = ThrowerId;
     }
 
     protected override void ReadState(in EntityData s)
@@ -614,6 +634,7 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
         ChargedBlocks = s.ChargedBlocks;
         BallId        = s.LinkedId;
         HandoffTime   = s.HandoffTime;
+        ThrowerId     = s.ThrowerId;
     }
 
     // The group rides its own sparse store. Added lazily at first capture so a point
@@ -697,7 +718,7 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
     // Pure render — reads sim state only.
     private void EmitPullArcStreak(TelegraphList t, Vector2 com, MovementConfig cfg)
     {
-        var   vel   = ComputeAutoThrowVelocity(com, _group.Count, OrbType, cfg);
+        var   vel   = ComputeGuideArcVelocity(com, _group.Count, OrbType, cfg);
         float gravY = Simulation.WorldGravityY * cfg.GrabClodGravityScale;
         float dt    = Simulation.FixedDt;
 

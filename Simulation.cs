@@ -119,6 +119,41 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
                 if (_chunks.GetCellState(a, b) == TileState.Solid) return false;
         return true;
     }
+
+    // Line-search straight upward from `baseSpawn` until the player body's AABB overlaps
+    // no solid tiles. Returns `baseSpawn` unchanged when already clear, and guarantees a
+    // player can never respawn embedded inside blocks built or regenerated over spawn.
+    public Vector2 FindSafeRespawn(Vector2 baseSpawn, PhysicsBody body)
+    {
+        var cur = body.Bounds;
+        float offL = cur.Left   - body.Position.X - 0.5f;
+        float offR = cur.Right  - body.Position.X + 0.5f;
+        float offT = cur.Top    - body.Position.Y - 0.5f;
+        float offB = cur.Bottom - body.Position.Y + 0.5f;
+
+        var pos = baseSpawn;
+        const int MaxSteps = 128;
+        for (int step = 0; step < MaxSteps; step++)
+        {
+            int x0 = (int)MathF.Floor((pos.X + offL) / Chunk.TileSize);
+            int x1 = (int)MathF.Floor((pos.X + offR) / Chunk.TileSize);
+            int y0 = (int)MathF.Floor((pos.Y + offT) / Chunk.TileSize);
+            int y1 = (int)MathF.Floor((pos.Y + offB) / Chunk.TileSize);
+
+            int highestSolidRow = int.MaxValue;
+            for (int gx = x0; gx <= x1; gx++)
+                for (int gy = y0; gy <= y1; gy++)
+                    if (_chunks.GetCellState(gx, gy) == TileState.Solid && gy < highestSolidRow)
+                        highestSolidRow = gy;
+
+            if (highestSolidRow == int.MaxValue)
+                return pos;
+
+            float nextY = highestSolidRow * Chunk.TileSize - offB - 1f;
+            pos.Y = nextY < pos.Y - 1f ? nextY : pos.Y - Chunk.TileSize;
+        }
+        return pos;
+    }
     public Vector2 RespawnPoint { get => _playerSpawn; set => _playerSpawn = value; }
 
     // Secondary PlayerCharacters: full hittables whose Controllers are never fed
@@ -693,6 +728,17 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
 
         _combat.Apply(_chunks, _hitboxes, _hurtboxes, _resolveHittable);
 
+        // Explosive DiveBirds (bird_cliff variant) detonate immediately on the frame their
+        // swoop connects (timed Blade slashes beat the swoop in ResolveClanks so PeekHits == 0).
+        foreach (var r in _world.Query<EntityRef>())
+        {
+            if (r.Component1.Obj is DiveBirdEnemy db && !db.IsDead && db.ExplosiveDive
+                && db.Mode == DiveBirdMode.Dive && _combat.PeekHits(db.DiveHitId) > 0)
+            {
+                db.DetonateOnImpact(this);
+            }
+        }
+
         // Force fields act this frame: applied after every publisher has updated
         // (so all of the frame's fields exist) and before the physics step (unlike
         // hitboxes, which resolve post-step). Targets are the hurtbox set.
@@ -709,13 +755,14 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         foreach (var (p, _) in _secondaryPlayers)
             if (p.Body.Position.Y > VoidY) p.Health = 0f;
 
-        // Player respawn on death.
+        // Player respawn on death — line-search straight upward from default spawn if
+        // blocks have been placed/regenerated there so players never spawn inside terrain.
         bool scoring = MatchActive && _result == MatchResult.Running;
         if (!_player.IsAlive)
         {
             var koPos = _player.Body.Position;
             OnPlayerKo?.Invoke(0, koPos);
-            _player.Respawn(_playerSpawn);
+            _player.Respawn(FindSafeRespawn(_playerSpawn, _player.Body));
             _playerDeaths++;
             if (scoring) _kosP2++;
             OnPlayerRespawn?.Invoke(0, _player.Body.Position);
@@ -731,7 +778,7 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
             {
                 var koPos = p.Body.Position;
                 OnPlayerKo?.Invoke(i + 1, koPos);
-                p.Respawn(Coop ? CoopRespawnSpot() : _secondSpawn);
+                p.Respawn(FindSafeRespawn(Coop ? CoopRespawnSpot() : _secondSpawn, p.Body));
                 _playerDeaths++;
                 if (scoring && i == 0) _kosP1++;
                 OnPlayerRespawn?.Invoke(i + 1, p.Body.Position);
@@ -763,6 +810,24 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         _spikes.Apply(_chunks, _hurtboxes, _resolveHittable, _resolveBody, _hitIds, _frame);
         // Crystal waves: same slot and reasoning as the spikes above.
         _crystals.Apply(_chunks, _hurtboxes, _resolveHittable, _resolveBody, _hitIds, Coop);
+
+        // Lava burn on non-rooted live physical entities (matches player lava burn cadence).
+        foreach (var r in _world.Query<EntityRef>())
+        {
+            var e = r.Component1.Obj;
+            if (e.IsDead || e.Rooted) continue;
+            if (e.Body.FluidResponse == FluidResponse.None || e.Body.FluidResponse == FluidResponse.Projectile) continue;
+            if (e.Body.IgnoreTiles && e.Body.FluidResponse == FluidResponse.Standard) continue;
+            if (_frame - e.LastLavaFrame < PlayerCharacter.LavaDamageIntervalFrames) continue;
+            if (FluidForces.Sample(e.Body, _chunks).LavaSubmersion < 0.15f) continue;
+
+            e.Health = MathF.Max(0f, e.Health - PlayerCharacter.LavaDamagePerTick);
+            e.LastLavaFrame      = _frame;
+            e.LastHitDir         = -Vector2.UnitY;
+            e.LastHitImpulse     = 40f;
+            e.LastHitStopSeconds = 0f;
+            e.HitGeneration++;
+        }
 
         // Charged blocks destroyed anywhere in this Step arm their blast. Drained HERE,
         // at the very end, because the step breaks tiles in three different places —

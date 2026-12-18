@@ -445,10 +445,9 @@ public static class Effects
         }
     }
 
-    // Water entry/exit splash: pale-blue & white droplets arcing upward and falling back.
-    // Count and launch height scale with impact speed so a dive throws a dramatic plume
-    // while stepping in throws a small ripple.
-    public static void WaterSplash(ParticleSystem ps, Vector2 pos, float speed, bool entering)
+    // Fluid entry/exit splash: pale-blue & white droplets for water, glowing orange-gold
+    // magma droplets & embers for lava. Count and launch height scale with impact speed.
+    public static void WaterSplash(ParticleSystem ps, Vector2 pos, float speed, bool entering, bool lava = false)
     {
         float intensity = Math.Clamp(speed / 260f, 0.25f, 1.4f);
         int count = Math.Clamp((int)MathF.Round((entering ? 10 : 6) * intensity), 4, 18);
@@ -460,38 +459,49 @@ public static class Effects
             float side   = spread * (45f + (float)_rng.NextDouble() * 55f) * intensity;
             p.Position     = pos + new Vector2(((float)_rng.NextDouble() - 0.5f) * 8f, 0f);
             p.Velocity     = new Vector2(side, -up);
-            p.Acceleration = new Vector2(0f, 360f);
-            p.MaxLife      = 0.24f + (float)_rng.NextDouble() * 0.24f;
+            p.Acceleration = new Vector2(0f, lava ? 390f : 360f);
+            p.MaxLife      = (lava ? 0.28f : 0.24f) + (float)_rng.NextDouble() * 0.24f;
             p.Life         = p.MaxLife;
-            bool foam      = (i & 1) == 0;
-            p.StartColor   = foam ? new Color(220, 244, 255, 225) : new Color(96, 172, 238, 210);
-            p.EndColor     = new Color(180, 226, 255, 0);
-            p.StartSize    = foam ? 2.6f : 3.2f;
-            p.EndSize      = 0.8f;
-            p.Kind         = ParticleKind.Disc;
+            bool bright    = (i & 1) == 0;
+            if (lava)
+            {
+                p.StartColor = bright ? new Color(255, 224, 108, 240) : new Color(245, 98, 24, 230);
+                p.EndColor   = new Color(180, 32, 8, 0);
+                p.StartSize  = bright ? 2.8f : 3.4f;
+                p.EndSize    = 0.8f;
+                p.Kind       = bright ? ParticleKind.Glow : ParticleKind.Disc;
+            }
+            else
+            {
+                p.StartColor = bright ? new Color(220, 244, 255, 225) : new Color(96, 172, 238, 210);
+                p.EndColor   = new Color(180, 226, 255, 0);
+                p.StartSize  = bright ? 2.6f : 3.2f;
+                p.EndSize    = 0.8f;
+                p.Kind       = ParticleKind.Disc;
+            }
         }
     }
 
-    // Small rising bubble/ripple droplet emitted while actively swimming.
-    public static void SwimBubble(ParticleSystem ps, Vector2 pos, Vector2 vel)
+    // Small rising bubble (water) or rising heat ember spark (lava) emitted while swimming.
+    public static void SwimBubble(ParticleSystem ps, Vector2 pos, Vector2 vel, bool lava = false)
     {
         ref var p = ref ps.Spawn();
         p.Position     = pos + new Vector2(((float)_rng.NextDouble() - 0.5f) * 6f, ((float)_rng.NextDouble() - 0.5f) * 6f);
         p.Velocity     = new Vector2(-vel.X * 0.2f + ((float)_rng.NextDouble() - 0.5f) * 14f,
-                                     -22f - (float)_rng.NextDouble() * 18f);
-        p.Acceleration = new Vector2(0f, -20f);
+                                     (lava ? -30f : -22f) - (float)_rng.NextDouble() * 18f);
+        p.Acceleration = new Vector2(0f, lava ? -28f : -20f);
         p.MaxLife      = 0.28f + (float)_rng.NextDouble() * 0.24f;
         p.Life         = p.MaxLife;
-        p.StartColor   = new Color(210, 240, 255, 180);
-        p.EndColor     = new Color(210, 240, 255, 0);
-        p.StartSize    = 2.6f;
-        p.EndSize      = 1.0f;
+        p.StartColor   = lava ? new Color(255, 204, 78, 225) : new Color(210, 240, 255, 180);
+        p.EndColor     = lava ? new Color(235, 62, 16, 0)    : new Color(210, 240, 255, 0);
+        p.StartSize    = lava ? 2.8f : 2.6f;
+        p.EndSize      = 0.9f;
         p.Kind         = ParticleKind.Glow;
     }
 
-    // Water jump kick (WaterJumpState): a compact spray of bubbles thrown back along
-    // -`up` (the launch direction) with a faint pale ring, so the push reads underwater.
-    public static void WaterKickBurst(ParticleSystem ps, Vector2 pos, Vector2 up)
+    // Fluid jump kick (WaterJumpState): compact spray of bubbles (water) or magma embers (lava)
+    // thrown back along -`up` with an expanding ring.
+    public static void WaterKickBurst(ParticleSystem ps, Vector2 pos, Vector2 up, bool lava = false)
     {
         const int Count = 10;
         var back = up.LengthSquared() > 1e-6f ? -Vector2.Normalize(up) : Vector2.UnitY;
@@ -502,11 +512,13 @@ public static class Effects
             float side = ((float)_rng.NextDouble() - 0.5f) * 2f;
             p.Position     = pos + perp * (side * 6f);
             p.Velocity     = back * (30f + (float)_rng.NextDouble() * 40f) + perp * (side * 35f);
-            p.Acceleration = new Vector2(0f, -60f);   // bubbles rise
+            p.Acceleration = new Vector2(0f, -60f);   // bubbles / heat sparks rise
             p.MaxLife      = 0.30f + (float)_rng.NextDouble() * 0.25f;
             p.Life         = p.MaxLife;
-            p.StartColor   = new Color(215, 242, 255, 200);
-            p.EndColor     = new Color(215, 242, 255, 0);
+            p.StartColor   = lava
+                ? ((i & 1) == 0 ? new Color(255, 218, 96, 230) : new Color(245, 108, 28, 220))
+                : new Color(215, 242, 255, 200);
+            p.EndColor     = lava ? new Color(210, 42, 10, 0) : new Color(215, 242, 255, 0);
             p.StartSize    = 2.2f + (float)_rng.NextDouble() * 1.4f;
             p.EndSize      = 0.8f;
             p.Kind         = ParticleKind.Glow;
@@ -515,7 +527,7 @@ public static class Effects
         r.Position     = pos;
         r.Velocity     = back * 10f;
         r.MaxLife      = r.Life = 0.24f;
-        r.StartColor   = new Color(200, 235, 255, 0) * 0.7f;
+        r.StartColor   = lava ? new Color(255, 168, 56, 0) * 0.8f : new Color(200, 235, 255, 0) * 0.7f;
         r.EndColor     = Color.Transparent;
         r.StartSize    = 6f;
         r.EndSize      = 20f;
@@ -523,8 +535,8 @@ public static class Effects
         r.Kind         = ParticleKind.Ring;
     }
 
-    // Underwater dash wake: a line of bubbles strung out behind the body along -`dir`.
-    public static void WaterDashWake(ParticleSystem ps, Vector2 pos, Vector2 dir)
+    // Fluid dash wake: line of bubbles (water) or ember sparks (lava) strung behind along -`dir`.
+    public static void WaterDashWake(ParticleSystem ps, Vector2 pos, Vector2 dir, bool lava = false)
     {
         const int Count = 9;
         var back = dir.LengthSquared() > 1e-6f ? -Vector2.Normalize(dir) : -Vector2.UnitX;
@@ -538,8 +550,10 @@ public static class Effects
             p.Acceleration = new Vector2(0f, -40f);
             p.MaxLife      = 0.35f + (float)_rng.NextDouble() * 0.25f;
             p.Life         = p.MaxLife;
-            p.StartColor   = new Color(210, 240, 255, 190);
-            p.EndColor     = new Color(210, 240, 255, 0);
+            p.StartColor   = lava
+                ? ((i & 1) == 0 ? new Color(255, 214, 92, 225) : new Color(245, 96, 22, 215))
+                : new Color(210, 240, 255, 190);
+            p.EndColor     = lava ? new Color(210, 44, 12, 0) : new Color(210, 240, 255, 0);
             p.StartSize    = 2.0f + (float)_rng.NextDouble() * 1.2f;
             p.EndSize      = 0.8f;
             p.Kind         = ParticleKind.Glow;
