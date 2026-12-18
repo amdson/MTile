@@ -76,8 +76,12 @@ public class SweepNetSessionTests(ITestOutputHelper output) : IDisposable
             if (linkName == "hitchA") d.FreezeA.Add((400, 520));
             int timeouts = 0;
             d.A.OnStallTimeout = _ => timeouts++; d.B.OnStallTimeout = _ => timeouts++;
-            d.RunTo(frames);
-            var off = SweepNetDriver.Offline(Builder(stage), sa, sb, frames);
+            // A quiet tail: a peer that reaches the target stops stepping and so stops sending
+            // (a harness limit, not a protocol one), so a burst over its last packets would
+            // strand the other peer. The tail gives the link 2 s to heal before the stop.
+            int total = frames + 120;
+            d.RunTo(total);
+            var off = SweepNetDriver.Offline(Builder(stage), sa, sb, total);
             ulong want = off.Checksum(), wantDeep = SweepFuzzHarness.DeepHash(off);
             bool aOk = d.A.Sim.Checksum() == want && SweepFuzzHarness.DeepHash(d.A.Sim) == wantDeep;
             bool bOk = d.B.Sim.Checksum() == want && SweepFuzzHarness.DeepHash(d.B.Sim) == wantDeep;
