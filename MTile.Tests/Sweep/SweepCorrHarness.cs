@@ -40,6 +40,15 @@ public sealed class CorrGrid
         return g;
     }
 
+    // Columns [c0, c1], rows [r0, r1], with the border cells made solid.
+    public CorrGrid Crop(int c0, int c1, int r0, int r1)
+    {
+        var g = new CorrGrid(c1 - c0 + 1, r1 - r0 + 1) { Name = $"{Name}[{c0}..{c1},{r0}..{r1}]" };
+        for (int c = 0; c < g.W; c++) for (int r = 0; r < g.H; r++)
+            g.S[c, r] = c == 0 || r == 0 || c == g.W - 1 || r == g.H - 1 || this[c0 + c, r0 + r];
+        return g;
+    }
+
     public CorrGrid Mirror()
     {
         var g = new CorrGrid(W, H) { Name = Name + "/mirror" };
@@ -413,6 +422,13 @@ public sealed class CorrScript
         At = f => { var i = Dir(1); i.LeftClick = f % period < 2; i.MouseWorldPosition = new Vector2(30f, -4f); return i; },
     };
     public static CorrScript Up(int n) => new() { Name = $"R+up({n})", Frames = n, At = f => { var i = Dir(1); i.Up = true; return i; } };
+    // The same script with Left held instead of Right (for rollback speculation).
+    public CorrScript WithLeft()
+    {
+        var at = At;
+        return new CorrScript { Name = Name + "/left", Frames = Frames, At = f => { var i = at(f); bool r = i.Right; i.Right = i.Left; i.Left = r; return i; } };
+    }
+
     public static CorrScript RandomMash(int seed, int n)
     {
         var rng = new Random(seed);
@@ -461,7 +477,7 @@ public sealed class CorrCase
     // Mid-run terrain edit (canonical tile coords relative to the grid): at frame `EditFrame`
     // set cell (EditCol, EditRow) to EditSolid.
     public int EditFrame = -1, EditCol, EditRow; public bool EditSolid;
-    public Func<CorrFrame, int, (int col, int row, bool solid)?> DynamicEdit;   // body-relative edits
+    public Func<Vector2, int, (int col, int row, bool solid)?> DynamicEdit;   // (canonical body pos, frame)   // body-relative edits
     public bool Shipped = true;
 
     public override string ToString() =>
@@ -537,7 +553,7 @@ public static class CorrRunner
             if (cs.EditFrame == f) Edit(sim, run, cs.EditCol, cs.EditRow, cs.EditSolid);
             if (cs.DynamicEdit != null && run.Frames.Count > 0)
             {
-                var e = cs.DynamicEdit(run.Frames[^1], f);
+                var e = cs.DynamicEdit(run.Canon(run.Frames[^1].P), f);
                 if (e is var (ec, er, es)) Edit(sim, run, ec, er, es);
             }
             var inp = Map(cs.Script.At(f), p.Body.Position, cs.Mirrored);

@@ -53,7 +53,13 @@ public class SweepCorrProbeTests : IDisposable
         int every = int.Parse(Env("PROBE_EVERY", "10"));
         int from = int.Parse(Env("PROBE_FROM", "0")), to = int.Parse(Env("PROBE_TO", "100000"));
         var g = kind == "flat" ? CorrGrid.FromAscii(Flat) : kind == "levels" ? CorrGen.FromLevels(seed) : CorrGen.Make(kind, seed);
+        if (Env("PROBE_CROP", "") is { Length: > 0 } crop)
+        {
+            var q = crop.Split(',').Select(int.Parse).ToArray();
+            g = g.Crop(q[0], q[1], q[2], q[3]);
+        }
         var cs = CorrCase.Standard(g, SweepCorrExploreTests.ScriptTable()[script]);
+        if (int.TryParse(Env("PROBE_ITERS", ""), out int iters)) MovementConfig.Current.FoldIterations = iters;
         var a = CorrRunner.Run(cs);
         var m = CorrRunner.Run(cs.With(c => c.Mirrored = true));
         _out.WriteLine(cs.ToString());
@@ -79,6 +85,11 @@ public class SweepCorrProbeTests : IDisposable
         int seed = int.Parse(Env("PROBE_SEED", "1"));
         string script = Env("PROBE_SCRIPT", "jump");
         var g = kind == "flat" ? CorrGrid.FromAscii(Flat) : kind == "levels" ? CorrGen.FromLevels(seed) : CorrGen.Make(kind, seed);
+        if (Env("PROBE_CROP", "") is { Length: > 0 } crop)
+        {
+            var q = crop.Split(',').Select(int.Parse).ToArray();
+            g = g.Crop(q[0], q[1], q[2], q[3]);
+        }
         var cs = CorrCase.Standard(g, SweepCorrExploreTests.ScriptTable()[script]);
         if (int.TryParse(Env("PROBE_ITERS", ""), out int iters)) MovementConfig.Current.FoldIterations = iters;
         var simA = new Simulation(g.ToChunkMap(0, 0), cs.Spawn);
