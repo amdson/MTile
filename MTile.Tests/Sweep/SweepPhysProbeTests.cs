@@ -275,3 +275,101 @@ public class SweepPhysShaftProbe
         _o.WriteLine($"n={n} hungA={stA} hungB={stB} asym={asym}\n{sb}");
     }
 }
+
+public class SweepPhysPlayerShaftProbe
+{
+    private readonly ITestOutputHelper _o;
+    public SweepPhysPlayerShaftProbe(ITestOutputHelper o) => _o = o;
+
+    [Fact]
+    public void Probe_PlayerDropsIntoShaft_MirrorTable()
+    {
+        int asym = 0, hungA = 0, hungB = 0, n = 0;
+        var sb = new StringBuilder();
+        for (int xi = 0; xi < 24; xi++)
+        foreach (float vx in new[] { 0f, 10f, 30f, 50f })
+        {
+            float x0 = -24f + xi * 0.5f;
+            Simulation sA = new(SweepPhysShaftProbe.Shaft(false), new Vector2(x0, 30f));
+            Simulation sB = new(SweepPhysShaftProbe.Shaft(true), new Vector2(-x0, 30f));
+            sA.Player.Body.Velocity = new Vector2(vx, 0); sB.Player.Body.Velocity = new Vector2(-vx, 0);
+            string firstDiff = null;
+            for (int f = 0; f < 240; f++)
+            {
+                sA.Step(new PlayerInput { MouseWorldPosition = sA.Player.Body.Position + new Vector2(50, 0) });
+                sB.Step(new PlayerInput { MouseWorldPosition = sB.Player.Body.Position + new Vector2(-50, 0) });
+                var a = sA.Player.Body.Position; var b = sB.Player.Body.Position;
+                if (firstDiff == null && (MathF.Abs(a.X + b.X) > 0.05f || MathF.Abs(a.Y - b.Y) > 0.05f))
+                    firstDiff = $"f{f} A={Fmt(a)} {sA.Player.CurrentStateName} B'=({-b.X:F3},{b.Y:F3}) {sB.Player.CurrentStateName}";
+            }
+            n++;
+            bool ha = sA.Player.Body.Position.Y < 29 * T - 20, hb = sB.Player.Body.Position.Y < 29 * T - 20;
+            if (ha) hungA++; if (hb) hungB++;
+            if (firstDiff != null) { asym++; sb.AppendLine($"x0={x0} vx={vx}: {firstDiff} | end A={Fmt(sA.Player.Body.Position)} {sA.Player.CurrentStateName} B'=({-sB.Player.Body.Position.X:F3},{sB.Player.Body.Position.Y:F3}) {sB.Player.CurrentStateName}"); }
+        }
+        _o.WriteLine($"n={n} asym={asym} hungA={hungA} hungB={hungB}\n{sb}");
+    }
+}
+
+public class SweepPhysSeamLandingProbe
+{
+    private readonly ITestOutputHelper _o;
+    public SweepPhysSeamLandingProbe(ITestOutputHelper o) => _o = o;
+
+    [Fact]
+    public void Probe_SeamLandingWindow()
+    {
+        var ext = Extents(PlayerCharacter.CreateBodyPolygon());
+        var sb = new StringBuilder();
+        foreach (float dx in new[] { -1e-2f, -1e-3f, -1e-4f, -1e-5f, -1e-6f, 0f, 1e-6f, 1e-5f, 1e-4f, 1e-3f, 1e-2f })
+        {
+            int deflect = 0; float worstVx = 0; string firstEv = "";
+            for (int k = 0; k < 200; k++)
+            {
+                float vy = 200f + k * 2.5f;
+                float y0 = -ext.bottom - 3f - k * 0.0371f;
+                var c = Empty();
+                for (int x = -20; x < 20; x++) SetSolid(c, x, 0);
+                var b = PlayerBody(new Vector2(5 * T + dx, y0), new Vector2(0, vy));
+                Step(b, c, Vector2.Zero);
+                if (MathF.Abs(b.Velocity.X) > 1e-3f)
+                {
+                    deflect++;
+                    if (MathF.Abs(b.Velocity.X) > MathF.Abs(worstVx)) { worstVx = b.Velocity.X; firstEv = string.Join(" ", b.ContactEvents.ConvertAll(e => $"n{Fmt(e.Normal)} vn={e.VnBefore:F1} {e.Outcome}")) + $" vy {vy}→{b.Velocity.Y:F2}"; }
+                }
+            }
+            sb.AppendLine($"dx={dx:E1}: deflected {deflect}/200, worst vx {worstVx:F2} {firstEv}");
+        }
+        _o.WriteLine(sb.ToString());
+    }
+}
+
+public class SweepPhysClockProbe
+{
+    private readonly ITestOutputHelper _o;
+    public SweepPhysClockProbe(ITestOutputHelper o) => _o = o;
+
+    // Simulation._elapsed is a float accumulated by `+= dt` (Simulation.cs:682) and fed to
+    // the platform tickers, which derive platform velocity from the per-frame position delta
+    // (MovingRectangle.SetPosition). How coarse does the per-frame clock step get?
+    [Fact]
+    public void Probe_FloatClockQuantisation()
+    {
+        float t = 0f; float dt = Simulation.FixedDt;
+        var sb = new StringBuilder();
+        long[] marks = { 60L * 60, 60L * 60 * 30, 60L * 60 * 60, 60L * 60 * 60 * 4, 60L * 60 * 60 * 12 };
+        int mi = 0; float minStep = float.MaxValue, maxStep = 0;
+        for (long n = 1; n <= marks[^1]; n++)
+        {
+            float prev = t; t += dt;
+            float step = t - prev;
+            if (n > marks[mi] - 600) { minStep = MathF.Min(minStep, step); maxStep = MathF.Max(maxStep, step); }
+            if (n == marks[mi])
+            {
+                sb.AppendLine($"after {n / 3600.0:F1} min: clock {t:F4} vs exact {n * (double)dt:F4} (drift {t - n * (double)dt:F4}s); per-frame step over the last 600 frames ∈ [{minStep * 60:F4}, {maxStep * 60:F4}] × dt");
+                mi++; minStep = float.MaxValue; maxStep = 0;
+            }
+        }
+        _o.WriteLine(sb.ToString());
+    }
+}
