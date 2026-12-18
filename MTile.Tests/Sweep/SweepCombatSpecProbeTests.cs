@@ -17,7 +17,7 @@ public class SweepCombatSpecProbeTests(ITestOutputHelper output)
 
     private void Report(string name, SweepTrace t)
     {
-        var acts = string.Join(" ", SweepCombatSpecFrameDataTests.Activations(t.A).Select(a => $"{a.Action}@{a.Entry}"));
+        var acts = string.Join(" ", SweepCombat2FrameWindowTests.Activations(t.A).Select(a => $"{a.Action}@{a.Entry}"));
         output.WriteLine($"{name}: A acts [{acts}]");
         output.WriteLine($"{name}: A hp {t.A[0].Health:F3}->{t.A[^1].Health:F3}, B hp {t.B[0].Health:F3}->{t.B[^1].Health:F3}, A hitbox frames {t.A.Count(r => r.Hitboxes.Count > 0)}");
     }
@@ -107,7 +107,7 @@ public class SweepCombatSpecProbeTests(ITestOutputHelper output)
     [Fact]
     public void Probe_PulseMultiHit_DuringHitstop()
     {
-        var s = new SweepScenario { A = SweepCombatSpecFrameDataTests.Circle(AtA, 5), B = Idle(AtA), Frames = 90 };
+        var s = new SweepScenario { A = SweepCombat2FrameWindowTests.Circle(AtA, 5), B = Idle(AtA), Frames = 90 };
         var t = SweepRun.Run(s);
         int drops = Enumerable.Range(1, t.Count - 1).Count(f => t.B[f].Health < t.B[f - 1].Health - 1e-5f);
         Report("pulse", t);

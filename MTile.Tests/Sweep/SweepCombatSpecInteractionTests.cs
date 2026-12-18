@@ -78,7 +78,7 @@ public class SweepCombatSpecInteractionTests(ITestOutputHelper output)
         var s = new SweepScenario { A = Clicks(AtB, 5, 14, 24), B = Idle(AtA), Frames = 80 };
         var t = SweepRun.Run(s);
         output.WriteLine(t.Dump(0, 60));
-        var acts = SweepCombatSpecFrameDataTests.Activations(t.A).Select(a => a.Action).ToList();
+        var acts = SweepCombat2FrameWindowTests.Activations(t.A).Select(a => a.Action).ToList();
         Assert.Contains("GroundSlash3", acts);
         // Count HP drops on B.
         int hits = 0; int first = -1, last = -1;
