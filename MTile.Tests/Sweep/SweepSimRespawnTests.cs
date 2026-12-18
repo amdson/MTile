@@ -167,4 +167,28 @@ public class SweepSimRespawnTests(ITestOutputHelper output)
         Assert.True(p1.CurrentActionName == "NullAction",
             $"P1 died mid-{action} and respawned still in {p1.CurrentActionName}");
     }
+
+    // Simulation.cs:241: "Times the primary player has died and respawned." The secondary
+    // respawn loop increments the same counter (Simulation.cs:782), so a P2 death reads as a
+    // P1 death to every ticker keyed on it. fighter_gauntlet (Stage.cs:805) clears the room and
+    // restarts from the first fighter whenever it changes; a P2 exists there offline whenever
+    // the config spawns one (shipped game_config.json: SpawnSecondPlayer true, BotOpponent
+    // Veteran).
+    [Fact]
+    public void SweepSim_PlayerDeaths_CountsOnlyThePrimary()
+    {
+        var sim = SweepStageTests.Build("fighter_gauntlet", new GameConfig { SpawnSecondPlayer = true });
+        // Let the first fighter arrive (1.5 s queue delay).
+        for (int f = 0; f < 150; f++) sim.Step(default, default);
+        var fighter = sim.Entities.FirstOrDefault(e => !e.IsDead && EntityKinds.IsFighter(e.Kind));
+        string before = fighter == null ? "none" : $"{fighter.Kind} id {fighter.Id.Index} hp {fighter.Health:F2}";
+        int deaths = sim.PlayerDeaths;
+        sim.SecondaryPlayers[0].Player.Health = -1f;   // P2 (a bot offline) dies
+        sim.Step(default, default);
+        sim.Step(default, default);
+        var after = sim.Entities.FirstOrDefault(e => !e.IsDead && EntityKinds.IsFighter(e.Kind));
+        output.WriteLine($"fighter in the room before P2's death: {before}; PlayerDeaths {deaths} -> {sim.PlayerDeaths}; fighter now: {(after == null ? "none (room cleared, queue restarted)" : $"{after.Kind} id {after.Id.Index}")}; P1 alive {sim.Player.IsAlive}");
+        Assert.True(sim.PlayerDeaths == deaths,
+            $"only P2 died, but PlayerDeaths went {deaths} -> {sim.PlayerDeaths} (fighter_gauntlet reads that as a P1 death and resets the room)");
+    }
 }
