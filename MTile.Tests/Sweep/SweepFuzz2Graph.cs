@@ -28,6 +28,25 @@ public static class SweepFuzz2Graph
     // (FilterRender), so a raw diff still shows them.
     public static readonly string[] RenderOnlyHints = { "_trail", "_tipTrail", "Anim", "anim", "Render", "render", "Telegraph", "Debug", "debug", "Scratch", "scratch", "Cache", "cache" };
 
+    // Subtrees documented as per-frame scratch, rewritten before any read, so a rollback that
+    // leaves different garbage in them is not a desync:
+    //   _ctx          PlayerCharacter's pooled EnvironmentContext, refilled every Update
+    //                 (EnvironmentContext.ResetCaches); its CorrectorScratch is "pure derived
+    //                 data, fully rewritten every solve — never snapshot state" (CorrectorScratch.cs:11-15,
+    //                 Character/Corrector/MAP.md:90). The persistent objects it points at
+    //                 (Intents, Condition, Combat, Controller) are walked through their owners.
+    //   _bid          RecoveryAction's bid, "reset and recomputed in every CheckPreConditions"
+    //                 (Character/Action/MAP.md, Invariants).
+    //   LatticePath, ReferenceTrajectory, _trail, _tipTrail: render-only leftovers (same MAPs).
+    //   _hitShape     a slash's lazily built hitbox polygon: "a constant cache (pure function of
+    //                 per-variant constants)" (Character/Action/MAP.md, Invariants).
+    //   _corridorScratch1/-Minus1  the corridor probe's pooled output, rebuilt per query.
+    //   _gripCorner, _hasGrip, _progress: movement-state render hooks (TryAnimationGrip,
+    //                 AnimationProgress; ClimbStates.cs:60-65, LedgeStates.cs:36-38,
+    //                 LocomotionStates.cs:202-205) zeroed by ResetTransient on restore; _inward,
+    //                 WallJumpingState's "render-only flag" (WallStates.cs:145-147).
+    public static readonly HashSet<string> ExcludeFields = new() { "_inward", "_gripCorner", "_hasGrip", "_progress", "_ctx", "_correctorScratch", "_bid", "_hitShape", "_corridorScratch1", "_corridorScratchMinus1", "LatticePath", "ReferenceTrajectory", "_trail", "_tipTrail" };
+
     private static readonly Dictionary<Type, FieldInfo[]> _fields = new();
     private static FieldInfo[] Fields(Type t)
     {
@@ -47,7 +66,7 @@ public static class SweepFuzz2Graph
         public Dictionary<string, string> Paths;   // null = hash only
         public bool FilterRender;
         public int MaxNodes = 200_000, Nodes;
-        private readonly Dictionary<object, int> _seen = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<object, string> _seen = new(ReferenceEqualityComparer.Instance);
         private readonly object _root;
         public Walker(object root) => _root = root;
 
@@ -88,8 +107,10 @@ public static class SweepFuzz2Graph
             }
             if (!t.IsValueType)
             {
-                if (_seen.TryGetValue(o, out int k)) { Leaf(path, 0xAB00UL + (ulong)k, () => "ref#" + k); return; }
-                _seen[o] = _seen.Count;
+                // A back-reference is named by the path it was first reached at (stable across
+                // two graphs whose earlier subtrees differ in size, unlike a visit counter).
+                if (_seen.TryGetValue(o, out var first)) { Leaf(path, 0xAB00UL ^ StrHash(first), () => "ref->" + first); return; }
+                _seen[o] = path;
             }
             if (depth > 14) { Leaf(path, 0xD0, () => "<deep>"); return; }
             if (o is IDictionary dict)
@@ -133,6 +154,7 @@ public static class SweepFuzz2Graph
             }
             foreach (var fi in Fields(t))
             {
+                if (ExcludeFields.Contains(Clean(fi.Name))) continue;
                 if (FilterRender && RenderOnlyHints.Any(h => fi.Name.Contains(h))) continue;
                 object v;
                 try { v = fi.GetValue(o); } catch { continue; }

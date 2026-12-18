@@ -50,7 +50,8 @@ public class SweepFuzz2Tests : IDisposable
         }
         foreach (var row in m.Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
-            var parts = row.Split(':');
+            int colon = row.IndexOf(':');
+            var parts = new[] { row[..colon], row[(colon + 1)..] };
             string st = parts[0]; int extra = 0; bool g = false;
             if (st.EndsWith("/g")) { g = true; st = st[..^2]; }
             int plus = st.IndexOf('+'); if (plus > 0) { extra = int.Parse(st[(plus + 1)..]); st = st[..plus]; }
@@ -187,7 +188,7 @@ public class SweepFuzz2Tests : IDisposable
         Assert.True(bad.Count == 0, string.Join("\n\n", bad));
     }
 
-    public static string RollbackCompare(Rec r, int seed, int maxDepth, Action<string> log, bool filterRender = true, int every = 1)
+    public static string RollbackCompare(Rec r, int seed, int maxDepth, Action<string> log, bool filterRender = false, int every = 1)
     {
         var a = Build(r.Spec); var b = Build(r.Spec);
         var rng = new Random(seed);

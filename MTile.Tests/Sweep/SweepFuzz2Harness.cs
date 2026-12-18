@@ -33,6 +33,8 @@ public static class SweepFuzz2
     // ── sim spec ───────────────────────────────────────────────────────────────────────
     public sealed record Spec(string Stage, int ExtraPlayers = 0, bool ShippedGame = false)
     {
+        // A code-built sim (metamorphic tests); Stage is then only a label.
+        public Func<Simulation> Custom { get; init; }
         public override string ToString() => Stage + (ExtraPlayers > 0 ? $"+{ExtraPlayers}p" : "") + (ShippedGame ? "/gamecfg" : "");
     }
 
@@ -45,6 +47,7 @@ public static class SweepFuzz2
     // spawn, fanned out, then placed through FindSafeRespawn.
     public static Simulation Build(Spec spec)
     {
+        if (spec.Custom != null) return spec.Custom();
         var reg = Stages.Get(spec.Stage);
         if (!string.Equals(reg.Name, spec.Stage, StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException($"unknown stage {spec.Stage}");
