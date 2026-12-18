@@ -290,3 +290,22 @@ public class SweepFuzz2Scratch9(ITestOutputHelper output)
         finally { ZzzRosterEval.RestoreDefaultConfigs(); }
     }
 }
+
+public class SweepFuzz2Scratch10(ITestOutputHelper output)
+{
+    [Fact]
+    public void SweepFuzz2Scratch_GauntletEnemiesFall()
+    {
+        if (Environment.GetEnvironmentVariable("SWEEP_FUZZ2_SCRATCH") != "1") return;
+        var sim = Build(new Spec("gauntlet"));
+        var start = sim.Entities.ToDictionary(e => e, e => e.Body.Position);
+        foreach (var e in sim.Entities) output.WriteLine($"spawn {e.GetType().Name} at {e.Body.Position}");
+        var first = sim.Entities.Where(e => e.Body.Position.X is 1700f or 1860f or 1930f or 1560f).ToList();
+        foreach (var e in first) output.WriteLine(SweepFuzzHarness.Dump(sim.Chunks, e.Body.Position, 6, 8));
+        for (int f = 0; f < 320; f++)
+        {
+            sim.Step(default, default);
+            if (f % 40 == 0) foreach (var e in first) output.WriteLine($"f{f} {e.GetType().Name} {e.Body.Position} v {e.Body.Velocity}");
+        }
+    }
+}

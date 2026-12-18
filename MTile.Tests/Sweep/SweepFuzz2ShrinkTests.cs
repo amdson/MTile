@@ -77,7 +77,7 @@ public class SweepFuzz2ShrinkTests(ITestOutputHelper output)
         {
             var run = SweepFuzzHarness.Record("bird_cliff", 2, 1529, 0);
             var sp = new Spec("bird_cliff");
-            var r = SweepFuzz2Shrink.Shrink(sp, new[] { run.P1 }, new SweepFuzz2Shrink.Target { Kind = "buried", PlayerTag = "P1" },
+            var r = SweepFuzz2Shrink.Shrink(sp, new[] { run.P1 }, new SweepFuzz2Shrink.Target { Kind = "buried-living-root", PlayerTag = "P1" },
                 slack: 250, budget: Env("SWEEP_FUZZ2_BUDGET", 500), log: output.WriteLine);
             Save("fz7", r);
         }

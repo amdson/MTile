@@ -186,12 +186,34 @@ public class SweepFuzz2Repros(ITestOutputHelper output)
         try
         {
             var script = SweepFuzz2Shrink.Decode(Fz7Script);
-            var (v, sim) = SweepFuzz2.Run(new Spec("bird_cliff"), script, script[0].Length + 200, stopKind: "buried");
-            var hit = v.FirstOrDefault(x => x.Kind == "buried");
+            var (v, sim) = SweepFuzz2.Run(new Spec("bird_cliff"), script, script[0].Length + 200, stopKind: "buried-living-root");
+            var hit = v.FirstOrDefault(x => x.Kind.StartsWith("buried"));
             output.WriteLine(SweepFuzz2Shrink.Describe(script));
             output.WriteLine(hit == null ? "no burial" : $"{hit.Kind} @ f{hit.Frame}: {hit.Detail}\n{Dump(sim.Chunks, sim.Player.Body.Position)}");
             Assert.True(hit == null, $"bird_cliff P1 entombed: {hit?.Detail}");
         }
         finally { ZzzRosterEval.RestoreDefaultConfigs(); }
+    }
+
+    // F2-9 (same root cause as FZ-1 and F2-1). PopulateGauntlet places enemies in pixels for
+    // 16 px tiles: "eight authored chunks (world x 0..2048)" (Stage.cs:333) and
+    // Levels/gauntlet.json's own note. With Chunk.TileSize 11 the eight chunks end at x 1408, so
+    // the tunnel's floor Latcher (1700), the final chamber's Pouncer (1860), Latcher (1930) and
+    // Bastion (1990) and the floating ball (1850) spawn beyond the authored terrain, over a void
+    // gauntlet.json says cannot exist ("Beyond the authored columns they hit bedrock instead of
+    // falling into a void with no floor and no respawn"), and fall forever with no input at all.
+    // Code-default configs; gauntlet is a lobby stage ("Eight rooms of enemies").
+    [Fact]
+    public void SweepFuzz2Repro_GauntletEnemiesSpawnBeyondTheTerrain()
+    {
+        var sim = Build(new Spec("gauntlet"));
+        var spawns = sim.Entities.Select(e => (e, at: e.Body.Position)).ToList();
+        for (int f = 0; f < 240; f++) sim.Step(default, default);
+        float authoredRight = 8 * Chunk.Size * Chunk.TileSize;
+        var gone = spawns.Where(x => x.e.Body.Position.Y > 1000f)
+            .Select(x => $"{x.e.GetType().Name} spawned at {x.at} -> {x.e.Body.Position} v {x.e.Body.Velocity}").ToList();
+        output.WriteLine($"authored terrain spans x 0..{authoredRight}; {gone.Count} of {spawns.Count} spawned entities fell out:\n  " + string.Join("\n  ", gone));
+        if (gone.Count > 0) output.WriteLine(Dump(sim.Chunks, new Vector2(1700f, 120f), 6, 6));
+        Assert.True(gone.Count == 0, $"{gone.Count} gauntlet entities spawned beyond the authored terrain (x > {authoredRight}) and fell out of the world:\n  " + string.Join("\n  ", gone));
     }
 }
