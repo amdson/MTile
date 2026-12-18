@@ -36,10 +36,10 @@ public static class SweepFuzz2Graph
     //                 Character/Corrector/MAP.md:90). The persistent objects it points at
     //                 (Intents, Condition, Combat, Controller) are walked through their owners.
     //   _bid          RecoveryAction's bid, "reset and recomputed in every CheckPreConditions"
-    //                 (Character/Action/MAP.md, Invariants).
+    //                 (Character/Action/MAP.md:75).
     //   LatticePath, ReferenceTrajectory, _trail, _tipTrail: render-only leftovers (same MAPs).
     //   _hitShape     a slash's lazily built hitbox polygon: "a constant cache (pure function of
-    //                 per-variant constants)" (Character/Action/MAP.md, Invariants).
+    //                 per-variant constants)" (Character/Action/MAP.md:86).
     //   _corridorScratch1/-Minus1  the corridor probe's pooled output, rebuilt per query.
     //   _gripCorner, _hasGrip, _progress: movement-state render hooks (TryAnimationGrip,
     //                 AnimationProgress; ClimbStates.cs:60-65, LedgeStates.cs:36-38,

@@ -10,12 +10,14 @@ using static MTile.Tests.Sweep.SweepFuzz2MetamorphicTests;
 
 namespace MTile.Tests.Sweep;
 
-// Scratch probes used while investigating; env-gated so they never run by default.
+// Investigation probes behind the findings in Plans/sweep/FUZZ2_FINDINGS.md (mirror probes,
+// mass-field conservation, the FZ-7 trace). Gated: set SWEEP_FUZZ2_SCRATCH=1 to run them.
 public class SweepFuzz2Scratch(ITestOutputHelper output)
 {
     [Fact]
     public void SweepFuzz2Scratch_MirrorIdle()
     {
+        if (Environment.GetEnvironmentVariable("SWEEP_FUZZ2_SCRATCH") != "1") return;
         foreach (float sx in new[] { -132f, -137.5f, -150f, -200.3f })
             foreach (string scen in new[] { "idle", "right", "jump" })
             {
@@ -44,6 +46,7 @@ public class SweepFuzz2Scratch2(ITestOutputHelper output)
     [Fact]
     public void SweepFuzz2Scratch_EdgeProbe()
     {
+        if (Environment.GetEnvironmentVariable("SWEEP_FUZZ2_SCRATCH") != "1") return;
         var poly = PlayerCharacter.CreateBodyPolygon();
         output.WriteLine("body verts: " + string.Join(" ", poly.GetVertices(Vector2.Zero).Select(v => $"({v.X:R},{v.Y:R})")));
         var A = Build(TerrainSpec("A", Asym, new Vector2(-137.5f, -20), new Vector2(66, -20), +1));
@@ -87,6 +90,7 @@ public class SweepFuzz2Scratch3(ITestOutputHelper output)
     [Fact]
     public void SweepFuzz2Scratch_MirrorSymBody()
     {
+        if (Environment.GetEnvironmentVariable("SWEEP_FUZZ2_SCRATCH") != "1") return;
         var sym = SymmetricBody();
         output.WriteLine("sym verts: " + string.Join(" ", sym.GetVertices(Vector2.Zero).Select(v => $"({v.X:R},{v.Y:R})")));
         foreach (bool useSym in new[] { false, true })
@@ -116,6 +120,7 @@ public class SweepFuzz2Scratch4(ITestOutputHelper output)
     [Fact]
     public void SweepFuzz2Scratch_PaintMirror()
     {
+        if (Environment.GetEnvironmentVariable("SWEEP_FUZZ2_SCRATCH") != "1") return;
         var rnd = new Random(3);
         int asym = 0;
         for (int trial = 0; trial < 40; trial++)
@@ -154,6 +159,7 @@ public class SweepFuzz2Scratch5(ITestOutputHelper output)
     [Fact]
     public void SweepFuzz2Scratch_MassLumpMirror()
     {
+        if (Environment.GetEnvironmentVariable("SWEEP_FUZZ2_SCRATCH") != "1") return;
         foreach (float amt in new[] { 1.5f, 2.5f, 4f, 7f })
             foreach (var (gx, gy) in new[] { (-6, -1), (-6, -2), (-6, -4), (-31 + 1, -1) })
             {
@@ -177,6 +183,7 @@ public class SweepFuzz2Scratch6(ITestOutputHelper output)
     [Fact]
     public void SweepFuzz2Scratch_MassConservation()
     {
+        if (Environment.GetEnvironmentVariable("SWEEP_FUZZ2_SCRATCH") != "1") return;
         foreach (float amt in new[] { 1f, 2f, 3f, 4f, 5f, 7f, 10f })
             foreach (int gy in new[] { -1, -2, -3, -4, -6 })
             {
@@ -203,6 +210,7 @@ public class SweepFuzz2Scratch7(ITestOutputHelper output)
     [Fact]
     public void SweepFuzz2Scratch_MassTilesVsPaid()
     {
+        if (Environment.GetEnvironmentVariable("SWEEP_FUZZ2_SCRATCH") != "1") return;
         foreach (float per in new[] { 0.2f, 0.6f, 1.5f, 4f, 7f })
             foreach (int gy in new[] { -1, -2, -3, -4 })
             {
@@ -217,5 +225,68 @@ public class SweepFuzz2Scratch7(ITestOutputHelper output)
                 int solid1 = 0; for (int y = -14; y < 6; y++) for (int x = -32; x < 32; x++) if (A.GetCellState(x, y) != TileState.Empty) solid1++;
                 output.WriteLine($"{per}/frame at height {gy}: paid {paid:F1}, tiles placed {solid1 - solid0} (committed {committed}) {(solid1 - solid0 > paid + 1e-3 ? "MORE TILES THAN MASS" : "")}");
             }
+    }
+}
+
+public class SweepFuzz2Scratch8(ITestOutputHelper output)
+{
+    [Fact]
+    public void SweepFuzz2Scratch_Fz7Trace()
+    {
+        if (Environment.GetEnvironmentVariable("SWEEP_FUZZ2_SCRATCH") != "1") return;
+        ZzzRosterEval.LoadShippedConfigs();
+        try
+        {
+            var f = typeof(SweepFuzz2Repros).GetField("Fz7Script", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            var script = SweepFuzz2Shrink.Decode((string)f.GetValue(null));
+            string last = null;
+            SweepFuzz2.Run(new Spec("bird_cliff"), script, script[0].Length + 120, after: (sim, fr) =>
+            {
+                if (fr < 1440) return;
+                var p = sim.Player;
+                int gx = (int)MathF.Floor(p.Body.Position.X / Chunk.TileSize), gy = (int)MathF.Floor(p.Body.Position.Y / Chunk.TileSize);
+                string s = $"{p.CurrentStateName}/{p.CurrentActionName} cell ({gx},{gy}) {sim.Chunks.GetCellState(gx, gy)}/{sim.Chunks.GetCellType(gx, gy)}";
+                if (s != last || fr % 10 == 0) output.WriteLine($"f{fr} pos {p.Body.Position} v {p.Body.Velocity} {s}");
+                if (fr >= 1484 && fr <= 1540)
+                {
+                    var sbx = new System.Text.StringBuilder($"   f{fr} cells:");
+                    for (int cx = 69; cx <= 75; cx++)
+                        for (int cy = 43; cy <= 45; cy++)
+                        {
+                            var st = sim.Chunks.GetCellState(cx, cy);
+                            string g = sim.Chunks.Graph.TryGet(cx, cy, out var nd) ? $"node:{nd.Status}/{nd.Type}" : "";
+                            sim.Chunks.Mass.Entries.TryGetValue((cx, cy), out var mb);
+                            if (st != TileState.Solid || g != "" || mb.Amount > 0) sbx.Append($" ({cx},{cy}){st}{g}{(mb.Amount > 0 ? " m" + mb.Amount.ToString("F2") : "")}");
+                        }
+                    foreach (var e in sim.Entities) if (Vector2.Distance(e.Body.Position, new Vector2(792, 484)) < 150) sbx.Append($" | {e.GetType().Name} {e.Body.Position} v {e.Body.Velocity}");
+                    output.WriteLine(sbx.ToString());
+                }
+                if (fr == 1484 || fr == 1500 || fr == 1528 || fr == 1531 || fr == 1536) output.WriteLine(SweepFuzzHarness.Dump(sim.Chunks, p.Body.Position));
+                last = s;
+            });
+        }
+        finally { ZzzRosterEval.RestoreDefaultConfigs(); }
+    }
+}
+
+public class SweepFuzz2Scratch9(ITestOutputHelper output)
+{
+    // Does the pilot's original FZ-7 replay still entomb P1 if Living Root regen is pushed out of the window?
+    [Fact]
+    public void SweepFuzz2Scratch_Fz7NoRegen()
+    {
+        if (Environment.GetEnvironmentVariable("SWEEP_FUZZ2_SCRATCH") != "1") return;
+        ZzzRosterEval.LoadShippedConfigs();
+        try
+        {
+            var run = SweepFuzzHarness.Record("bird_cliff", 2, 1529, 0);
+            foreach (int regen in new[] { 36, 100000 })
+            {
+                var (v, sim) = SweepFuzz2.Run(new Spec("bird_cliff") { Custom = null }, new[] { run.P1 }, 1529 + 400, stopKind: null,
+                    after: (s, f) => { if (f == 0) s.Chunks.LivingRoots.DefaultRegenFrames = regen; });
+                output.WriteLine($"regen {regen}: {string.Join("; ", v.Select(x => x.Kind + "@" + x.Frame))} end {sim.Player.Body.Position}");
+            }
+        }
+        finally { ZzzRosterEval.RestoreDefaultConfigs(); }
     }
 }

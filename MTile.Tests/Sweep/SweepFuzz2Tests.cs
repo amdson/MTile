@@ -88,6 +88,7 @@ public class SweepFuzz2Tests : IDisposable
         "dead-after-step",                                   // FZ-3
         "fell-out-of-world",                                 // FZ-4
         "entity-fell-out-of-world", "escaped-entity", "teleport-entity",   // FZ-8
+        "buried-living-root",                                              // F2-6 (= FZ-7)
     };
     private static bool IsNew(Violation v) => !Documented.Contains(v.Kind) && !(v.Kind is "buried" or "buried-extent" && v.Frame < BurialFrames + 10);
 

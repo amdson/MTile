@@ -115,7 +115,7 @@ public static class SweepFuzz2
         public BotDriver(string name, int self, int seed, bool plants)
         {
             _name = name;
-            _src = BotRoster.Create(name, self, seed);
+            _src = BotRoster.Create(name, self - 1, seed);   // bot convention: -1 = primary, i = SecondaryPlayers[i]
             if (plants)
             {
                 if (_src is ApexBot a) a.Plants = true;
@@ -832,7 +832,8 @@ public static class SweepFuzz2
                 int gx = (int)MathF.Floor(b.Position.X / Chunk.TileSize), gy = (int)MathF.Floor(b.Position.Y / Chunk.TileSize);
                 bool centre = float.IsFinite(b.Position.X) && sim.Chunks.IsSolidCell(gx, gy);
                 _buried[i] = centre ? _buried[i] + 1 : 0;
-                if (_buried[i] == BurialFrames) Add(f, "buried", $"P{i + 1} centre in solid ({gx},{gy}) {BurialFrames} frames\n{DescribeAll(sim)}{Dump(sim.Chunks, b.Position)}");
+                // F2-6: a Living Root cell regenerating over the body is its own (filed) kind.
+                if (_buried[i] == BurialFrames) Add(f, sim.Chunks.LivingRoots.Has(gx, gy) ? "buried-living-root" : "buried", $"P{i + 1} centre in solid ({gx},{gy}) {BurialFrames} frames\n{DescribeAll(sim)}{Dump(sim.Chunks, b.Position)}");
                 float depth = centre ? 99f : ExtentDepth(sim.Chunks, b, out _);
                 _buriedExt[i] = depth > ExtentBurialDepthPx ? _buriedExt[i] + 1 : 0;
                 if (_buriedExt[i] == BurialFrames && !centre)
