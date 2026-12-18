@@ -1,11 +1,10 @@
 using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace MTile.Tests.Sim;
 
-public class DepthsLayoutTests(ITestOutputHelper output)
+public class DepthsLayoutTests
 {
     private const int T = Chunk.TileSize;
 
@@ -159,15 +158,5 @@ public class DepthsLayoutTests(ITestOutputHelper output)
         Assert.True(gallery.Interior.Width >= 60 && gallery.Interior.Height <= 10);
         var terr = Of(DepthsShape.Terraces);
         Assert.True(terr.EntryFloorRow - terr.ExitFloorRow >= 6);
-    }
-
-    [Fact]
-    public void DumpAscii()
-    {
-        var m = DepthsLayout.Build(3, (DepthsShape[])System.Enum.GetValues(typeof(DepthsShape)));
-        output.WriteLine($"{m.Width}x{m.Height} tiles");
-        foreach (var r in m.Rooms)
-            output.WriteLine($"room {r.Index} {r.Shape} interior {r.Interior} floor {r.FloorRow} floorSpots {r.FloorSpots.Count} ceil {r.CeilingSpots.Count} wall {r.WallSpots.Count} air {r.AirSpots.Count} boss {r.BossSpots.Count}");
-        output.WriteLine(DepthsLayout.ToAscii(m));
     }
 }
