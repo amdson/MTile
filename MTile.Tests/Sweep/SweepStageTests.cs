@@ -247,4 +247,32 @@ public class SweepStageTests(ITestOutputHelper output) : IDisposable
         Assert.True(Vector2.Distance(p2.Body.Position, home) < 3 * Chunk.TileSize,
             $"stage-added P2 respawned at {at} (the ticker only re-homes it at exactly (0,0)) and is at {p2.Body.Position}, {Vector2.Distance(p2.Body.Position, home):F0} px from home");
     }
+
+    // Same root cause as the tutorial_surface case: a secondary added by Populate has no
+    // recorded spawn. On training with a config P2 (online, or offline with a bot), the dummy
+    // is secondary 1; a combat KO respawns it inside Step at _secondSpawn, the CONFIG P2's
+    // start (Simulation.cs:781), and the stage ticker only re-homes it once it is 150 px from
+    // home (Stage.cs:634), which P2's start is not. The dummy then lives at P2's spawn.
+    [Fact]
+    public void SweepStage_Training_DummyKilledInCombatRespawnsAtItsHome()
+    {
+        var sim = Build("training", new GameConfig { SpawnSecondPlayer = true, SecondPlayerOffsetX = 96f });
+        var dummy = sim.SecondaryPlayers[1].Player;
+        for (int f = 0; f < 30; f++) sim.Step(default, default);
+        var home = dummy.Body.Position;
+        var p1 = sim.Player;
+        p1.Body.Position = new Vector2(home.X - 22f, home.Y - 6f);
+        p1.Body.Velocity = Vector2.Zero;
+        for (int f = 0; f < 5; f++) sim.Step(new PlayerInput { MouseWorldPosition = home }, default);
+        dummy.Health = 0.05f;
+        int respawns = 0; Vector2 at = default;
+        sim.OnPlayerRespawn += (i, pos) => { if (i == 2) { respawns++; at = pos; } };
+        for (int f = 0; f < 40 && respawns == 0; f++)
+            sim.Step(new PlayerInput { LeftClick = f % 12 == 0, MouseWorldPosition = dummy.Body.Position }, default);
+        for (int f = 0; f < 60; f++) sim.Step(default, default);
+        output.WriteLine($"dummy home {home}; sim respawns {respawns} (at {at}); 60 frames later at {dummy.Body.Position}; config P2 start {sim.SecondaryPlayers[0].Player.Body.Position}");
+        Assert.True(respawns > 0, "setup: the dummy was never killed by the slash");
+        Assert.True(Vector2.Distance(dummy.Body.Position, home) < 3 * Chunk.TileSize,
+            $"the dummy died in combat and came back at {at} (the config P2's start), now {dummy.Body.Position}, {Vector2.Distance(dummy.Body.Position, home):F0} px from its home {home}");
+    }
 }

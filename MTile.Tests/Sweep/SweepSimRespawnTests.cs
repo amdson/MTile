@@ -68,6 +68,39 @@ public class SweepSimRespawnTests(ITestOutputHelper output)
             $"P2 died to spikes on the limit frame (P1 would have its third KO) but the match ended {sim.Result} {sim.KosScored(0)}-{sim.KosScored(1)}");
     }
 
+    // Controls for the test above: the same spike KO one frame before the limit IS scored
+    // (scored on the limit frame), and a void KO on the limit frame IS scored (the void
+    // check runs before DecideMatch). Both should pass; they isolate the cause to ordering.
+    [Theory]
+    [InlineData("spike-one-frame-early")]
+    [InlineData("void-on-limit-frame")]
+    public void SweepSimMatch_LimitFrameControls_AreScored(string which)
+    {
+        const int limit = 200;
+        var sim = Duel(10 * Ts, 54 * Ts, new MatchRules(3, limit));
+        var p2 = sim.SecondaryPlayers[0].Player;
+        p2.Health = -1f; sim.Step(default, default);
+        for (int f = 0; f < 5; f++) sim.Step(default, default);
+        p2.Health = -1f; sim.Step(default, default);
+        if (which == "spike-one-frame-early")
+        {
+            while (sim.Frame < limit - 2) sim.Step(default, default);
+            int c = (int)MathF.Floor(p2.Body.Position.X / Ts);
+            for (int gx = c - 2; gx <= c + 2; gx++) SpikeTiles.PlaceArmed(sim.Chunks, gx, FloorRow - 1, Teams.Player);
+            p2.Health = 0.05f;
+            sim.Step(default, default);
+            sim.Step(default, default);
+        }
+        else
+        {
+            while (sim.Frame < limit - 1) sim.Step(default, default);
+            p2.Body.Position = new Vector2(p2.Body.Position.X, Void + 50f);
+            sim.Step(default, default);
+        }
+        output.WriteLine($"{which}: frame {sim.Frame}, result {sim.Result}, KOs {sim.KosScored(0)}-{sim.KosScored(1)}");
+        Assert.Equal(MatchResult.P1Win, sim.Result);
+    }
+
     // CC-8 (unconfirmed in COMBAT_CODE_FINDINGS), confirmed here for the void channel: a
     // grabber KO'd by the kill plane respawns still holding its victim, and the hold drags
     // the victim across the stage to the grabber's respawn point. Grounding:

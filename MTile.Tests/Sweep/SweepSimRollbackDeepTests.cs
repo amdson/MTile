@@ -37,6 +37,7 @@ public class SweepSimRollbackDeepTests(ITestOutputHelper output) : IDisposable
         // Per-frame corrector solve scratch (rewritten before it is read each frame; a 600-frame
         // follow-up in SweepSim_Probe_RollbackLeakInventory never saw it reach state).
         "._correctorScratch",
+        "EnvironmentContext.Corrector",   // the same CorrectorScratch, reached through the context
     };
 
     internal static int MaxDiffs = 30;
