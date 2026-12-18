@@ -103,6 +103,14 @@ deletion commit does not edit them:
 - the `HardLandingRepro` / `SolverRestEquilibrium` terms in `scripts/test-group.py`, which are
   harmless dead terms
 
+**After the deletion commit (05d8d95):** the groups gave 607 passed / 69 failed / 9 skipped
+(685 rows), which is the 8 deleted rows fewer than before. Every remaining test kept its colour
+except one: `CorrectorSnapshotTests.CorrectorCost_VaultHeavyCourse_StaysUnderBudget`.
+- That test is a wall-clock budget: BACKLOG 5.9, "marginal in Debug".
+- It measured 0.97 ms/tick on a machine loaded by about ten concurrent agents, and the run took
+  3m38 against the earlier 1m56. It fails the same way when run alone under that load.
+- It shares no code with the deleted traces.
+
 ## Counts per class
 
 | File | Methods | INV | DOC | REG | PINNED | SNAP | ASSUMED | VACUOUS | STALE | red |
