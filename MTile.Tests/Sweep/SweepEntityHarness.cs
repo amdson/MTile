@@ -58,9 +58,17 @@ internal sealed class SweepEntityArena
     {
         float x0 = 24 * Ts + Ts * 0.5f, x1 = 72 * Ts - Ts * 0.5f;   // mirror images of each other
         if (mirror) (x0, x1) = (Mx(x0), Mx(x1));
-        var sim = new Simulation(Terrain(edit), Ground(x0), populate);
+        // Built through a Stage so P1 gets a real respawn point (Simulation._secondSpawn is
+        // only set on this path; AddSecondaryPlayer alone leaves it at the world origin,
+        // which here is inside the corner wall: a P1 death then respawns it above the box).
+        var stage = new Stage
+        {
+            Name = "sweep-entity-arena", Terrain = () => Terrain(edit), PlayerSpawn = Ground(x0),
+            SecondSpawn = twoPlayers ? Ground(x1) : null, Solo = !twoPlayers, Populate = populate ?? (_ => { }),
+        };
+        var sim = new Simulation(new GameConfig { SpawnSecondPlayer = twoPlayers }, stage);
         var a = new SweepEntityArena { Sim = sim, P0 = sim.Player };
-        if (twoPlayers) a.P1 = sim.AddSecondaryPlayer(Ground(x1)).Player;
+        if (twoPlayers) a.P1 = sim.SecondaryPlayers[0].Player;
         // Players spawn facing +x whatever side they are on, so a mirrored arena would start
         // with mirrored positions but unmirrored facings. One tap toward the centre line
         // makes both face it; positions and velocities are then put back.

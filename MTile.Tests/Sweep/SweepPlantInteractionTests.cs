@@ -152,4 +152,35 @@ public class SweepPlantInteractionTests(ITestOutputHelper output)
     }
 
     private static Vector2 PlantTestArenaPos(int cx) => SweepEntityArena.Ground((cx + 1.5f) * Chunk.TileSize);
+
+    // Co-op (Stage.Coop): "the two players are allies. No player-faction hit lands on the
+    // other player" (CoopModeTests header; Simulation.cs:81), and SpikeContactSystem.Opposes
+    // states "Co-op players who shouldn't hurt each other share a team". They do not:
+    // Teams.ForPlayerIndex gives P0 team 0 and P1 team 1 whatever the stage, and spike
+    // contact delivers OnHit directly (not through CombatSystem's co-op gate) and is not
+    // handed Coop (Simulation.Step calls _spikes.Apply without it, unlike _crystals.Apply).
+    // So a co-op partner's thorn patch hurts you. Control: the same patch in versus.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CoopPartnersThorns_DoNotHurt(bool coop)
+    {
+        var stage = new Stage
+        {
+            Name = "sweep-coop", Terrain = () => SweepEntityArena.Terrain(),
+            PlayerSpawn = SweepEntityArena.Ground(30 * Chunk.TileSize), Coop = coop, Populate = _ => { },
+        };
+        var sim = new Simulation(new GameConfig { SpawnSecondPlayer = false }, stage);
+        var p0 = sim.Player;
+        var p1 = sim.AddSecondaryPlayer(SweepEntityArena.Ground(60.5f * Chunk.TileSize)).Player;
+        for (int f = 0; f < 40; f++) sim.Step(default, default);
+        int cx = (int)MathF.Floor(p1.Body.Position.X / Chunk.TileSize);
+        Assert.True(sim.Chunks.TryPlantThornPatch(cx, Row, (byte)p0.Team));
+        foreach (var kv in sim.Chunks.Thorns.CellEntries.ToList()) sim.Chunks.SpikeSeeds.Clear(kv.Key.gtx, kv.Key.gty);
+        float h = p1.Health;
+        for (int f = 0; f < 120; f++) sim.Step(default, default);
+        output.WriteLine($"coop={coop} sim.Coop={sim.Coop}: teams P0={p0.Team} P1={p1.Team}; P1 lost {h - p1.Health:F3} HP standing on P0's thorn");
+        if (coop) Assert.Equal(h, p1.Health);
+        else Assert.True(p1.Health < h);
+    }
 }
