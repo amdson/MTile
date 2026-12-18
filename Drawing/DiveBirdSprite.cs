@@ -29,6 +29,17 @@ public sealed class DiveBirdSprite : Sprite
     public const byte ModeWindup  = 1;
     public const byte ModeDive    = 2;
     public const byte ModeSwatted = 3;
+    public const byte ModeDying   = 4;
+
+    // Smooth opacity ramp for ModeDying: full opacity through the initial bounce arc,
+    // then fades cleanly to 0 over the final 40% of DyingDurationFrames.
+    public static float ComputeDyingAlpha(int modeFrames)
+    {
+        float fadeStart = DiveBirdEnemy.DyingDurationFrames * 0.60f;
+        if (modeFrames <= fadeStart) return 1f;
+        float u = (modeFrames - fadeStart) / MathF.Max(1f, DiveBirdEnemy.DyingDurationFrames - fadeStart);
+        return MathHelper.Clamp(1f - u, 0f, 1f);
+    }
 
     public Vector2 Velocity;
     public byte    Mode;
@@ -64,6 +75,8 @@ public sealed class DiveBirdSprite : Sprite
         float scale = Scale > 0f ? Scale : 1f;
         int   face  = Facing == 0 ? 1 : Facing;
         float flash = Flash;
+        float alpha = Mode == ModeDying ? ComputeDyingAlpha(ModeFrames) : 1f;
+        if (alpha <= 0.001f) return;
 
         // Subtle warm-white telegraph flash right as the bird finishes its upward flap & locks aim.
         float telegraphFlash = 0f;
@@ -77,17 +90,17 @@ public sealed class DiveBirdSprite : Sprite
             telegraphFlash = 0.48f * MathHelper.Clamp(env, 0f, 1f);
         }
         flash = MathHelper.Clamp(MathF.Max(Flash, telegraphFlash), 0f, 1f);
-        Color outline = HitFlashTracker.Whiten(OutlineCol,  flash);
-        Color dark    = HitFlashTracker.Whiten(PlumageDark, flash);
-        Color farDark = HitFlashTracker.Whiten(PlumageFar,  flash);
-        Color slate   = HitFlashTracker.Whiten(WingSlate,   flash);
-        Color accent  = HitFlashTracker.Whiten(WingAccent,  flash);
-        Color belly   = HitFlashTracker.Whiten(BellyCream,  flash);
-        Color bShade  = HitFlashTracker.Whiten(BellyShade,  flash);
-        Color gold    = HitFlashTracker.Whiten(BeakGold,    flash);
-        Color flare   = HitFlashTracker.Whiten(EyeFlare,    flash);
-        Color eCore   = HitFlashTracker.Whiten(EyeCore,     flash);
-        Color streak  = HitFlashTracker.Whiten(StreakColor, flash);
+        Color outline = HitFlashTracker.Whiten(OutlineCol,  flash) * alpha;
+        Color dark    = HitFlashTracker.Whiten(PlumageDark, flash) * alpha;
+        Color farDark = HitFlashTracker.Whiten(PlumageFar,  flash) * alpha;
+        Color slate   = HitFlashTracker.Whiten(WingSlate,   flash) * alpha;
+        Color accent  = HitFlashTracker.Whiten(WingAccent,  flash) * alpha;
+        Color belly   = HitFlashTracker.Whiten(BellyCream,  flash) * alpha;
+        Color bShade  = HitFlashTracker.Whiten(BellyShade,  flash) * alpha;
+        Color gold    = HitFlashTracker.Whiten(BeakGold,    flash) * alpha;
+        Color flare   = HitFlashTracker.Whiten(EyeFlare,    flash) * alpha;
+        Color eCore   = HitFlashTracker.Whiten(EyeCore,     flash) * alpha;
+        Color streak  = HitFlashTracker.Whiten(StreakColor, flash) * alpha;
 
         // ── Orthonormal local basis (fwd, down): belly always stays underneath even diving left ──
         Vector2 fwd, down;
@@ -100,7 +113,7 @@ public sealed class DiveBirdSprite : Sprite
             int diveFace = MathF.Abs(fwd.X) > 0.08f ? (fwd.X >= 0f ? 1 : -1) : face;
             down = new Vector2(-diveFace * fwd.Y, diveFace * fwd.X);
         }
-        else if (Mode == ModeSwatted)
+        else if (Mode == ModeSwatted || Mode == ModeDying)
         {
             float c = MathF.Cos(TumbleSpin);
             float s = MathF.Sin(TumbleSpin);
@@ -155,8 +168,9 @@ public sealed class DiveBirdSprite : Sprite
                  scale, isFar: true, featherSpread: sprF, diveTuck: (Mode == ModeDive && !GlidingOut) ? 1f : 0f);
 
         // ── 2. Forked swallow/falcon tail ──
-        float tailSpread = Mode == ModeWindup ? 4.2f
-                         : Mode == ModeDive   ? 1.5f
+        float tailSpread = Mode == ModeWindup  ? 4.2f
+                         : Mode == ModeDive    ? 1.5f
+                         : Mode == ModeDying   ? 5.6f
                          : Mode == ModeSwatted ? 4.6f : 2.9f;
         float tailLen = Mode == ModeDive ? 18.4f : 16.8f;
         var tailRoot  = Pt(-5.8f, 0.4f);
@@ -171,8 +185,8 @@ public sealed class DiveBirdSprite : Sprite
         DrawTapered(ctx, tailRoot, tailBot, 1.8f * scale, 0.85f * scale, dark);
         DrawTapered(ctx, tailRoot, tailMid, 1.8f * scale, 1.00f * scale, slate);
 
-        // ── 3. Talons (splayed forward on Windup, tucked streamline in flight) ──
-        if (Mode == ModeWindup)
+        // ── 3. Talons (splayed on Windup/Dying, tucked streamline in flight) ──
+        if (Mode == ModeWindup || Mode == ModeDying)
         {
             ctx.Line(Pt(-0.8f, 4.0f), Pt(2.4f, 7.6f), outline, 2.2f * scale);
             ctx.Line(Pt(2.4f, 7.6f),  Pt(4.8f, 8.2f), outline, 1.8f * scale);
@@ -256,7 +270,12 @@ public sealed class DiveBirdSprite : Sprite
         DrawOvalDot(ctx, eyeP, 1.75f * scale, bodyAngle, outline);
         DrawOvalDot(ctx, eyeP, 1.25f * scale, bodyAngle, eyeCol);
 
-        if (Mode == ModeSwatted)
+        if (Mode == ModeDying)
+        {
+            ctx.Line(Pt(6.8f, -3.4f), Pt(8.8f, -1.4f), outline, 1.15f * scale);
+            ctx.Line(Pt(6.8f, -1.4f), Pt(8.8f, -3.4f), outline, 1.15f * scale);
+        }
+        else if (Mode == ModeSwatted)
         {
             ctx.Line(Pt(6.6f, -2.4f), Pt(9.0f, -2.4f), outline, 1.2f * scale);
         }
@@ -483,25 +502,27 @@ public sealed class DiveBirdSprite : Sprite
             return;
         }
 
-        // ModeSwatted — startled asymmetric splayed tumble
-        float fl  = MathF.Sin(phase * 1.4f);
-        float fl2 = MathF.Cos(phase * 1.8f);
+        // ModeSwatted / ModeDying — startled asymmetric splayed tumble (wilder & wider when dying)
+        bool  dying = mode == ModeDying;
+        float wild  = dying ? 1.32f : 1.0f;
+        float fl    = MathF.Sin(phase * (dying ? 1.9f : 1.4f));
+        float fl2   = MathF.Cos(phase * (dying ? 2.3f : 1.8f));
         if (isFar)
         {
             shoulder   = Pt(1.8f, -1.6f);
-            wrist      = Pt(5.5f + 3.2f * fl, -10.2f + 3.5f * fl2);
-            tip        = Pt(12.0f + 4.5f * fl2, -16.5f - 4.5f * fl);
+            wrist      = Pt(5.5f + 3.2f * wild * fl, -10.2f * wild + 3.5f * wild * fl2);
+            tip        = Pt(12.0f + 4.5f * wild * fl2, -16.5f * wild - 4.5f * wild * fl);
             innerTrail = Pt(-3.4f, -0.8f);
-            midTrail   = Pt(2.2f, -6.0f + 2.8f * fl);
+            midTrail   = Pt(2.2f, -6.0f * wild + 2.8f * wild * fl);
         }
         else
         {
             shoulder   = Pt(0.2f, -0.4f);
-            wrist      = Pt(-5.5f - 3.2f * fl2, 8.8f + 4.0f * fl);
-            tip        = Pt(-14.5f + 3.5f * fl, 16.5f - 4.0f * fl2);
+            wrist      = Pt(-5.5f - 3.2f * wild * fl2, 8.8f * wild + 4.0f * wild * fl);
+            tip        = Pt(-14.5f + 3.5f * wild * fl, 16.5f * wild - 4.0f * wild * fl2);
             innerTrail = Pt(-6.2f, 2.2f);
-            midTrail   = Pt(-10.5f, 9.5f + 2.5f * fl);
+            midTrail   = Pt(-10.5f, 9.5f * wild + 2.5f * wild * fl);
         }
-        spread = 1.32f;
+        spread = dying ? 1.48f : 1.32f;
     }
 }

@@ -262,13 +262,27 @@ public abstract class SlashLikeAction : ActionState
     // sweeps once over the swing regardless of the authored clip's own timeline length.
     public override float AnimationProgress(in ActionVars vars) => vars.TimeInState / Duration;
 
+    // Lookback window shared by CheckPreConditions and Enter so Peek and Consume
+    // always inspect the same Click / LongClick age band.
+    protected virtual int SlashClickLookbackFrames => EntryFromAnyRecoveryIndex
+        ? ComboClickLookbackFrames
+        : IntentBuffer.OpenerLookbackFrames;
+
+    protected static bool PeekSlashClick(EnvironmentContext ctx, int maxAgeFrames)
+        => ctx.Intents.Peek(IntentType.Click,     ctx.CurrentFrame, out _, maxAgeFrames)
+        || ctx.Intents.Peek(IntentType.LongClick, ctx.CurrentFrame, out _, maxAgeFrames);
+
+    protected static void ConsumeSlashClick(EnvironmentContext ctx, int maxAgeFrames)
+    {
+        if (!ctx.Intents.Consume(IntentType.Click, ctx.CurrentFrame, maxAgeFrames))
+            ctx.Intents.Consume(IntentType.LongClick, ctx.CurrentFrame, maxAgeFrames);
+    }
+
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState ab)
     {
         // Openers accept a click only OpenerLookbackFrames old; combo steps keep the
         // long window so a buffered follow-up survives the previous swing.
-        if (!ctx.Intents.Peek(IntentType.Click, ctx.CurrentFrame, out _,
-                              EntryFromAnyRecoveryIndex ? ComboClickLookbackFrames
-                                                        : IntentBuffer.OpenerLookbackFrames)) return false;
+        if (!PeekSlashClick(ctx, SlashClickLookbackFrames)) return false;
         // Strict from-set: fire only out of neutral/recovery (never over a live
         // action), and openers wait out the full countdown.
         if (!EntryOk(ctx, EntryFromAnyRecoveryIndex ? int.MaxValue : 0)) return false;
@@ -296,8 +310,9 @@ public abstract class SlashLikeAction : ActionState
         vars.AttackDir        = ComputeSlashDir(ctx, ab);
         vars.HitId           = ctx.HitIds.Next();
         vars.AttackConnected = false;
+        vars.StabCharge      = 0f;
         _trail.Clear();
-        ctx.Intents.Consume(IntentType.Click, ctx.CurrentFrame);
+        ConsumeSlashClick(ctx, SlashClickLookbackFrames);
         OnEnterClearFlags(ab.Condition);
     }
 
@@ -697,7 +712,7 @@ public class CrouchSlash : SlashLikeAction
         // Standard slash gating PLUS Down held (IsIntentionalCrouch). The base
         // class doesn't expose CheckPreConditions in a way we can extend
         // cleanly, so we duplicate its check and add the crouch requirement.
-        if (!ctx.Intents.Peek(IntentType.Click, ctx.CurrentFrame, out _, IntentBuffer.OpenerLookbackFrames)) return false;
+        if (!PeekSlashClick(ctx, SlashClickLookbackFrames)) return false;
         if (!EntryOk(ctx)) return false;
         if (ctx.Combat?.BlocksAttack == true) return false;
         if (!ctx.GroundedForActions) return false;
@@ -1047,18 +1062,19 @@ public class DashSlash : SlashLikeAction
         if (ctx.CurrentMovement is not DashState) return false;
         if (!EntryOk(ctx)) return false;
         if (!ctx.Intents.Peek(IntentType.PressEdge, ctx.CurrentFrame, out _, IntentBuffer.OpenerLookbackFrames)
-            && !ctx.Intents.Peek(IntentType.Click, ctx.CurrentFrame, out _, IntentBuffer.OpenerLookbackFrames)) return false;
+            && !PeekSlashClick(ctx, SlashClickLookbackFrames)) return false;
         if (ctx.Combat?.BlocksAttack == true) return false;
         return true;
     }
 
-    // Spend the press too (base.Enter takes the Click), so the held button can't
-    // re-latch a wind-up or a Shift+LMB chord off it. The release's Click arrives
-    // within ClickMaxHoldSeconds and ages out of the lookback long before the tail ends.
+    // Spend the press too (base.Enter takes the Click/LongClick) and claim the active
+    // hold so holding LMB through the dash-slash never re-latches a wind-up or emits a
+    // trailing slash/stab on release.
     public override void Enter(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
         base.Enter(ctx, ab, ref vars);
         ctx.Intents.Consume(IntentType.PressEdge, ctx.CurrentFrame);
+        ctx.ClaimActivePress();
     }
 
     protected override void OnExitSetFlags(ConditionState c, int f, float dt, bool connected)
@@ -1097,13 +1113,15 @@ public class GuardRetaliateAction : SlashLikeAction
     // latch still interrupt it.
     public override int ActivePriority  => 50;
 
+    protected override int SlashClickLookbackFrames => IntentBuffer.DefaultLookbackFrames;
+
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState ab)
     {
         // Must be charged AND have a click intent. Don't gate on GuardActive itself — the
         // charge persists for a window after the parry whether Shift is released or still
         // held, so parry → click works either way (the Shift+LMB press still emits a Click).
         if (ctx.Combat?.GuardCharged != true) return false;
-        if (!ctx.Intents.Peek(IntentType.Click, ctx.CurrentFrame, out _)) return false;
+        if (!PeekSlashClick(ctx, SlashClickLookbackFrames)) return false;
         if (ctx.Combat?.BlocksAttack == true) return false;
         return true;
     }
@@ -1157,6 +1175,8 @@ public class GrabbedSlash : SlashLikeAction
     public override int PassivePriority => 36;
     public override bool AllowedWhileGrabbed => true;
 
+    protected override int SlashClickLookbackFrames => IntentBuffer.DefaultLookbackFrames;
+
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState ab)
     {
         // EXEMPT from the BlocksAttack gate (which a grab raises) — that's the whole
@@ -1167,7 +1187,7 @@ public class GrabbedSlash : SlashLikeAction
         // must not lock the victim out of struggling, so only the SELF stamp
         // gates re-entry (flinch still interrupts a struggle swing mid-arc).
         if (ctx.Combat?.GrabbedActive != true) return false;
-        if (!ctx.Intents.Peek(IntentType.Click, ctx.CurrentFrame, out _)) return false;
+        if (!PeekSlashClick(ctx, SlashClickLookbackFrames)) return false;
         if (!EntryOk(ctx, 0, ignoreHitDisadvantage: true)) return false;
         return true;
     }

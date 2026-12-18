@@ -1021,6 +1021,7 @@ public class PlayerCharacter : IHittable
         ctx.SelectedSeed         = _selectedSeed;
         ctx.SeedCrouch           = SeedCrouchActive;
         ctx.Intents              = _intents;
+        ctx.InputParser          = _inputParser;
         ctx.UpHeldFrames         = _inputParser.UpHeldFrames(_frame);
         ctx.UpReleasedHoldFrames = _inputParser.UpReleasedHoldFrames(_frame);
         ctx.ActionRegistry       = _actionRegistry;

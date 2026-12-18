@@ -92,6 +92,16 @@ public class Entity : IHittable
     private int     _hitstopFrames;
     private bool    _holdingBody;
     private Vector2 _heldVelocity;
+
+    // Rollback-safe hitstop view for subtypes (backed purely by snapshotted fields above):
+    // IsInHitstop is true while the upcoming PreStep will hold the body frozen; EffectiveVelocity
+    // reads/writes the stashed launch velocity during hitstop hold or Body.Velocity otherwise.
+    protected bool IsInHitstop => _hitstopFrames > 0;
+    protected Vector2 EffectiveVelocity
+    {
+        get => _holdingBody ? _heldVelocity : Body.Velocity;
+        set { if (_holdingBody) _heldVelocity = value; else Body.Velocity = value; }
+    }
     // HitId of the sticky attack (Hitbox.Stick) this entity is stuck to; 0 = none.
     private int     _stuckHitId;
     // Last Simulation.Frame this entity took a lava burn tick (World/Fluids.cs).

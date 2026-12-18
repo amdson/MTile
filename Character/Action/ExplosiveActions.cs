@@ -110,8 +110,10 @@ public class TntSummonAction : ActionState
     {
         ab.Meters?.TrySpendUnits(BaseMeterCost);
 
-        // Eat the opening PressEdge so releasing/auto-releasing never feeds RecoveryAction.
+        // Eat the opening PressEdge and claim the active hold so releasing LMB (during
+        // TNT or after an auto-release) never emits a phantom slash, stab, or pulse.
         ctx.Intents?.Consume(IntentType.PressEdge, ctx.CurrentFrame);
+        ctx.ClaimActivePress();
 
         var cursor = ctx.Input.MouseWorldPosition;
         int facing = ResolveFacing(ctx.Body.Position, cursor, ab.Facing);
@@ -349,6 +351,7 @@ public class TntSummonAction : ActionState
         if (ctx.Intents == null) return;
         ctx.Intents.Consume(IntentType.PressEdge, ctx.CurrentFrame);
         ctx.Intents.Consume(IntentType.Click,     ctx.CurrentFrame);
+        ctx.Intents.Consume(IntentType.LongClick, ctx.CurrentFrame);
         ctx.Intents.Consume(IntentType.Stab,      ctx.CurrentFrame);
         ctx.Intents.Consume(IntentType.Circle,    ctx.CurrentFrame);
     }

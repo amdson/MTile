@@ -16,6 +16,7 @@ public enum IntentType
     UpPress,     // Up went from up → down (movement-side; UpBufferSeconds window) — grabs a ledge / starts a pull
     UpHold,      // the same Up press, still held at LedgeAutoPullHoldTime (one-shot per press) — hold-to-climb
     Dash,        // Shift+Space chord completed (DashState; DashBufferSeconds window)
+    LongClick,   // bare long press-and-release (> ClickMaxHoldFrames) with no Stab/Circle/claimed move (fallback Slash)
 }
 
 public struct ActionIntent

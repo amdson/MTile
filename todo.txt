@@ -1,3 +1,7 @@
+- make birds bounce off of hit a little bit before dying, so they don't just pop out of existence 
+
+- make crouch even lower
+
 - lower bird HP to zero in bird_cliff
 - make bird swoop more telegraphed e.g. visible stop to flight, a flap up, a subtle flash and a caw, and then the arc. 
 - reset birds on player death

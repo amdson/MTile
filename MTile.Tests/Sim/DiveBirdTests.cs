@@ -350,10 +350,15 @@ public class DiveBirdTests(ITestOutputHelper output)
         sim.Step(default);
         var heavyClod = FireClodAt(sim, bird, budget: 10);
 
-        for (int f = 0; f < 20 && !bird.IsDead; f++)
+        bool sawDyingA = false;
+        for (int f = 0; f < 50 && !bird.IsDead; f++)
+        {
             sim.Step(default);
+            if (bird.Mode == DiveBirdMode.Dying) sawDyingA = true;
+        }
 
         Assert.True(heavyClod.Detonated, "Clod sensor should detect and burst on DiveBird.");
+        Assert.True(sawDyingA, "Lethal clod should tumble DiveBird through Dying mode before despawn.");
         Assert.True(bird.IsDead, $"A 2.0 HP clod should kill DiveBird (remaining hp={bird.Health:F2}).");
         Assert.DoesNotContain(bird, sim.Entities);
 
@@ -373,8 +378,14 @@ public class DiveBirdTests(ITestOutputHelper output)
         // Step past hitstop so the bird is live, then land a second 6-block clod to cross 2 HP.
         for (int f = 0; f < 6; f++) sim2.Step(default);
         var medClod2 = FireClodAt(sim2, bird2, budget: 6);
-        for (int f = 0; f < 20 && !bird2.IsDead; f++) sim2.Step(default);
+        bool sawDyingB = false;
+        for (int f = 0; f < 50 && !bird2.IsDead; f++)
+        {
+            sim2.Step(default);
+            if (bird2.Mode == DiveBirdMode.Dying) sawDyingB = true;
+        }
         Assert.True(medClod2.Detonated, "Second medium clod should hit and burst on DiveBird.");
+        Assert.True(sawDyingB, "Second lethal hit should enter Dying bounce before despawn.");
         Assert.True(bird2.IsDead, "Second hit bringing cumulative damage >= 2 HP should kill DiveBird.");
         Assert.DoesNotContain(bird2, sim2.Entities);
     }
@@ -435,6 +446,20 @@ public class DiveBirdTests(ITestOutputHelper output)
         Assert.Equal(DiveBirdMode.Swatted, swattedBird.Mode);
         VerifyRoundTrip(simSwat, 65, _ => default);
 
+        // 4b. Dying mode snapshot/restore (crosses Dying -> despawn boundary bit-exactly)
+        var simDying = new Simulation(FlatArena(), playerPos);
+        var dyingBird = SpawnDiveBird(simDying, playerPos + new Vector2(75f, -110f));
+        simDying.Step(default);
+        FireClodAt(simDying, dyingBird, budget: 10);
+        for (int f = 0; f < 20 && dyingBird.Mode != DiveBirdMode.Dying; f++)
+            simDying.Step(default);
+        Assert.Equal(DiveBirdMode.Dying, dyingBird.Mode);
+        // Step a few frames into the active tumble bounce, then verify bit-exact rollback through despawn.
+        for (int f = 0; f < 6; f++) simDying.Step(default);
+        Assert.Equal(DiveBirdMode.Dying, dyingBird.Mode);
+        VerifyRoundTrip(simDying, 30, _ => default);
+        Assert.Empty(simDying.Entities.OfType<DiveBirdEnemy>());
+
         // 5. Despawned DiveBird rehydration via EntityFactory.Rehydrate + ReadState
         var simRehyd = new Simulation(FlatArena(), playerPos);
         var doomBird = SpawnDiveBird(simRehyd, playerPos + new Vector2(80f, -110f));
@@ -442,7 +467,7 @@ public class DiveBirdTests(ITestOutputHelper output)
         var snapAlive = simRehyd.Snapshot();
 
         FireClodAt(simRehyd, doomBird, budget: 10);
-        for (int f = 0; f < 20 && !doomBird.IsDead; f++) simRehyd.Step(default);
+        for (int f = 0; f < 50 && !doomBird.IsDead; f++) simRehyd.Step(default);
         Assert.Empty(simRehyd.Entities.OfType<DiveBirdEnemy>());
 
         simRehyd.Restore(snapAlive);
@@ -507,12 +532,171 @@ public class DiveBirdTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void LethalHit_EntersDyingBounce_UntargetableHarmlessAndBouncesOffTerrain_ThenDespawns()
+    {
+        var arena = FlatArena();
+        var playerPos = new Vector2(380f, StandY());
+        var sim = new Simulation(arena, playerPos);
+        var bird = SpawnDiveBird(sim, playerPos + new Vector2(40f, -70f));
+        sim.Step(default);
+
+        var startPos = bird.Body.Position;
+        var lethalStrike = new Hitbox(
+            bird.Body.Bounds, hitId: 8801, damage: 2.5f,
+            knockbackImpulse: new Vector2(210f, -90f),
+            owner: Faction.Player1, source: sim.Player.Id,
+            targets: HitTargets.EntitiesOnly, bodyDamage: 2.5f,
+            clank: ClankKind.Blade,
+            hitstopSecondsOverride: CombatState.MidHitstopSeconds);
+        var delivered = bird.OnHit(lethalStrike, new Hurtbox(bird.Body.Bounds, bird.Faction, bird.Id));
+        Assert.True(delivered.Length() > 0f);
+        Assert.Equal(DiveBirdMode.Dying, bird.Mode);
+        Assert.True(bird.IsDying);
+        Assert.False(bird.IsDead);
+        Assert.Equal(DiveBirdEnemy.DyingHealthSentinel, bird.Health);
+
+        // While Dying: publishes NO hurtboxes, NO telegraphs, and ignores follow-up OnHit calls.
+        var hurtboxes = new HurtboxWorld();
+        bird.PublishHurtboxes(hurtboxes);
+        Assert.Empty(hurtboxes.All);
+
+        var tele = new TelegraphList();
+        bird.Telegraph(tele);
+        Assert.Equal(0, tele.Count);
+
+        var velBefore = bird.Body.Velocity;
+        var followUp = new Hitbox(
+            bird.Body.Bounds, hitId: 8802, damage: 5.0f,
+            knockbackImpulse: new Vector2(-400f, 0f),
+            owner: Faction.Player1, source: sim.Player.Id,
+            targets: HitTargets.EntitiesOnly, bodyDamage: 5.0f);
+        Assert.Equal(Vector2.Zero, bird.OnHit(followUp, new Hurtbox(bird.Body.Bounds, bird.Faction, bird.Id)));
+        Assert.Equal(velBefore, bird.Body.Velocity);
+        Assert.Equal(DiveBirdMode.Dying, bird.Mode);
+
+        // Verify sprite sync & smooth fade ramp over the final 40% of DyingDurationFrames.
+        Assert.Equal(1f, DiveBirdSprite.ComputeDyingAlpha(0));
+        Assert.Equal(1f, DiveBirdSprite.ComputeDyingAlpha((int)(DiveBirdEnemy.DyingDurationFrames * 0.55f)));
+        float midFade = DiveBirdSprite.ComputeDyingAlpha(DiveBirdEnemy.DyingDurationFrames - 4);
+        float lateFade = DiveBirdSprite.ComputeDyingAlpha(DiveBirdEnemy.DyingDurationFrames - 1);
+        Assert.InRange(midFade, 0.25f, 0.90f);
+        Assert.InRange(lateFade, 0.05f, midFade);
+        Assert.Equal(0f, DiveBirdSprite.ComputeDyingAlpha(DiveBirdEnemy.DyingDurationFrames));
+
+        int movingFrames = 0;
+        float maxSpinDelta = 0f;
+        float initialSpin = bird.TumbleSpin;
+        Vector2 prevPos = bird.Body.Position;
+        bool sawSpriteDying = false;
+
+        for (int f = 0; f < 45 && !bird.IsDead; f++)
+        {
+            sim.Step(default);
+            if (!bird.IsDead)
+            {
+                Assert.Equal(DiveBirdMode.Dying, bird.Mode);
+                hurtboxes.Clear();
+                bird.PublishHurtboxes(hurtboxes);
+                Assert.Empty(hurtboxes.All);
+
+                if (Vector2.Distance(prevPos, bird.Body.Position) > 0.5f)
+                    movingFrames++;
+                maxSpinDelta = MathF.Max(maxSpinDelta, MathF.Abs(bird.TumbleSpin - initialSpin));
+                prevPos = bird.Body.Position;
+
+                bird.SyncSprite();
+                var sprite = Assert.IsType<DiveBirdSprite>(bird.Sprite);
+                if (sprite.Mode == DiveBirdSprite.ModeDying) sawSpriteDying = true;
+            }
+        }
+
+        float totalDisplacement = Vector2.Distance(startPos, prevPos);
+        output.WriteLine($"dying movingFrames={movingFrames} disp={totalDisplacement:F1}px spinDelta={maxSpinDelta:F2}rad");
+
+        Assert.True(bird.IsDead, "Dying bird should despawn cleanly once DyingDurationFrames elapses.");
+        Assert.DoesNotContain(bird, sim.Entities);
+        Assert.True(movingFrames >= 12, $"Expected multiple visible bouncing frames; got {movingFrames}.");
+        Assert.True(totalDisplacement > 25f, $"Expected clear bounce displacement; got {totalDisplacement:F1}px.");
+        Assert.True(maxSpinDelta > 1.0f, $"Expected rapid tumble spin; got {maxSpinDelta:F2} rad.");
+        Assert.True(sawSpriteDying);
+        Assert.Equal(0f, sim.Player.Combat.DamageTaken);
+
+        // Part B: Steep downward lethal hit near solid floor bounces cleanly off the terrain!
+        var simFloor = new Simulation(FlatArena(), playerPos);
+        float floorY = 24 * Chunk.TileSize;
+        var lowBird = SpawnDiveBird(simFloor, new Vector2(playerPos.X + 80f, floorY - 26f));
+        simFloor.Step(default);
+        var slamDown = new Hitbox(
+            lowBird.Body.Bounds, hitId: 8810, damage: 3.0f,
+            knockbackImpulse: new Vector2(90f, 320f),
+            owner: Faction.Player1, source: simFloor.Player.Id,
+            targets: HitTargets.EntitiesOnly, bodyDamage: 3.0f,
+            hitstopSecondsOverride: 0f);
+        lowBird.OnHit(slamDown, new Hurtbox(lowBird.Body.Bounds, lowBird.Faction, lowBird.Id));
+        Assert.Equal(DiveBirdMode.Dying, lowBird.Mode);
+        Assert.True(lowBird.Body.Velocity.Y > 180f, "Downward lethal hit should drive bird downward into floor.");
+
+        bool sawFloorBounce = false;
+        for (int f = 0; f < 25 && !lowBird.IsDead; f++)
+        {
+            simFloor.Step(default);
+            if (!lowBird.IsDead && lowBird.Body.Velocity.Y < -40f)
+                sawFloorBounce = true;
+        }
+        Assert.True(sawFloorBounce, "Dying bird slammed into terrain should ricochet cleanly upward off the floor.");
+        Assert.True(lowBird.IsDead);
+
+        // Part C: Explosive DetonateOnImpact still kills immediately without entering Dying mode.
+        var simDet = new Simulation(FlatArena(), playerPos);
+        var cliffBird = SpawnDiveBird(simDet, playerPos + new Vector2(60f, -90f));
+        cliffBird.ConfigureCliffVariant();
+        cliffBird.DetonateOnImpact(simDet);
+        Assert.True(cliffBird.IsDead);
+        Assert.NotEqual(DiveBirdMode.Dying, cliffBird.Mode);
+    }
+
+    [Fact]
     public void JumpingOverDiveArc_ClearsSwoopCleanly_AndEntersLowVulnerableGlideOut()
     {
         var arena = FlatArena();
         var playerPos = new Vector2(360f, StandY());
         var sim = new Simulation(arena, playerPos);
-        var bird = SpawnDiveBird(sim, playerPos + new Vector2(-145f, -70f));
+        // Spawn a small flock so a Low (jumpable) dive reliably appears quickly.
+        var birds = new[]
+        {
+            SpawnDiveBird(sim, playerPos + new Vector2(-145f, -72f)),
+            SpawnDiveBird(sim, playerPos + new Vector2(-120f, -84f)),
+            SpawnDiveBird(sim, playerPos + new Vector2( 135f, -76f)),
+        };
+
+        // Step until any bird locks a Low dive; dodge any earlier High dive by crouching cleanly.
+        DiveBirdEnemy? lowDiver = null;
+        for (int f = 0; f < 420 && lowDiver == null; f++)
+        {
+            bool highThreat = birds.Any(b => !b.IsDead && b.Mode == DiveBirdMode.Dive && b.IsHighDive);
+            sim.Step(new PlayerInput { Down = highThreat });
+            lowDiver = birds.FirstOrDefault(b =>
+                !b.IsDead && b.Mode == DiveBirdMode.Windup && !b.IsHighDive
+                && b.ModeFrames >= DiveBirdEnemy.WindupLockFrame + 1);
+        }
+        Assert.NotNull(lowDiver);
+        Assert.Equal(0f, sim.Player.Combat.DamageTaken);
+
+        // Remove sibling birds before forking so only this exact Low dive interacts with the player.
+        foreach (var other in birds)
+            if (other != lowDiver) other.Health = 0f;
+        sim.Step(default);
+        var snap = sim.Snapshot();
+
+        // Branch A: Holding crouch does NOT dodge a Low dive (must jump over it!).
+        for (int f = 0; f < 160 && sim.Player.Combat.DamageTaken <= 0f; f++)
+            sim.Step(new PlayerInput { Down = true });
+        Assert.True(sim.Player.Combat.DamageTaken > 0f,
+            "A Low dive should hit a crouched player (jumping is required to clear it).");
+
+        // Branch B: Restore to the exact same Low dive and clear it with a single standard jump!
+        sim.Restore(snap);
+        lowDiver = sim.Entities.OfType<DiveBirdEnemy>().Single();
 
         bool jumped = false;
         int jumpHold = 0;
@@ -524,34 +708,34 @@ public class DiveBirdTests(ITestOutputHelper output)
         float climbStartY = 0f;
         float climbTopY = float.MaxValue;
 
-        for (int f = 0; f < 360; f++)
+        for (int f = 0; f < 240; f++)
         {
             bool pressSpace = false;
-            if (bird.Mode == DiveBirdMode.Dive)
+            if (lowDiver.Mode == DiveBirdMode.Dive)
             {
                 sawDive = true;
-                float dxToPlayer = MathF.Abs(bird.Body.Position.X - sim.Player.Body.Position.X);
+                float dxToPlayer = MathF.Abs(lowDiver.Body.Position.X - sim.Player.Body.Position.X);
                 if (!jumped && dxToPlayer <= 65f)
                 {
                     jumped = true;
                     jumpHold = 8; // standard single full-hold jump (no double-jump, no dash)
                 }
-                if (MathF.Sign(bird.Body.Position.X - playerPos.X) == MathF.Sign(bird.DiveTarget.X - bird.DiveStart.X)
-                    && MathF.Abs(bird.Body.Position.X - playerPos.X) >= 8f)
+                if (MathF.Sign(lowDiver.Body.Position.X - playerPos.X) == MathF.Sign(lowDiver.DiveTarget.X - lowDiver.DiveStart.X)
+                    && MathF.Abs(lowDiver.Body.Position.X - playerPos.X) >= 8f)
                 {
                     birdCrossedPlayer = true;
                 }
-                if (bird.IsGlidingOut)
+                if (lowDiver.IsGlidingOut)
                 {
-                    float sp = bird.Body.Velocity.Length();
+                    float sp = lowDiver.Body.Velocity.Length();
                     if (!sawVulnerableGlideOut)
                     {
                         sawVulnerableGlideOut = true;
                         climbEntrySpeed = sp;
-                        climbStartY = bird.Body.Position.Y;
+                        climbStartY = lowDiver.Body.Position.Y;
                     }
                     climbMinSpeed = MathF.Min(climbMinSpeed, sp);
-                    climbTopY = MathF.Min(climbTopY, bird.Body.Position.Y);
+                    climbTopY = MathF.Min(climbTopY, lowDiver.Body.Position.Y);
                 }
             }
 
@@ -562,11 +746,11 @@ public class DiveBirdTests(ITestOutputHelper output)
             }
 
             sim.Step(new PlayerInput { Space = pressSpace });
-            if (sawVulnerableGlideOut && bird.Mode == DiveBirdMode.Swarm)
+            if (sawVulnerableGlideOut && lowDiver.Mode == DiveBirdMode.Swarm)
                 break;
         }
 
-        Assert.True(sawDive, "Bird should execute a dive.");
+        Assert.True(sawDive, "Bird should execute its Low dive.");
         Assert.True(jumped, "Player should trigger a single jump as the bird swoops in.");
         Assert.True(birdCrossedPlayer, "Diving bird should sweep past the player's X position.");
         Assert.Equal(0f, sim.Player.Combat.DamageTaken);
@@ -575,6 +759,129 @@ public class DiveBirdTests(ITestOutputHelper output)
             $"Pull-up should convert momentum back into height (rose {climbStartY - climbTopY:F1}px).");
         Assert.True(climbMinSpeed < climbEntrySpeed * 0.40f,
             $"Bird should lose most of its dive speed by the top of the climb (entry={climbEntrySpeed:F0}, min={climbMinSpeed:F0}).");
+    }
+
+    [Fact]
+    public void DuckingUnderHighDive_ClearsSwoopCleanly_WhileStandingPlayerIsHit()
+    {
+        var arena = FlatArena();
+        var playerPos = new Vector2(360f, StandY());
+        var sim = new Simulation(arena, playerPos);
+        var birds = new[]
+        {
+            SpawnDiveBird(sim, playerPos + new Vector2(-140f, -76f)),
+            SpawnDiveBird(sim, playerPos + new Vector2( 140f, -84f)),
+            SpawnDiveBird(sim, playerPos + new Vector2(-115f, -92f)),
+            SpawnDiveBird(sim, playerPos + new Vector2( 115f, -72f)),
+        };
+
+        // Step until any bird locks a High (duckable) dive; sidestep earlier dives to stay unhurt.
+        DiveBirdEnemy? highDiver = null;
+        for (int f = 0; f < 420 && highDiver == null; f++)
+        {
+            bool anyLowDive = birds.Any(b => !b.IsDead && b.Mode == DiveBirdMode.Dive && !b.IsHighDive);
+            sim.Step(new PlayerInput { Space = anyLowDive });
+            highDiver = birds.FirstOrDefault(b =>
+                !b.IsDead && b.Mode == DiveBirdMode.Windup && b.IsHighDive
+                && b.ModeFrames >= DiveBirdEnemy.WindupLockFrame + 1);
+        }
+        Assert.NotNull(highDiver);
+        Assert.Equal(0f, sim.Player.Combat.DamageTaken);
+
+        // Keep only the High diver so both branches test this exact swoop cleanly.
+        foreach (var other in birds)
+            if (other != highDiver) other.Health = 0f;
+        sim.Step(default);
+        // Settle player cleanly on the floor if recovering from an earlier hop.
+        for (int f = 0; f < 8 && sim.Player.CurrentState is not StandingState; f++) sim.Step(default);
+
+        var snap = sim.Snapshot();
+
+        // Branch A: Standing stationary player is hit squarely in the head/chest by the High dive!
+        for (int f = 0; f < 160 && sim.Player.Combat.DamageTaken <= 0f; f++)
+            sim.Step(default);
+        Assert.True(sim.Player.Combat.DamageTaken > 0f,
+            "A High dive should hit a standing player cleanly.");
+
+        // Branch B: Restore and hold Down to crouch — player ducks right underneath with 0 damage!
+        sim.Restore(snap);
+        highDiver = sim.Entities.OfType<DiveBirdEnemy>().Single();
+
+        bool sawDive = false;
+        bool crossedPlayer = false;
+        for (int f = 0; f < 180; f++)
+        {
+            sim.Step(new PlayerInput { Down = true });
+            if (highDiver.Mode == DiveBirdMode.Dive)
+            {
+                sawDive = true;
+                if (MathF.Sign(highDiver.Body.Position.X - sim.Player.Body.Position.X)
+                    == MathF.Sign(highDiver.DiveTarget.X - highDiver.DiveStart.X)
+                    && MathF.Abs(highDiver.Body.Position.X - sim.Player.Body.Position.X) >= 8f)
+                {
+                    crossedPlayer = true;
+                }
+            }
+            if (sawDive && highDiver.Mode == DiveBirdMode.Swarm) break;
+        }
+
+        Assert.True(sawDive, "High diver should complete its swoop.");
+        Assert.True(crossedPlayer, "High diver should sweep right over the crouched player's X.");
+        Assert.Equal(0f, sim.Player.Combat.DamageTaken);
+    }
+
+    [Fact]
+    public void FlockExecutesVariedDiveHeights_LowJumpableAndHighDuckable()
+    {
+        var arena = FlatArena(width: 120, airRows: 30);
+        float floorY = 30 * Chunk.TileSize;
+        var playerPos = new Vector2(560f, StandY(30));
+        var sim = new Simulation(arena, playerPos);
+
+        var birds = new List<DiveBirdEnemy>();
+        for (int i = 0; i < 10; i++)
+        {
+            float ox = (i % 2 == 0 ? -1f : 1f) * (90f + (i % 5) * 20f);
+            float oy = -(64f + (i % 4) * 12f);
+            birds.Add(SpawnDiveBird(sim, playerPos + new Vector2(ox, oy)));
+        }
+
+        var lowClearances = new List<float>();
+        var highClearances = new List<float>();
+        var recordedDiveId = new Dictionary<EntityId, int>();
+
+        for (int f = 0; f < 900; f++)
+        {
+            bool right = ((f / 60) & 1) == 0;
+            sim.Step(new PlayerInput { Right = right, Left = !right });
+
+            foreach (var b in birds)
+            {
+                if (b.Mode == DiveBirdMode.Dive)
+                {
+                    if (!recordedDiveId.TryGetValue(b.Id, out int lastId) || lastId != b.DiveHitId)
+                    {
+                        recordedDiveId[b.Id] = b.DiveHitId;
+                        float clearance = floorY - b.DiveTarget.Y;
+                        if (b.IsHighDive) highClearances.Add(clearance);
+                        else              lowClearances.Add(clearance);
+                    }
+                }
+            }
+            if (lowClearances.Count >= 4 && highClearances.Count >= 4) break;
+        }
+
+        output.WriteLine($"Low dives ({lowClearances.Count}): [{string.Join(", ", lowClearances.Select(c => $"{c:F1}"))}]");
+        output.WriteLine($"High dives ({highClearances.Count}): [{string.Join(", ", highClearances.Select(c => $"{c:F1}"))}]");
+
+        Assert.True(lowClearances.Count >= 2, $"Expected multiple Low dives; got {lowClearances.Count}.");
+        Assert.True(highClearances.Count >= 2, $"Expected multiple High dives; got {highClearances.Count}.");
+        foreach (float c in lowClearances)
+            Assert.InRange(c, DiveBirdEnemy.LowDiveMinClearance - 1f, DiveBirdEnemy.LowDiveMaxClearance + 1f);
+        foreach (float c in highClearances)
+            Assert.InRange(c, DiveBirdEnemy.HighDiveMinClearance - 1f, DiveBirdEnemy.HighDiveMaxClearance + 1f);
+        Assert.True(highClearances.Min() - lowClearances.Max() >= 7.5f,
+            "High (duckable) and Low (jumpable) bands should have clear vertical separation.");
     }
 
     [Fact]

@@ -10,6 +10,7 @@ public enum DiveBirdMode : byte
     Windup  = 1,
     Dive    = 2,
     Swatted = 3,
+    Dying   = 4,
 }
 
 // Stateless brain for DiveBirdEnemy: supplies deterministic AimWorld so EnemyEntity
@@ -44,6 +45,7 @@ public sealed class DiveBirdController : EnemyController
                 }
 
                 case DiveBirdMode.Swatted:
+                case DiveBirdMode.Dying:
                 {
                     int keepFace = bird.Facing == 0 ? 1 : bird.Facing;
                     aim = pos + new Vector2(keepFace * 40f, 0f);
@@ -97,6 +99,7 @@ public sealed class DiveBirdFlightState : EnemyMovementState
 //                      3) smooth bottom scoop + rising pull-up glide-out converting momentum back into height
 //                         (wings spread wide, harmless & vulnerable to punish!)
 //   Mode 3 (Swatted) — 34f gravity-arc tumble after taking a hit, cancelling any dive, then recovering to Swarm
+//   Mode 4 (Dying)   — 18f untargetable/harmless death-bounce tumble with terrain ricochet & fade-out before despawn
 //
 // Rollback: every mutable sim field lives in `_data` (marshalled to/from EntityData.DiveBird)
 // plus EnemyEntity base state. Zero System.Random usage — pure deterministic integer hashing.
@@ -113,12 +116,13 @@ public sealed class DiveBirdEnemy : EnemyEntity
 
     public const byte FlagOneHitKill    = 1 << 0;
     public const byte FlagExplosiveDive = 1 << 1;
+    public const byte FlagHighDive      = 1 << 2;
 
     // ── Swarming / Hovering Tuning ───────────────────────────────────────────
     // Low-to-mid swarming altitudes enable both flat ground-skims and angled diagonal stoops
-    // while keeping the whole sky flock clearly visible on screen.
-    public const float MinAltitudeOffset = 52f;
-    public const float MaxAltitudeOffset = 98f;
+    // (including high duckable passes) while keeping the whole sky flock clearly visible on screen.
+    public const float MinAltitudeOffset = 64f;
+    public const float MaxAltitudeOffset = 108f;
     public const float MinPatrolSpan     = 115f;
     public const float MaxPatrolSpan     = 185f;
     public const float SwarmCruiseSpeedX = 118f;
@@ -153,6 +157,12 @@ public sealed class DiveBirdEnemy : EnemyEntity
     // Phase 3: Smooth bottom scoop & upward glide-out losing momentum back into height (vulnerable)
     public const int   DiveFlapDownFrames   = 8;      // crisp downward launch wingbeat into free-fall
     public const float MaxDiveApproachAngle = 0.59f;  // ~34° max approach angle below horizontal
+    public const float HighDiveMaxAngle     = 0.38f;  // ~22° cap on high dives so head-height band reads cleanly
+    public const float LowDiveMinClearance  = 16.0f;  // px above floor: hits standing & crouched, cleanly jumpable
+    public const float LowDiveMaxClearance  = 19.5f;
+    public const float HighDiveMinClearance = 28.0f;  // px above floor: hits standing head, cleanly duckable
+    public const float HighDiveMaxClearance = 31.5f;
+    public const float FloorProbeDepth      = 44.0f;  // downward solid-floor scan from target center
     public const float DiveLaunchSpeed      = 130f;   // initial tip-in speed out of poised hover (px/s)
     public const float DiveAccelGravity     = 760f;   // energy-conversion accel along drop (px/s²)
     public const float DiveMinPeakSpeed     = 305f;   // minimum fast approach speed (px/s)
@@ -179,6 +189,17 @@ public sealed class DiveBirdEnemy : EnemyEntity
     public const int   SwattedDurationFrames = 34;
     public const float MinSwatSpeed          = 185f;
 
+    // ── Death Bounce / Dying Tumble ──────────────────────────────────────────
+    public const int   DyingDurationFrames = 18;      // ~0.30s (17 visible tumbling frames, despawn on 18)
+    public const float DyingHealthSentinel = 0.001f;  // keeps entity stepping & snapshotting cleanly until tumble finishes
+    public const float DyingGravityScale   = 0.78f;   // lively gravity arc during death bounce
+    public const float MinDyingBounceSpeed = 235f;    // guaranteed readable bounce-off even on light pokes
+    public const float MaxDyingBounceSpeed = 480f;    // keeps heavy kills readable on screen instead of teleporting out
+    public const float DyingUpwardPop      = -105f;   // crisp upward arc unless hit spiked it steeply downward
+    public const float DyingTumbleSpinRate = 21.5f;   // rapid wild spin during death tumble (rad/s)
+    public const float DyingLaunchDecay    = 110f;    // gentle bleed keeping LaunchBounce active across the tumble
+    public const float DyingTerrainBounce  = 0.68f;   // lively ricochet off cliff walls/floor during death tumble
+
     private static readonly DiveBirdController Brain = new();
     private static readonly Color SwoopDebugColor    = new(255, 110, 62);
     private static readonly Color CueTrackColor      = new(242, 182, 74);
@@ -196,6 +217,7 @@ public sealed class DiveBirdEnemy : EnemyEntity
     public int          DiveHitId      => _data.DiveHitId;
     public bool         OneHitKill     => (_data.Flags & FlagOneHitKill) != 0;
     public bool         ExplosiveDive  => (_data.Flags & FlagExplosiveDive) != 0;
+    public bool         IsHighDive     => (_data.Flags & FlagHighDive) != 0;
     public int          PatrolDir      => _data.PatrolDir;
     public float        FlapPhase      => _data.FlapPhase;
     public float        FlapSpeed      => _data.FlapSpeed;
@@ -223,6 +245,7 @@ public sealed class DiveBirdEnemy : EnemyEntity
     }
 
     public bool IsDiveInvincible => Mode == DiveBirdMode.Dive && !IsGlidingOut;
+    public bool IsDying          => Mode == DiveBirdMode.Dying;
 
     public float DiveProgress
     {
@@ -286,26 +309,41 @@ public sealed class DiveBirdEnemy : EnemyEntity
         Body.QuadraticDrag = Mode == DiveBirdMode.Dive ? 0f : 0.002f;
     }
 
-    // Invincible during the fast gravity plunge; becomes vulnerable again during the
-    // slower glide-out (as well as Swarm & Windup) so dodging creates a punish window.
+    // Invincible during the fast gravity plunge, and untargetable during death-bounce tumble;
+    // becomes vulnerable again during the slower glide-out (as well as Swarm & Windup).
     public override void PublishHurtboxes(HurtboxWorld world)
     {
-        if (IsDiveInvincible) return;
+        if (IsDiveInvincible || IsDying) return;
         base.PublishHurtboxes(world);
     }
 
     public override Vector2 OnHit(in Hitbox hit, in Hurtbox myHurtbox)
     {
-        if (IsDiveInvincible) return Vector2.Zero;
+        if (IsDiveInvincible || IsDying) return Vector2.Zero;
         var delivered = base.OnHit(in hit, in myHurtbox);
-        if (!IsDead)
+        if (IsDead)
+            EnterDying(in hit);
+        else
             EnterSwatted(in hit);
         return delivered;
+    }
+
+    public override bool OnStuck(in Hitbox hit, in Hurtbox myHurtbox)
+    {
+        if (IsDying) return false;
+        return base.OnStuck(in hit, in myHurtbox);
     }
 
     internal void StepFlight(in EnemyContext ctx)
     {
         EnsureInitialized();
+
+        if ((DiveBirdMode)_data.Mode == DiveBirdMode.Dying)
+        {
+            StepDying(in ctx);
+            return;
+        }
+
         _data.ModeFrames++;
 
         switch ((DiveBirdMode)_data.Mode)
@@ -417,11 +455,17 @@ public sealed class DiveBirdEnemy : EnemyEntity
         _data.Mode       = (byte)DiveBirdMode.Windup;
         _data.ModeFrames = 0;
         _data.DiveStart  = Body.Position;
-        _data.DiveTarget = ComputeDiveAim(ctx.Target, ctx.Spawner?.Chunks);
+
+        int  seedFrame   = FrameCount;
+        bool highDive    = ChooseIsHighDive(seedFrame);
+        if (highDive) _data.Flags |= FlagHighDive;
+        else          _data.Flags &= unchecked((byte)~FlagHighDive);
+
+        _data.DiveTarget = ComputeDiveAim(ctx.Target, ctx.Spawner?.Chunks, seedFrame, highDive);
         float dx         = _data.DiveTarget.X - _data.DiveStart.X;
         float dy         = _data.DiveTarget.Y - _data.DiveStart.Y;
         int   sign       = MathF.Abs(dx) > 8f ? (dx > 0f ? 1 : -1) : (_data.PatrolDir != 0 ? _data.PatrolDir : 1);
-        _data.DiveAngle  = ChooseDiveApproachAngle(MathF.Abs(dx), dy);
+        _data.DiveAngle  = ChooseDiveApproachAngle(MathF.Abs(dx), dy, highDive);
         _data.DiveArcPos = 0f;
         _data.DiveExit   = new Vector2(_data.DiveTarget.X + sign * DiveClimbLength, _data.DiveTarget.Y - 60f);
         // Visible abrupt stop to horizontal cruise + crisp upward flap pop!
@@ -430,13 +474,18 @@ public sealed class DiveBirdEnemy : EnemyEntity
         GravityScale     = 0f;
     }
 
+    private bool ChooseIsHighDive(int seedFrame)
+        => (HashU32(Id.Index, seedFrame, 181) & 1u) != 0u;
+
     // Deterministically vary dive approach angles across flat ground-skimmers (0°..5°),
     // shallow swoops (6°..18°), and steeper diagonal stoops (18°..34°), bounded by geometry.
-    private float ChooseDiveApproachAngle(float absDx, float dy)
+    // High (duckable) dives cap slightly flatter so their head-height band reads clearly.
+    private float ChooseDiveApproachAngle(float absDx, float dy, bool highDive)
     {
         if (dy <= 20f) return 0f;
+        float angleCap    = highDive ? HighDiveMaxAngle : MaxDiveApproachAngle;
         float beta        = MathF.Atan2(dy, MathF.Max(1f, absDx));
-        float maxPossible = MathHelper.Clamp(beta - 0.14f, 0f, MaxDiveApproachAngle);
+        float maxPossible = MathHelper.Clamp(beta - 0.14f, 0f, angleCap);
         if (maxPossible <= 0.03f) return 0f;
 
         float bucket = Hash01(Id.Index, FrameCount, 131);
@@ -444,7 +493,7 @@ public sealed class DiveBirdEnemy : EnemyEntity
             ? HashRange(Id.Index, FrameCount, 137, 0f, 0.08f)           // flat ground skim (0°..4.6°)
             : bucket < 0.68f
                 ? HashRange(Id.Index, FrameCount, 139, 0.10f, 0.31f)    // shallow angled glide (6°..18°)
-                : HashRange(Id.Index, FrameCount, 149, 0.31f, MaxDiveApproachAngle); // steeper stoop (18°..34°)
+                : HashRange(Id.Index, FrameCount, 149, 0.31f, angleCap); // steeper stoop
         return MathHelper.Clamp(desired, 0f, maxPossible);
     }
 
@@ -457,7 +506,8 @@ public sealed class DiveBirdEnemy : EnemyEntity
         // Track target gently during the flap-up beat, then lock cleanly for a full 0.40s hover read.
         if (_data.ModeFrames <= WindupLockFrame)
         {
-            var aim = ComputeDiveAim(ctx.Target, chunks);
+            int seedFrame    = FrameCount - _data.ModeFrames;
+            var aim          = ComputeDiveAim(ctx.Target, chunks, seedFrame, IsHighDive);
             _data.DiveTarget = Vector2.Lerp(_data.DiveTarget, aim, 0.35f);
         }
 
@@ -843,6 +893,58 @@ public sealed class DiveBirdEnemy : EnemyEntity
         }
     }
 
+    // ── Mode 4: Dying / Death-Bounce Tumble ──────────────────────────────────
+    private void EnterDying(in Hitbox hit)
+    {
+        Health             = DyingHealthSentinel;
+        _data.Mode         = (byte)DiveBirdMode.Dying;
+        _data.ModeFrames   = 0;
+        GravityScale       = DyingGravityScale;
+        Body.QuadraticDrag = 0.002f;
+
+        var pushDir = LastHitDir.LengthSquared() > 1e-4f
+            ? LastHitDir
+            : hit.StrikeDir.LengthSquared() > 1e-4f
+                ? hit.StrikeDir
+                : SafeNormalize(Body.Position - new Vector2(hit.Region.CenterX, hit.Region.CenterY),
+                                new Vector2(_data.PatrolDir != 0 ? -_data.PatrolDir : -1f, -0.35f));
+
+        var   vel   = EffectiveVelocity;
+        float along = Vector2.Dot(vel, pushDir);
+        if (along < MinDyingBounceSpeed)
+            vel = pushDir * MinDyingBounceSpeed;
+
+        // Guarantee a crisp upward arc unless the killing blow spiked the bird steeply downward.
+        if (pushDir.Y <= 0.45f)
+            vel.Y = MathF.Min(vel.Y, DyingUpwardPop);
+
+        float maxSpSq = MaxDyingBounceSpeed * MaxDyingBounceSpeed;
+        if (vel.LengthSquared() > maxSpSq)
+            vel = Vector2.Normalize(vel) * MaxDyingBounceSpeed;
+
+        EffectiveVelocity = vel;
+        LaunchSystem.Claim(Body, vel, DyingLaunchDecay, impactMass: 1f, bounce: DyingTerrainBounce);
+
+        _data.PatrolDir = vel.X >= 0f ? 1 : -1;
+    }
+
+    private void StepDying(in EnemyContext ctx)
+    {
+        GravityScale = DyingGravityScale;
+        if (IsInHitstop) return;
+
+        _data.ModeFrames++;
+        float dt   = ctx.Dt;
+        int   spin = _data.PatrolDir != 0 ? _data.PatrolDir : 1;
+
+        _data.TumbleSpin = WrapAnglePositive(_data.TumbleSpin + spin * DyingTumbleSpinRate * dt);
+        _data.FlapSpeed  = 30f;
+        _data.FlapPhase  = WrapAnglePositive(_data.FlapPhase + _data.FlapSpeed * dt);
+
+        if (_data.ModeFrames >= DyingDurationFrames)
+            Health = 0f;
+    }
+
     // ── Sprite Sync & Telegraph (Render-only) ────────────────────────────────
     public override void SyncSprite()
     {
@@ -863,7 +965,7 @@ public sealed class DiveBirdEnemy : EnemyEntity
     public override void Telegraph(TelegraphList t)
     {
         base.Telegraph(t);
-        if (IsDead || t == null) return;
+        if (IsDead || IsDying || t == null) return;
 
         if (Mode == DiveBirdMode.Windup)
         {
@@ -954,23 +1056,63 @@ public sealed class DiveBirdEnemy : EnemyEntity
             Body.Velocity += diff * (maxDv / MathF.Sqrt(diffSq));
     }
 
-    private Vector2 ComputeDiveAim(in EnemyTarget target, ChunkMap chunks)
+    private Vector2 ComputeDiveAim(in EnemyTarget target, ChunkMap chunks, int seedFrame, bool highDive)
     {
         float leadX = MathHelper.Clamp(target.Velocity.X * 0.16f, -34f, 34f);
-        // Aim low (lower torso / knee line) so the swoop arc stays low and easily jumpable.
-        var   aim   = target.Position + new Vector2(leadX, 4f);
+        float aimX  = target.Position.X + leadX;
+        float aimY;
 
-        // Keep dive nadir just clear of solid floor beneath the player so the bird skims
-        // low across the cliff without slamming prematurely into the dirt.
-        if (chunks != null && TileQuery.IsSolidAt(chunks, aim.X, aim.Y + BodyRadius + 1f))
+        // Anchor dive height to the ground below the player when within FloorProbeDepth so
+        // low (jumpable) and high (duckable) bands stay consistent whether standing or crouching.
+        bool hasFloor = TryFindFloorY(chunks, aimX, target.Position.Y, FloorProbeDepth, out float floorY)
+                     || TryFindFloorY(chunks, target.Position.X, target.Position.Y, FloorProbeDepth, out floorY);
+
+        if (hasFloor)
         {
-            int gty      = (int)MathF.Floor((aim.Y + BodyRadius + 1f) / Chunk.TileSize);
-            float floorY = gty * Chunk.TileSize;
-            float clearY = floorY - BodyRadius - 1.5f;
-            if (clearY < aim.Y && aim.Y - clearY <= 18f)
-                aim.Y = clearY;
+            float clearance = highDive
+                ? HashRange(Id.Index, seedFrame, 193, HighDiveMinClearance, HighDiveMaxClearance)
+                : HashRange(Id.Index, seedFrame, 193, LowDiveMinClearance,  LowDiveMaxClearance);
+            aimY = floorY - clearance;
         }
-        return aim;
+        else
+        {
+            // Target is high in mid-air: vary around head vs lower torso.
+            float offset = highDive
+                ? HashRange(Id.Index, seedFrame, 193, -8f, -3f)
+                : HashRange(Id.Index, seedFrame, 193,  0f,  5f);
+            aimY = target.Position.Y + offset;
+        }
+
+        // Keep dive nadir clear of solid floor directly beneath aimX so the bird skims
+        // cleanly without slamming prematurely into raised steps or terrain.
+        if (chunks != null && TileQuery.IsSolidAt(chunks, aimX, aimY + BodyRadius + 1f))
+        {
+            int   gty    = (int)MathF.Floor((aimY + BodyRadius + 1f) / Chunk.TileSize);
+            float clearY = gty * Chunk.TileSize - BodyRadius - 1.5f;
+            if (clearY < aimY && aimY - clearY <= 18f)
+                aimY = clearY;
+        }
+        return new Vector2(aimX, aimY);
+    }
+
+    private static bool TryFindFloorY(ChunkMap chunks, float worldX, float startY, float maxDepth, out float floorY)
+    {
+        floorY = 0f;
+        if (chunks == null) return false;
+        int gtx      = (int)MathF.Floor(worldX / Chunk.TileSize);
+        int startRow = (int)MathF.Floor(startY / Chunk.TileSize);
+        int endRow   = (int)MathF.Floor((startY + maxDepth) / Chunk.TileSize);
+        for (int gty = startRow; gty <= endRow; gty++)
+        {
+            if (!chunks.IsSolidCell(gtx, gty)) continue;
+            float topY = gty * Chunk.TileSize;
+            if (topY >= startY)
+            {
+                floorY = topY;
+                return true;
+            }
+        }
+        return false;
     }
 
     private Vector2 ComputeSeparation(in EnemyContext ctx)
@@ -982,7 +1124,7 @@ public sealed class DiveBirdEnemy : EnemyEntity
         var   push = Vector2.Zero;
         foreach (var e in spawner.LiveEntities)
         {
-            if (e == this || e.IsDead || e is not DiveBirdEnemy other) continue;
+            if (e == this || e.IsDead || e is not DiveBirdEnemy other || other.IsDying) continue;
             var   away = pos - other.Body.Position;
             float d    = away.Length();
             if (d >= SeparationRadius) continue;
@@ -1031,7 +1173,7 @@ public sealed class DiveBirdEnemy : EnemyEntity
         if (spawner == null) return;
         foreach (var e in spawner.LiveEntities)
         {
-            if (e.IsDead || e is not DiveBirdEnemy b) continue;
+            if (e.IsDead || e is not DiveBirdEnemy b || b.IsDying) continue;
             totalLive++;
             if (b.Mode == DiveBirdMode.Windup || b.Mode == DiveBirdMode.Dive)
                 activeDivers++;

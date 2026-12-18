@@ -205,7 +205,7 @@ public static partial class Stages
             sv[0]++;
             if (sv[0] > sv[2]) sv[2] = sv[0];
 
-            // Count live DiveBirds and cull any swatted far into the abyss/off-stage.
+            // Count active (non-dying) live DiveBirds and cull any swatted far into the abyss/off-stage.
             int live = 0;
             for (int i = 0; i < g.Entities.Count; i++)
             {
@@ -217,6 +217,7 @@ public static partial class Stages
                     e.Health = 0f;
                     continue;
                 }
+                if (e is DiveBirdEnemy db && db.IsDying) continue;
                 live++;
             }
 

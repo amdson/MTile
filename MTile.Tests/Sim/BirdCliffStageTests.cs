@@ -230,7 +230,8 @@ public class BirdCliffStageTests
             Assert.True(b.Health <= 0.05f, $"expected near-zero HP, got {b.Health}");
         }
 
-        // 1. A single minimal hit (e.g. a weak poke) kills a cliff bird outright in 1 hit.
+        // 1. A single minimal hit (e.g. a weak poke) fatally launches a cliff bird into its
+        //    short death-bounce tumble, crediting the kill immediately and despawning cleanly.
         var target = initialBirds[0];
         var poke = new Hitbox(
             target.Body.Bounds, hitId: 9001, damage: 0.20f,
@@ -239,7 +240,21 @@ public class BirdCliffStageTests
             targets: HitTargets.EntitiesOnly, bodyDamage: 0.20f,
             clank: ClankKind.Blade);
         target.OnHit(poke, new Hurtbox(target.Body.Bounds, target.Faction, target.Id));
-        Assert.True(target.IsDead, "cliff bird should die on any single hit");
+        Assert.Equal(DiveBirdMode.Dying, target.Mode);
+        Assert.True(target.IsDying);
+        Assert.False(target.IsDead, "cliff bird should bounce briefly in Dying mode before despawning");
+        var hitPos = target.Body.Position;
+
+        // Next tick immediately credits the kill and excludes the dying bird from the active flock.
+        g.Step(default, default);
+        Assert.Equal(1, g.StageVars[3]);
+        Assert.Equal(1, g.StageVars[7]);
+
+        for (int f = 0; f < 45 && !target.IsDead; f++) g.Step(default, default);
+        Assert.True(target.IsDead, "cliff bird should despawn after its death-bounce tumble");
+        Assert.True(Vector2.Distance(hitPos, target.Body.Position) > 20f,
+            $"cliff bird should visibly bounce away before disappearing (moved {Vector2.Distance(hitPos, target.Body.Position):F1}px)");
+        Assert.Equal(1, g.StageVars[3]); // no double-count when the dying bird finishes despawning
 
         // 2. Unblocked explosive dive on stationary player explodes, causes instant death,
         //    and immediately resets the flock on the very same respawn frame.

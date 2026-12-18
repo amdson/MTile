@@ -1241,9 +1241,10 @@ public class BurstAction : ActionState
         // frame (it was preempted just before this Enter); the freshness gate and the
         // consume mirror StabAction.Enter.
         vars.ChargeBoost = RecoveryAction.TakeCharge(ctx, ref vars);
-        // Eat the wind-up's press so releasing LMB after the burst can't also
-        // spend the gesture on a slash.
+        // Eat the wind-up's press and claim the active hold so releasing LMB during or
+        // after the burst can't also spend the gesture on a slash, stab, or pulse.
         ctx.Intents.Consume(IntentType.PressEdge, ctx.CurrentFrame);
+        ctx.ClaimActivePress();
     }
 
     public override void Exit(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)

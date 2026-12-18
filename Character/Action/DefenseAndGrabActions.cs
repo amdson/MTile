@@ -102,6 +102,12 @@ public class GuardAction : ActionState
     public override void Enter(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
         ctx.Combat?.BeginGuard(ctx.CurrentFrame);
+        // Cancelling a bare LMB wind-up into Guard claims that hold (and clears any
+        // buffered LongClick) so dropping LMB or Guard never fires a stale slash or
+        // auto-triggers GuardRetaliate. Shift-opened presses stay unclaimed so a
+        // Shift+LMB counter tap on a parry-refund re-guard frame still fires.
+        ctx.ClaimBareActivePress();
+        ctx.Intents?.Consume(IntentType.LongClick, ctx.CurrentFrame);
         vars.Facing       = ab.Facing == 0 ? 1 : ab.Facing;
         vars.GuardAirTime = 0f;
         Aim(ctx, ab, ref vars);
@@ -331,6 +337,8 @@ public class BlockGrabAction : ActionState
 
     public override void Enter(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
+        ctx.ClaimActivePress();
+        ctx.Intents?.Consume(IntentType.PressEdge, ctx.CurrentFrame);
         vars.TimeInState   = 0f;
         vars.OrbHeld       = false;
         vars.OrbMass       = 0f;
@@ -508,8 +516,9 @@ public class BlockGrabAction : ActionState
         }
 
         // Spend the gesture either way, so the release frame can't also route a Click
-        // intent into EnergyBallAction.
+        // or LongClick intent into a slash.
         ctx.Intents.Consume(IntentType.Click, ctx.CurrentFrame);
+        ctx.Intents.Consume(IntentType.LongClick, ctx.CurrentFrame);
         ctx.Intents.Consume(IntentType.PressEdge, ctx.CurrentFrame);
         vars.OrbHeld     = false;
         vars.OrbMass     = 0f;
@@ -731,6 +740,8 @@ public class GrabAction : ActionState
 
     public override void Enter(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
+        ctx.ClaimActivePress();
+        ctx.Intents?.Consume(IntentType.PressEdge, ctx.CurrentFrame);
         vars.TimeInState  = 0f;
         vars.ChargeTime   = 0f;
         vars.IsGrounded   = ctx.GroundedForActions;

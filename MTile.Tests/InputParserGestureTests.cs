@@ -414,4 +414,204 @@ public class InputParserGestureTests
         Assert.True(buf.Peek(IntentType.Circle, frame, out _),
             "circle accumulators must round-trip cleanly through InputParserState");
     }
+
+    // ── Long-hold fallback to Slash (IntentType.LongClick) & press claiming ──────
+
+    [Fact]
+    public void LongBareHoldStationaryRelease_EmitsLongClick_NotClickOrStab()
+    {
+        var parser = new InputParser();
+        var ctl    = new Controller();
+        var buf    = new IntentBuffer();
+        int frame  = 0;
+
+        var pos    = new Vector2(100f, 100f);
+        var offset = new Vector2(30f, 0f);
+        Frame(parser, ctl, buf, ref frame, pos, offset, lmb: false);
+        for (int i = 0; i < LongHoldFrames; i++)
+            Frame(parser, ctl, buf, ref frame, pos, offset, lmb: true);
+        Frame(parser, ctl, buf, ref frame, pos, offset, lmb: false);
+
+        Assert.True(buf.Peek(IntentType.LongClick, frame, out _),
+            "long bare LMB hold with stationary release should emit LongClick");
+        Assert.False(buf.Peek(IntentType.Click, frame, out _));
+        Assert.False(buf.Peek(IntentType.Stab, frame, out _));
+        Assert.False(buf.Peek(IntentType.Circle, frame, out _));
+    }
+
+    [Fact]
+    public void LongBareHoldWithSwipe_EmitsStab_NotLongClick()
+    {
+        var parser = new InputParser();
+        var ctl    = new Controller();
+        var buf    = new IntentBuffer();
+        int frame  = 0;
+
+        var pos    = new Vector2(100f, 100f);
+        var offset = Vector2.Zero;
+        Frame(parser, ctl, buf, ref frame, pos, offset, lmb: false);
+        for (int i = 0; i < LongHoldFrames; i++)
+        {
+            Frame(parser, ctl, buf, ref frame, pos, offset, lmb: true);
+            offset.X += 5f;
+        }
+        Frame(parser, ctl, buf, ref frame, pos, offset, lmb: false);
+
+        Assert.True(buf.Peek(IntentType.Stab, frame, out _));
+        Assert.False(buf.Peek(IntentType.LongClick, frame, out _),
+            "a swiped long hold belongs to Stab and must not also emit LongClick");
+    }
+
+    [Fact]
+    public void LongBareHoldWithCircle_EmitsCircle_NotLongClick()
+    {
+        var parser = new InputParser();
+        var ctl    = new Controller();
+        var buf    = new IntentBuffer();
+        int frame  = 0;
+
+        var pos = new Vector2(100f, 100f);
+        float r = 18f;
+        Frame(parser, ctl, buf, ref frame, pos, new Vector2(r, 0f), lmb: false);
+        for (int i = 0; i <= 20; i++)
+        {
+            float a = i / 20f * MathF.PI * 2f;
+            Frame(parser, ctl, buf, ref frame, pos,
+                  new Vector2(MathF.Cos(a) * r, MathF.Sin(a) * r), lmb: true);
+        }
+        Frame(parser, ctl, buf, ref frame, pos, new Vector2(r, 0f), lmb: false);
+
+        Assert.True(buf.Peek(IntentType.Circle, frame, out _));
+        Assert.False(buf.Peek(IntentType.LongClick, frame, out _),
+            "a circular long hold belongs to Circle/Pulse and must not also emit LongClick");
+    }
+
+    [Fact]
+    public void LongShiftHoldStationaryRelease_EmitsNoLongClick()
+    {
+        var parser = new InputParser();
+        var ctl    = new Controller();
+        var buf    = new IntentBuffer();
+        int frame  = 0;
+
+        var pos    = new Vector2(100f, 100f);
+        var offset = new Vector2(30f, 0f);
+        Frame(parser, ctl, buf, ref frame, pos, offset, lmb: false, shift: true);
+        for (int i = 0; i < LongHoldFrames; i++)
+            Frame(parser, ctl, buf, ref frame, pos, offset, lmb: true, shift: i < LongHoldFrames / 2);
+        Frame(parser, ctl, buf, ref frame, pos, offset, lmb: false, shift: false);
+
+        Assert.False(buf.Peek(IntentType.LongClick, frame, out _),
+            "a Shift-opened long hold (Grab/BlockGrab) must not emit LongClick even if Shift is dropped early");
+        Assert.False(buf.Peek(IntentType.Click, frame, out _));
+    }
+
+    [Fact]
+    public void LongBareHold_CancelledByShiftOnReleaseFrame_EmitsNoLongClick()
+    {
+        var parser = new InputParser();
+        var ctl    = new Controller();
+        var buf    = new IntentBuffer();
+        int frame  = 0;
+
+        var pos    = new Vector2(100f, 100f);
+        var offset = new Vector2(30f, 0f);
+        Frame(parser, ctl, buf, ref frame, pos, offset, lmb: false, shift: false);
+        for (int i = 0; i < LongHoldFrames; i++)
+            Frame(parser, ctl, buf, ref frame, pos, offset, lmb: true, shift: false);
+        // Release LMB on the exact same frame Shift goes down (guard-cancelling a charge).
+        Frame(parser, ctl, buf, ref frame, pos, offset, lmb: false, shift: true);
+
+        Assert.False(buf.Peek(IntentType.LongClick, frame, out _),
+            "guard-cancelling a bare charge on the release frame must not emit LongClick");
+        Assert.False(buf.Peek(IntentType.Click, frame, out _));
+    }
+
+    [Fact]
+    public void ClaimActivePress_SuppressesReleaseIntent_AndNextFreshPressStillWorks()
+    {
+        var parser = new InputParser();
+        var ctl    = new Controller();
+        var buf    = new IntentBuffer();
+        int frame  = 0;
+
+        var pos    = new Vector2(100f, 100f);
+        var offset = new Vector2(30f, 0f);
+        Frame(parser, ctl, buf, ref frame, pos, offset, lmb: false);
+        for (int i = 0; i < LongHoldFrames; i++)
+        {
+            Frame(parser, ctl, buf, ref frame, pos, offset, lmb: true);
+            if (i == 4) parser.ClaimActivePress();
+        }
+        Frame(parser, ctl, buf, ref frame, pos, offset, lmb: false);
+
+        Assert.False(buf.Peek(IntentType.LongClick, frame, out _));
+        Assert.False(buf.Peek(IntentType.Click, frame, out _));
+        Assert.False(buf.Peek(IntentType.Stab, frame, out _));
+        Assert.False(buf.Peek(IntentType.Circle, frame, out _));
+
+        // Next fresh press is unclaimed and works normally.
+        for (int i = 0; i < LongHoldFrames; i++)
+            Frame(parser, ctl, buf, ref frame, pos, offset, lmb: true);
+        Frame(parser, ctl, buf, ref frame, pos, offset, lmb: false);
+
+        Assert.True(buf.Peek(IntentType.LongClick, frame, out _),
+            "claim must reset on the next fresh LMB press");
+    }
+
+    [Fact]
+    public void ClaimBareActivePress_SuppressesBareHold_ButLeavesShiftTapIntact()
+    {
+        var parser = new InputParser();
+        var ctl    = new Controller();
+        var buf    = new IntentBuffer();
+        int frame  = 0;
+        var pos    = new Vector2(100f, 100f);
+
+        // Shift-opened short tap: ClaimBareActivePress must leave Click intact (GuardRetaliate).
+        Frame(parser, ctl, buf, ref frame, pos, Vector2.Zero, lmb: false, shift: true);
+        Frame(parser, ctl, buf, ref frame, pos, Vector2.Zero, lmb: true,  shift: true);
+        parser.ClaimBareActivePress();
+        Frame(parser, ctl, buf, ref frame, pos, Vector2.Zero, lmb: false, shift: true);
+        Assert.True(buf.Peek(IntentType.Click, frame, out _));
+
+        // Bare hold: ClaimBareActivePress must suppress its release.
+        buf.Consume(IntentType.Click, frame);
+        Frame(parser, ctl, buf, ref frame, pos, Vector2.Zero, lmb: false, shift: false);
+        for (int i = 0; i < LongHoldFrames; i++)
+        {
+            Frame(parser, ctl, buf, ref frame, pos, Vector2.Zero, lmb: true, shift: false);
+            if (i == 5) parser.ClaimBareActivePress();
+        }
+        Frame(parser, ctl, buf, ref frame, pos, Vector2.Zero, lmb: false, shift: false);
+        Assert.False(buf.Peek(IntentType.LongClick, frame, out _));
+        Assert.False(buf.Peek(IntentType.Click, frame, out _));
+    }
+
+    [Fact]
+    public void SnapshotRestoreMidHold_PreservesClaimedState()
+    {
+        var parser = new InputParser();
+        var ctl    = new Controller();
+        var buf    = new IntentBuffer();
+        int frame  = 0;
+        var pos    = new Vector2(100f, 100f);
+
+        Frame(parser, ctl, buf, ref frame, pos, Vector2.Zero, lmb: false);
+        for (int i = 0; i < 6; i++)
+            Frame(parser, ctl, buf, ref frame, pos, Vector2.Zero, lmb: true);
+        parser.ClaimActivePress();
+
+        var snap     = parser.Capture();
+        var restored = new InputParser();
+        restored.Restore(in snap);
+
+        for (int i = 6; i < LongHoldFrames; i++)
+            Frame(restored, ctl, buf, ref frame, pos, Vector2.Zero, lmb: true);
+        Frame(restored, ctl, buf, ref frame, pos, Vector2.Zero, lmb: false);
+
+        Assert.False(buf.Peek(IntentType.LongClick, frame, out _),
+            "ActivePressClaimed must round-trip through InputParserState");
+        Assert.False(buf.Peek(IntentType.Click, frame, out _));
+    }
 }

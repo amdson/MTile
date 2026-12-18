@@ -253,11 +253,11 @@ public struct EntityData
     public TutorialData Tutorial;
 }
 
-// Rollback-snapshotted state for DiveBirdEnemy (swarming/hovering, windup, swooping dive, swatted tumble).
+// Rollback-snapshotted state for DiveBirdEnemy (swarming/hovering, windup, swooping dive, swatted/dying tumble).
 public struct DiveBirdData
 {
-    public byte    Mode;            // 0=Swarm, 1=Windup, 2=Dive, 3=Swatted
-    public byte    Flags;           // bit 0 = OneHitKill, bit 1 = ExplosiveDive (bird_cliff variant)
+    public byte    Mode;            // 0=Swarm, 1=Windup, 2=Dive, 3=Swatted, 4=Dying
+    public byte    Flags;           // bit 0 = OneHitKill, bit 1 = ExplosiveDive, bit 2 = HighDive
     public int     ModeFrames;      // frames spent in current mode
     public int     DiveCooldown;    // frames remaining before eligible to dive again
     public int     DiveHitId;       // HitId for the active swoop hitbox
@@ -271,7 +271,7 @@ public struct DiveBirdData
     public Vector2 DiveExit;        // recovery point on the far upswing of the arc
     public float   DiveAngle;       // chosen approach angle in radians below horizontal (0 = flat skim, up to ~0.58 rad)
     public float   DiveArcPos;      // arc-length progress (px) along the current 3-phase swoop curve
-    public float   TumbleSpin;      // visual spin angle while swatted
+    public float   TumbleSpin;      // visual spin angle while swatted or dying
 }
 
 // Everything a PlayerCharacter needs snapshotted EXCEPT its body pose (BodyStateComp)

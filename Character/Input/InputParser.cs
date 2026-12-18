@@ -10,9 +10,11 @@ namespace MTile;
 // worrying about duplicates.
 //
 // Click vs Stab disambiguate by hold duration + swipe distance, computed at release:
+//   bare loop (≥ CircleAngleThreshold) → Circle
 //   short hold (≤ ClickMaxHoldFrames) → Click
-//   long hold + swipe (≥ StabSwipeThreshold) → Stab
-//   neither → dropped (no intent)
+//   long bare hold + swipe (≥ StabSwipeThreshold) → Stab
+//   long bare hold without swipe/circle (unclaimed, no Shift) → LongClick (fallback Slash)
+//   Shift-owned long hold / claimed hold → dropped (no intent)
 //
 // All cursor geometry is measured in PLAYER-RELATIVE space (PlayerInput.MouseGesturePosition,
 // the cursor's world position at canonical zoom, minus the player's body position). The camera follows the player, so a cursor
@@ -59,6 +61,9 @@ public class InputParser
     // LMB together, in whichever order their hand happens to manage. Ownership of a
     // gesture is decided by how it BEGAN.
     private bool    _activePressShift;
+    // Set when an action (Burst, TNT, Grab, BlockGrab, DashSlash, Guard) claims the
+    // currently-held LMB press so its eventual release emits no Slash/Stab/Circle.
+    private bool    _activePressClaimed;
 
     // Circle accumulators — reset on each press edge; consumed on release.
     private float   _cumAngle;
@@ -74,6 +79,7 @@ public class InputParser
     // explicit and survives weird transitions like a buffer re-seed.
     private int _lastPressEdgeEmitted = int.MinValue;
     private int _lastClickEmitted     = int.MinValue;
+    private int _lastLongClickEmitted = int.MinValue;
     private int _lastStabEmitted      = int.MinValue;
     private int _lastCircleEmitted    = int.MinValue;
     private int _lastJumpEmitted      = int.MinValue;
@@ -96,6 +102,21 @@ public class InputParser
     // On the frame Up comes up: how many frames that hold lasted. 0 otherwise.
     public int UpReleasedHoldFrames(int currentFrame)
         => _lastUpReleaseFrame == currentFrame ? _lastUpHoldFrames : 0;
+
+    // Mark the currently-held LMB press as already owned by an action (Burst, TNT,
+    // Grab, BlockGrab, DashSlash) so releasing LMB later emits no Click/LongClick/Stab/Circle.
+    public void ClaimActivePress()
+    {
+        if (_activePressFrame >= 0) _activePressClaimed = true;
+    }
+
+    // Claim only a bare (non-Shift-opened) held LMB press. Used by GuardAction.Enter so
+    // cancelling a wind-up charge into Guard suppresses that hold's release without
+    // swallowing a Shift+LMB counter tap on a parry-refund re-guard frame.
+    public void ClaimBareActivePress()
+    {
+        if (_activePressFrame >= 0 && !_activePressShift) _activePressClaimed = true;
+    }
 
     // playerPosition: the player's body position this frame; all cursor geometry is
     // taken relative to it (see class comment).
@@ -171,6 +192,7 @@ public class InputParser
             _activePressFrame     = currentFrame;
             _activePressMouse     = mouseRel;
             _activePressShift     = cur.Shift;
+            _activePressClaimed   = false;
             _cumAngle             = 0f;
             _hasLastDir           = false;
             _lastCirclePos        = mouseRel;
@@ -184,7 +206,7 @@ public class InputParser
         // player-relative space, plus path length and 2D bounding extent. Works whether
         // the player starts on the circle's rim, orbits the character, or drags out from
         // the centre.
-        if (_activePressFrame >= 0)
+        if (_activePressFrame >= 0 && !_activePressClaimed)
         {
             _circleBoundsMin = Vector2.Min(_circleBoundsMin, mouseRel);
             _circleBoundsMax = Vector2.Max(_circleBoundsMax, mouseRel);
@@ -209,67 +231,83 @@ public class InputParser
         }
 
         // Release edge — LMB just went up. Classify the gesture and emit one of
-        // Circle / Click / Stab / nothing.
+        // Circle / Click / Stab / LongClick / nothing.
         if (!cur.LeftClick && prev.LeftClick && _activePressFrame >= 0)
         {
-            int     holdFrames    = currentFrame - _activePressFrame;
-            Vector2 swipe         = mouseRel - _activePressMouse;
-            // A Shift-owned press emits Click but never Stab or Circle. Click is
-            // shared — EnergyBallAction is a Shift+LMB tap and needs it — but the two
-            // DRAG gestures are bare-LMB only, and a Shift+LMB drag is already somebody
-            // else's move (the Grab/BlockGrab throw).
-            //
-            // This has to be suppressed at emission rather than gated in the consuming
-            // action, which is what StabAction's `if (ctx.Input.Shift) return false`
-            // tried. That check reads Shift at CONSUMPTION time, but intents live in
-            // IntentBuffer for MaxAgeFrames (120 ≈ 2 s). So a block throw emitted a Stab
-            // on the LMB release, StabAction correctly declined it while Shift was still
-            // down — and then the player let go of Shift a few frames later and the
-            // still-live intent fired a stab out of nowhere. PulseAction had the same
-            // latent bug with Circle and no guard at all.
-            bool    bareDrag      = !_activePressShift;
-            Vector2 span          = _circleBoundsMax - _circleBoundsMin;
-            // Circle wins over Click AND Stab whenever a genuine 2D loop was traced,
-            // even on a quick sub-0.2s wrist whip — nobody traces 240°+ on a plain tap.
-            bool    holdIsCircle  = bareDrag
-                                  && MathF.Abs(_cumAngle) >= CircleAngleThreshold
-                                  && _circlePathLen >= MinCirclePathLength
-                                  && span.X >= MinCircleSpan
-                                  && span.Y >= MinCircleSpan;
-            bool    holdIsClick   = holdFrames <= clickMaxHoldFrames && !holdIsCircle;
-            bool    holdIsStab    = bareDrag
-                                  && holdFrames >  clickMaxHoldFrames
-                                  && swipe.LengthSquared() >= StabSwipeThresholdSq
-                                  && !holdIsCircle;
+            if (!_activePressClaimed)
+            {
+                int     holdFrames    = currentFrame - _activePressFrame;
+                Vector2 swipe         = mouseRel - _activePressMouse;
+                // A Shift-owned press emits Click (short tap) but never Stab, Circle, or
+                // LongClick. Short Click is shared (GuardRetaliate on a charged parry),
+                // while bare long drags belong to Stab/Circle/Slash and a Shift+LMB hold
+                // belongs to the Grab/BlockGrab/Guard family.
+                //
+                // This has to be suppressed at emission rather than gated in the consuming
+                // action, which is what StabAction's `if (ctx.Input.Shift) return false`
+                // tried. That check reads Shift at CONSUMPTION time, but intents live in
+                // IntentBuffer for MaxAgeFrames (120 ≈ 2 s). So a block throw emitted a Stab
+                // on the LMB release, StabAction correctly declined it while Shift was still
+                // down — and then the player let go of Shift a few frames later and the
+                // still-live intent fired a stab out of nowhere. PulseAction had the same
+                // latent bug with Circle and no guard at all.
+                bool    bareDrag      = !_activePressShift;
+                Vector2 span          = _circleBoundsMax - _circleBoundsMin;
+                // Circle wins over Click AND Stab whenever a genuine 2D loop was traced,
+                // even on a quick sub-0.2s wrist whip — nobody traces 240°+ on a plain tap.
+                bool    holdIsCircle  = bareDrag
+                                      && MathF.Abs(_cumAngle) >= CircleAngleThreshold
+                                      && _circlePathLen >= MinCirclePathLength
+                                      && span.X >= MinCircleSpan
+                                      && span.Y >= MinCircleSpan;
+                bool    holdIsClick   = holdFrames <= clickMaxHoldFrames && !holdIsCircle;
+                bool    holdIsStab    = bareDrag
+                                      && holdFrames >  clickMaxHoldFrames
+                                      && swipe.LengthSquared() >= StabSwipeThresholdSq
+                                      && !holdIsCircle;
+                // Long bare press released without tracing a Circle or Stab (and not
+                // cancelled into Shift/Guard on the release frame): fall back to a Slash
+                // via LongClick so holding slightly too long doesn't drop the attack.
+                bool    holdIsLongClick = bareDrag
+                                        && !cur.Shift
+                                        && holdFrames > clickMaxHoldFrames
+                                        && !holdIsCircle
+                                        && !holdIsStab;
 
-            if (holdIsCircle && currentFrame > _lastCircleEmitted)
-            {
-                buffer.Issue(new ActionIntent
+                if (holdIsCircle && currentFrame > _lastCircleEmitted)
                 {
-                    Type        = IntentType.Circle,
-                    IssuedFrame = currentFrame,
-                });
-                _lastCircleEmitted = currentFrame;
-            }
-            else if (holdIsClick && currentFrame > _lastClickEmitted)
-            {
-                buffer.Issue(new ActionIntent { Type = IntentType.Click, IssuedFrame = currentFrame });
-                _lastClickEmitted = currentFrame;
-            }
-            else if (holdIsStab && currentFrame > _lastStabEmitted)
-            {
-                buffer.Issue(new ActionIntent
+                    buffer.Issue(new ActionIntent
+                    {
+                        Type        = IntentType.Circle,
+                        IssuedFrame = currentFrame,
+                    });
+                    _lastCircleEmitted = currentFrame;
+                }
+                else if (holdIsClick && currentFrame > _lastClickEmitted)
                 {
-                    Type        = IntentType.Stab,
-                    IssuedFrame = currentFrame,
-                    Direction   = Vector2.Normalize(swipe),
-                });
-                _lastStabEmitted = currentFrame;
+                    buffer.Issue(new ActionIntent { Type = IntentType.Click, IssuedFrame = currentFrame });
+                    _lastClickEmitted = currentFrame;
+                }
+                else if (holdIsStab && currentFrame > _lastStabEmitted)
+                {
+                    buffer.Issue(new ActionIntent
+                    {
+                        Type        = IntentType.Stab,
+                        IssuedFrame = currentFrame,
+                        Direction   = Vector2.Normalize(swipe),
+                    });
+                    _lastStabEmitted = currentFrame;
+                }
+                else if (holdIsLongClick && currentFrame > _lastLongClickEmitted)
+                {
+                    buffer.Issue(new ActionIntent { Type = IntentType.LongClick, IssuedFrame = currentFrame });
+                    _lastLongClickEmitted = currentFrame;
+                }
             }
-            // else: held long but no recognizable gesture ⇒ no intent.
 
-            _activePressFrame = -1;
-            _activePressShift = false;
+            _activePressFrame   = -1;
+            _activePressShift   = false;
+            _activePressClaimed = false;
         }
     }
 
@@ -281,6 +319,7 @@ public class InputParser
         ActivePressFrame     = _activePressFrame,
         ActivePressMouse     = _activePressMouse,
         ActivePressShift     = _activePressShift,
+        ActivePressClaimed   = _activePressClaimed,
         CumAngle             = _cumAngle,
         LastDir              = _lastDir,
         HasLastDir           = _hasLastDir,
@@ -290,6 +329,7 @@ public class InputParser
         CircleBoundsMax      = _circleBoundsMax,
         LastPressEdgeEmitted = _lastPressEdgeEmitted,
         LastClickEmitted     = _lastClickEmitted,
+        LastLongClickEmitted = _lastLongClickEmitted,
         LastStabEmitted      = _lastStabEmitted,
         LastCircleEmitted    = _lastCircleEmitted,
         LastJumpEmitted      = _lastJumpEmitted,
@@ -305,6 +345,7 @@ public class InputParser
         _activePressFrame     = s.ActivePressFrame;
         _activePressMouse     = s.ActivePressMouse;
         _activePressShift     = s.ActivePressShift;
+        _activePressClaimed   = s.ActivePressClaimed;
         _cumAngle             = s.CumAngle;
         _lastDir              = s.LastDir;
         _hasLastDir           = s.HasLastDir;
@@ -314,6 +355,7 @@ public class InputParser
         _circleBoundsMax      = s.CircleBoundsMax;
         _lastPressEdgeEmitted = s.LastPressEdgeEmitted;
         _lastClickEmitted     = s.LastClickEmitted;
+        _lastLongClickEmitted = s.LastLongClickEmitted;
         _lastStabEmitted      = s.LastStabEmitted;
         _lastCircleEmitted    = s.LastCircleEmitted;
         _lastJumpEmitted      = s.LastJumpEmitted;
@@ -331,6 +373,7 @@ public struct InputParserState
     public int     ActivePressFrame;
     public Vector2 ActivePressMouse;
     public bool    ActivePressShift;
+    public bool    ActivePressClaimed;
     public float   CumAngle;
     public Vector2 LastDir;
     public bool    HasLastDir;
@@ -340,6 +383,7 @@ public struct InputParserState
     public Vector2 CircleBoundsMax;
     public int     LastPressEdgeEmitted;
     public int     LastClickEmitted;
+    public int     LastLongClickEmitted;
     public int     LastStabEmitted;
     public int     LastCircleEmitted;
     public int     LastJumpEmitted;

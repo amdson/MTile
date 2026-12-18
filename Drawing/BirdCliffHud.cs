@@ -23,7 +23,7 @@ public sealed class BirdCliffHud
         Centered(sb, font, stats, vp, 28, Color.White);
 
         if (runFrames < 360)
-            Centered(sb, font, "Jump over the dive — punish birds on their slow glide out!", vp, 48, new Color(210, 225, 235));
+            Centered(sb, font, "Jump low dives, duck high dives — punish birds on the climb!", vp, 48, new Color(210, 225, 235));
     }
 
     private static string FormatTime(int frames)

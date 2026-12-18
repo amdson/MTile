@@ -4,7 +4,7 @@
   //debug options: hover_targets
   //pvp: island, fractured_
   // minigame: bird_cliff
-  "Stage": "bird_cliff",
+  "Stage": "island",
   "WindowWidth": 1000,
   "WindowHeight": 900,
   "Fullscreen": true,
@@ -45,7 +45,7 @@
   "DebugDrawMetaballDemo": false,
   "DebugDrawGlowDemo": false,
   "SpawnSecondPlayer": true,
-  "BotOpponent": "Pivot",
+  "BotOpponent": "Veteran",
   "SecondPlayerOffsetX": 96,
   "SecondPlayerOffsetY": 0,
   "TimeScale": 1.0
