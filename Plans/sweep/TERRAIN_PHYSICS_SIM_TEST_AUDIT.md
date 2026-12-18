@@ -52,7 +52,7 @@ table gives the colour, and whether BACKLOG §5 names the test.
 | Kept | 1085: 315 invariant, 716 documented, 54 regression |
 | Suspect | 108: 31 pinned-number, 5 snapshot, 20 assumed-design, 18 vacuous, 34 stale |
 | Suspects with high confidence | 27: 11 vacuous, 16 stale |
-| Deleted (separate commit) | 7 methods (4 `[Fact]` + 2 `[Theory]` with 14 rows + 1 `[Fact]` → 21 test results) |
+| Deleted (separate commit 2de80be) | 7 methods (5 `[Fact]` + 2 `[Theory]` with 14 rows = 19 test results). Re-run after deletion: 2153 passed / 79 failed / 9 skipped (2241); no surviving test changed colour |
 | Rewrite candidates | 32 (20 pinned numbers with a legitimate relation + 12 high-confidence stale fixtures guarding a real claim) |
 | Flagged only | 69: 7 red now, 4 skipped, 5 named in §5 though green, the rest medium/low |
 
