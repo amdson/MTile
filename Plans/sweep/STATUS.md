@@ -10,11 +10,13 @@ Branch `bug-sweep`. Rules for any sweep agent: `AGENT_BRIEF.md`. Find only, neve
 - Test audits (suspect tests flagged; 21 deleted in their own commits dc7313b, 05d8d95, 2de80be):
   `COMBAT_TEST_AUDIT.md`, `MOVEMENT_TEST_AUDIT.md`, `TERRAIN_PHYSICS_SIM_TEST_AUDIT.md`
 
-## Not merged yet
-- Movement states: branch `worktree-agent-a50f57ab20c52da56` → `MOVEMENT_FINDINGS.md` (MV)
-- Corrector: branch `worktree-agent-afc1f55dd30233ed8` → `CORRECTOR_FINDINGS.md` (CR)
-Both were told to wrap up early and leave "Notes for a later session". Check each branch
-for commits (`git log bug-sweep..<branch>`), read its findings file, merge.
+## Merged late (both agents were stopped early; each findings file ends with "Notes for a later session")
+- `MOVEMENT_FINDINGS.md` (MV): movement states. Never run: `SweepMoveFuzzTests.Fuzz`
+  (`SWEEP_MOVE_SEEDS=40`); never finished: `SweepMoveJumpWindowTests.Sweep` (`SWEEP_MOVE_EXPLORE=1`).
+  All on code-default tuning.
+- `CORRECTOR_FINDINGS.md` (CR): corrector on generated terrain, shipped configs only.
+  CR-1 / MV-2 (solver stops unconverged, Drive +x/-x in different channel slots) is the
+  likely root of the mirror asymmetries other parcels saw.
 
 ## Still to do
 1. Single index `FINDINGS.md`: one row per distinct bug, merging duplicates. Known duplicate
