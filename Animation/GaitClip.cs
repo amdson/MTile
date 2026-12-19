@@ -20,6 +20,10 @@ internal sealed class GaitClip
     public bool PlannerActive { get; private set; }
     public int LoopBackJumps { get; private set; }
     public float EntryPhase { get; private set; }
+    // Changes whenever this plan stops being a continuation of the last tick's:
+    // a clip entry, a loop-back, or a resume after another owner held support.
+    public int Activation { get; private set; }
+    private bool _suspended = true;
     public float LastObservedResidual { get; private set; }
     private TimingResult _timing;
     public TimingResult Timing => _timing;
@@ -47,6 +51,7 @@ internal sealed class GaitClip
 
     public void Suspend()
     {
+        _suspended = true;
         _timing.State = TimingState.Traveling;
         PlannerActive = false;
         if (Planner.FeetCount > 0) Planner.Reset();
@@ -57,6 +62,8 @@ internal sealed class GaitClip
                          in CharacterAnimSample s, in AnimHistory history, AnimSolverConfig cfg)
     {
         EntryPhase = phase;
+        if (discontinuity || _suspended) Activation++;
+        _suspended = false;
         var track = StrideTrackFor(anim);
         float dt = s.Dt, speed = MathF.Abs(s.Velocity.X);
         float observedPhase = 0, residual = 0;

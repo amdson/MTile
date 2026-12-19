@@ -492,6 +492,7 @@ public sealed partial class CharacterAnimator
 
         // 0. Fold this frame into the observed history the drivers select on (how long the
         //    body has been down, last frame's sample). Measurement only — no policy.
+        DetectDiscontinuity(in s);   // reads the previous sample, before history folds this one in
         _history.BeginFrame(in s, dt);
 
         // 1. Select the active MOVE DRIVER — the first registry entry whose situation matches —

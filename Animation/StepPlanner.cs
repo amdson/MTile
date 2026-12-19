@@ -51,6 +51,7 @@ public struct FootPlan
     public Vector2       Landing;    // swing: the committed landing point (valid when HasSupport)
     public StepReplan    Replan;     // swing: the source change that happened this frame
     public int           Replans;    // swing: source changes since liftoff
+    public int           Serial;     // changes at every liftoff and source change; never reused by this foot
     public int           Shape;      // swing: index into StepPlanner.Shapes (0 = the authored path as is)
 }
 
@@ -95,6 +96,7 @@ public sealed class StepPlanner
         public Vector2 LastTarget, LastVel;   // last emitted swing target and its per-frame step
         public bool    HasLast, HasLastVel;
         public int     Replans;
+        public int     Serial;
         public int     Shape;          // the committed landing's path shape (Shapes index)
     }
 
@@ -207,6 +209,7 @@ public sealed class StepPlanner
                     st.Blend = Vector2.Zero; st.BlendU0 = 0f;
                     st.HasLast = st.HasLastVel = false;
                     st.Replans = 0; st.Shape = 0;
+                    st.Serial++;
                 }
                 st.State = FootPlanState.Swing;
                 st.Weight = MathF.Max(0f, st.Weight - release);
@@ -295,6 +298,7 @@ public sealed class StepPlanner
                 {
                     if (haveCarried) { st.Blend = carried - nominal; st.BlendU0 = u; }
                     st.Replans++;
+                    st.Serial++;
                 }
                 plan.Target = nominal + st.Blend * Decay(u, st.BlendU0);
                 // Keep replan-extrapolated swing targets anatomically reachable below the torso
@@ -306,7 +310,7 @@ public sealed class StepPlanner
                     plan.Target = inp.BodyPos + relTgt * (maxReach / relLen);
                 if (plan.HasSupport) { plan.Support = MakeSegment(st.SupportId, inp.Chunks); plan.Landing = st.SupportPoint; }
                 plan.State = plan.HasSupport ? FootPlanState.Swing : FootPlanState.Unplanned;
-                plan.Replan = replan; plan.Replans = st.Replans; plan.Shape = plan.HasSupport ? st.Shape : 0;
+                plan.Replan = replan; plan.Replans = st.Replans; plan.Serial = st.Serial; plan.Shape = plan.HasSupport ? st.Shape : 0;
 
                 if (st.HasLast) { st.LastVel = plan.Target - st.LastTarget; st.HasLastVel = true; }
                 st.LastTarget = plan.Target; st.HasLast = true;

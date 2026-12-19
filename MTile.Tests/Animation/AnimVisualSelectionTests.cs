@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using Microsoft.Xna.Framework;
+using MTile.Tests.Sim;
 using Xunit;
 
 namespace MTile.Tests;
@@ -210,5 +211,96 @@ public class AnimVisualSelectionTests
         Tick(AnimTag.ArcJump, .9f, grip: true);
         Assert.True(anim.AimActive);
         Assert.Equal((right, left), (anim.GrantedAimBones.To, anim.GrantedAimBones.To2));
+    }
+
+    // Readings carry the identity of the request they measured. A clip that kept one
+    // compares it with the identity its request has now, and drops it on any mismatch.
+    [Fact]
+    public void PinReadingsNameTheirSourceAndGoStaleWhenTheGripIsReadmitted()
+    {
+        var anim = Animator("biped");
+        var body = new Vector2(50, 50);
+        PointObservation Tick(float progress, ExternalPin[] pins = null)
+        {
+            anim.Update(new CharacterAnimSample(body, default, 1, false, "", "", Dt, movementProgress: progress,
+                pins: pins, hasGrip: true, gripTarget: body + new Vector2(12, -12), tag: AnimTag.ArcJump));
+            return anim.PointObservations.ToArray().Single(p => p.Role == PointRole.Pin);
+        }
+        var first = Tick(.5f).Id;
+        Assert.Equal("grip:ArcJump", first.Source);
+        Assert.Equal(anim.GrantGeneration("grip:ArcJump"), first.Generation);
+        Assert.True(first.Continues(Tick(.55f).Id));
+
+        var host = Tick(.6f, new[] { new ExternalPin("arm_l_lower", body + new Vector2(5, -20)) }).Id;
+        Assert.Equal(FrameInputs.HostSource, host.Source);
+        Assert.False(first.Continues(host));
+
+        var again = Tick(.65f).Id;
+        Assert.Equal("grip:ArcJump", again.Source);
+        Assert.False(first.Continues(again));   // same key, new activation
+    }
+
+    [Theory]
+    [InlineData("biped")]
+    [InlineData("biped_rabbit")]
+    public void GaitReadingsGoStaleAcrossANewSwingAHandoffAndATeleport(string rig)
+    {
+        var anim = Animator(rig);
+        var terrain = SimTerrain.FromAscii(new string('X', 400), originTileY: 10);
+        var pos = new Vector2(700, 10 * Chunk.TileSize - 24);
+        float speed = 25;
+        PointObservation[] Tick(float dt = Dt)
+        {
+            pos.X += speed * dt;
+            anim.Update(new CharacterAnimSample(pos, new Vector2(speed, 0), 1, true, "StandingState", "", dt, chunks: terrain));
+            return anim.PointObservations.ToArray();
+        }
+
+        // Steady walk: a swing reading matches the gait's current request for that foot until
+        // the foot lands and lifts again. Then the same bone carries a new revision.
+        ObservationId? kept = null;
+        int bone = -1, newSwings = 0, epoch = 0;
+        for (int i = 0; i < 400; i++)
+        {
+            var points = Tick();
+            if (i == 20) epoch = anim.ObservationEpoch;
+            if (i > 20) Assert.Equal(epoch, anim.ObservationEpoch);
+            foreach (var p in points)
+            {
+                Assert.Equal(CharacterAnimator.GaitSource, p.Id.Source);
+                Assert.True(p.Id.Continues(anim.GaitRequestId(p.Bone, p.Role == PointRole.Swing)));
+            }
+            var swing = points.FirstOrDefault(p => p.Role == PointRole.Swing && (bone < 0 || p.Bone == bone));
+            if (swing.Id.Source == null) continue;
+            bone = swing.Bone;
+            if (kept is { } old && !old.Continues(swing.Id)) newSwings++;
+            kept = swing.Id;
+        }
+        Assert.True(newSwings >= 2, $"expected the foot to start several swings, saw {newSwings}");
+
+        // A different gait document is a handoff: the plant readings change generation.
+        var plant = Tick().First(p => p.Role == PointRole.Plant).Id;
+        speed = 120;
+        ObservationId? after = null;
+        for (int i = 0; i < 90 && after == null; i++)
+        {
+            var points = Tick();
+            if (anim.State.Clip == AnimClip.Run && points.Any(p => p.Role == PointRole.Plant))
+                after = points.First(p => p.Role == PointRole.Plant).Id;
+        }
+        Assert.NotNull(after);
+        Assert.False(plant.Continues(after.Value));
+        Assert.NotEqual(plant.Generation, after.Value.Generation);
+
+        // A long gap and a teleport each end the epoch without changing the gait's own identity.
+        var before = anim.GaitRequestId(bone, swing: false);
+        Tick(dt: .1f);
+        Assert.False(before.Continues(anim.GaitRequestId(bone, swing: false)));
+        before = anim.GaitRequestId(bone, swing: false);
+        Tick();
+        Assert.Equal(before.Epoch, anim.ObservationEpoch);
+        pos.X += 300;
+        Tick();
+        Assert.Equal(before.Epoch + 1, anim.ObservationEpoch);
     }
 }

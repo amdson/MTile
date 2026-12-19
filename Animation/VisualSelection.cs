@@ -115,7 +115,7 @@ internal sealed class VisualSelection
             c.Admitted = true;
             if (c.Generation == 0) c.Generation = _nextGeneration++;
             for (int i = 0; i < c.PointCount; i++)
-                frame.Pin(_points[c.FirstPoint + i].Bone, _points[c.FirstPoint + i].Target);
+                frame.Pin(_points[c.FirstPoint + i].Bone, _points[c.FirstPoint + i].Target, c.Key, c.Generation);
             _held[_heldCount++] = (c.Key, c.Generation);
         }
     }
