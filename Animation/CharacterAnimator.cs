@@ -237,7 +237,8 @@ public sealed partial class CharacterAnimator
     // The arm chain each bone belongs to, for deciding which hands a gesture directs.
     private readonly VisualResource[] _handOf;
     private VisualResource HandOf(int bone) => bone >= 0 ? _handOf[bone] : VisualResource.None;
-    internal const string AimCandidateKey = "aim";
+    internal const string AimCandidateKey = "aim", Aim2CandidateKey = "aim2";
+    internal (int From, int To, int To2) GrantedAimBones => (_problem.AimBoneL, _problem.AimBoneR, _problem.AimBoneR2);
     internal bool AimActive => _aimActive;
     // Activation generation of a candidate admitted on the last tick, or 0.
     internal int GrantGeneration(string key) => _frame.Selection.Generation(key);
@@ -705,15 +706,28 @@ public sealed partial class CharacterAnimator
         // 1.7 Selection. Grips proposed by the driver are mandatory and admit first. Directing
         //     a hand toward an aim is an optional grant: the gesture's pose paints either way,
         //     but it aims only the hands it was given this tick.
-        int aimGrant = -1;
+        //     A two-armed aim asks for each arm separately unless it measures from a hand.
+        int aimGrant = -1, aim2Grant = -1;
         if (_aimActive)
         {
-            var hands = HandOf(_aimBoneL) | HandOf(_aimBoneR) | HandOf(_aimBoneR2);
-            if (hands != VisualResource.None)
-                aimGrant = _frame.Selection.Propose(AimCandidateKey, VisualPriority.Action, hands, optional: true);
+            var from = HandOf(_aimBoneL);
+            var first = from | HandOf(_aimBoneR);
+            var second = _aimBoneR2 >= 0 ? from | HandOf(_aimBoneR2) : VisualResource.None;
+            if (from != VisualResource.None || second == first) { first |= second; second = VisualResource.None; }
+            if (first != VisualResource.None)
+                aimGrant = _frame.Selection.Propose(AimCandidateKey, VisualPriority.Action, first, optional: true);
+            if (second != VisualResource.None)
+                aim2Grant = _frame.Selection.Propose(Aim2CandidateKey, VisualPriority.Action, second, optional: true);
         }
         _frame.Resolve();
-        if (aimGrant >= 0 && !_frame.Selection.Admitted(aimGrant)) _aimActive = false;
+        if (_aimActive)
+        {
+            bool firstOk = aimGrant < 0 || _frame.Selection.Admitted(aimGrant);
+            bool secondOk = _aimBoneR2 >= 0 && (aim2Grant < 0 ? firstOk : _frame.Selection.Admitted(aim2Grant));
+            if (!firstOk && secondOk) { _problem.AimBoneR = _aimBoneR2; _problem.AimBoneR2 = -1; }
+            else if (!secondOk) _problem.AimBoneR2 = -1;
+            if (!firstOk && !secondOk) _aimActive = false;
+        }
         _problem.Clip = anim;
         _problem.Body = s.Position;
         _problem.Dir = s.Facing == 0 ? 1 : s.Facing;
@@ -1479,16 +1493,17 @@ public sealed partial class CharacterAnimator
     {
         if (!_aimActive) return;
         _problem.BasePose.ComputeWorld(_problem.Root);
-        Vector2 pL = _problem.BasePose.WorldOf(_aimBoneL).Translation;
-        Vector2 pR = _problem.BasePose.WorldOf(_aimBoneR).Translation;
+        // The problem's bones are this tick's granted subset of the resolved aim.
+        Vector2 pL = _problem.BasePose.WorldOf(_problem.AimBoneL).Translation;
+        Vector2 pR = _problem.BasePose.WorldOf(_problem.AimBoneR).Translation;
         Vector2 aRef = pR - pL;
         // R takes f=(facing,0) → _aimDir: cosθ = f·d = facing·d.x, sinθ = f×d = facing·d.y (both unit).
         float c = _aimFacing * _aimDir.X, sgn = _aimFacing * _aimDir.Y;
         Vector2 rot = new Vector2(aRef.X * c - aRef.Y * sgn, aRef.X * sgn + aRef.Y * c);
         float len = rot.Length();
         _problem.AimTarget = len > 1e-6f ? rot / len : new Vector2(_aimFacing, 0f);
-        if (_aimBoneR2 < 0) return;
-        Vector2 aRef2 = _problem.BasePose.WorldOf(_aimBoneR2).Translation - pL;
+        if (_problem.AimBoneR2 < 0) return;
+        Vector2 aRef2 = _problem.BasePose.WorldOf(_problem.AimBoneR2).Translation - pL;
         Vector2 rot2 = new Vector2(aRef2.X * c - aRef2.Y * sgn, aRef2.X * sgn + aRef2.Y * c);
         float len2 = rot2.Length();
         _problem.AimTarget2 = len2 > 1e-6f ? rot2 / len2 : new Vector2(_aimFacing, 0f);

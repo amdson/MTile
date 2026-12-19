@@ -174,4 +174,41 @@ public class AnimVisualSelectionTests
         Assert.True(anim.AimActive);
         Assert.Equal(0, Pins());
     }
+
+    // A two-armed hold measures both arms from the chest, so each arm is its own grant.
+    // The vault takes the left hand; the right keeps aiming.
+    [Theory]
+    [InlineData("biped")]
+    [InlineData("biped_rabbit")]
+    public void ATwoArmedAimKeepsTheArmAGripDidNotTake(string rig)
+    {
+        var anim = Animator(rig);
+        var body = new Vector2(50, 50);
+        int left = anim.Skeleton.IndexOf("arm_l_lower"), right = anim.Skeleton.IndexOf("arm_r_lower");
+        float actionTime = 0;
+        void Tick(AnimTag tag, float progress, bool grip)
+        {
+            actionTime += Dt;
+            anim.Update(new CharacterAnimSample(body, default, 1, false, "", "GrabAction", Dt,
+                actionTime: actionTime, movementProgress: progress, hasGrip: grip,
+                gripTarget: body + new Vector2(12, -12), hasAim: true, aimDir: new Vector2(1, -.2f),
+                tag: tag, actionVariant: "Hold"));
+        }
+
+        for (int i = 0; i < 4; i++) Tick(AnimTag.None, 0, grip: false);
+        Assert.True(anim.AimActive);
+        Assert.Equal((right, left), (anim.GrantedAimBones.To, anim.GrantedAimBones.To2));
+
+        Tick(AnimTag.ArcJump, .5f, grip: true);
+        Assert.True(anim.AimActive);
+        Assert.Equal((right, -1), (anim.GrantedAimBones.To, anim.GrantedAimBones.To2));
+        Assert.True(anim.MaxJacobianError() < .05f);
+
+        Tick(AnimTag.LedgeGrab, 0, grip: true);
+        Assert.False(anim.AimActive);
+
+        Tick(AnimTag.ArcJump, .9f, grip: true);
+        Assert.True(anim.AimActive);
+        Assert.Equal((right, left), (anim.GrantedAimBones.To, anim.GrantedAimBones.To2));
+    }
 }
