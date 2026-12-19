@@ -444,7 +444,7 @@ public sealed class HangDriver : IMoveDriver
     // floating 6-11 px off the corner. Default solver weights; no per-frame overrides.
     private readonly GripClip _grip;
     public HangDriver(Skeleton rig)
-        => _grip = new GripClip(rig, VisualResource.RightHand | VisualResource.LeftHand);
+        => _grip = new GripClip(rig, "grip:Hang", VisualResource.RightHand | VisualResource.LeftHand);
 
     public bool Matches(in CharacterAnimSample s, in CharacterAnimState st, in AnimHistory h)
         => s.Tag == AnimTag.LedgeGrab;
@@ -452,7 +452,7 @@ public sealed class HangDriver : IMoveDriver
         => new(AnimClip.Hang, ClipTimeMode.Clock);
     public void Contribute(in CharacterAnimSample s, float t, in AnimHistory h, FrameInputs dst)
     {
-        if (s.HasGrip) _grip.Evaluate(t, s.GripTarget, dst);
+        if (s.HasGrip) _grip.Propose(t, s.GripTarget, dst);
     }
 }
 
@@ -974,7 +974,7 @@ public sealed class ParkourDriver : IMoveDriver
     public ParkourDriver(Skeleton rig, IReadOnlyDictionary<string, AnimationDocument> actionClips)
     {
         actionClips.TryGetValue(HandsClipName, out _hands);
-        _grip = new GripClip(rig, VisualResource.LeftHand, start: .45f, end: .85f);
+        _grip = new GripClip(rig, "grip:ArcJump", VisualResource.LeftHand, start: .45f, end: .85f);
     }
 
     // Serves all three climb states for BASE clip selection, but the hands overlay and
@@ -1002,6 +1002,6 @@ public sealed class ParkourDriver : IMoveDriver
                                                 MathHelper.Clamp(s.MovementProgress, 0f, 1f)));
         // Gating the pin where the clip already brings the hand near the corner keeps the lock
         // smooth (a small Δθ correction); a both-axis hard pin from progress 0 would snap it.
-        if (s.HasGrip) _grip.Evaluate(s.MovementProgress, s.GripTarget, dst);
+        if (s.HasGrip) _grip.Propose(s.MovementProgress, s.GripTarget, dst);
     }
 }

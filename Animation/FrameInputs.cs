@@ -20,6 +20,11 @@ public sealed class FrameInputs
     public readonly List<OverlayRequest> Overlays = new();
     public readonly List<(int Bone, Vector2 Target)> Pins = new(SolveProblem.MaxPins);
     public readonly List<ISolveConstraint> Constraints = new();
+    // Who asked for each pin, parallel to Pins. A pin added to the list directly is the host's.
+    private readonly List<(string Key, int Generation)> _pinSources = new(SolveProblem.MaxPins);
+    public const string HostSource = "host";
+    internal (string Key, int Generation) PinSource(int index)
+        => index < _pinSources.Count ? _pinSources[index] : (HostSource, 0);
     // Refreshed before selection. A driver override lasts until the next tick.
     public readonly AnimSolverConfig Solver = new();
 
@@ -28,10 +33,13 @@ public sealed class FrameInputs
     internal bool SurfacesNear { get; private set; }
     internal bool HasExternalTargets => Pins.Count > 0 || Constraints.Count > 0;
 
+    // Candidates bid here between Begin and Resolve. Incumbents persist across ticks.
+    internal readonly VisualSelection Selection = new();
     internal VisualResource Claimed { get; private set; }
     internal bool Available(VisualResource required) => (Claimed & required) == 0;
 
-    // Call in priority order. A failed request leaves every grant unchanged.
+    // Used by selection and by late optional contributions. A failed request
+    // leaves every grant unchanged.
     internal bool TryAcquire(VisualResource required)
     {
         if (!Available(required)) return false;
@@ -39,11 +47,16 @@ public sealed class FrameInputs
         return true;
     }
 
+    // Admit this tick's candidates. Host pins and the placement owner already hold theirs.
+    internal void Resolve() => Selection.Resolve(this);
+
     public void Clear()
     {
+        Selection.Begin();
         Claimed = VisualResource.None;
         Overlays.Clear();
         Pins.Clear();
+        _pinSources.Clear();
         Swings.Clear();
         Surfaces.Clear();
         SurfacesNear = false;
@@ -76,9 +89,14 @@ public sealed class FrameInputs
         SurfacesNear = sample.SurfacesNear && Surfaces.Count > 0;
     }
 
-    public void Pin(int bone, Vector2 target)
+    public void Pin(int bone, Vector2 target) => Pin(bone, target, HostSource, 0);
+
+    internal void Pin(int bone, Vector2 target, string source, int generation)
     {
-        if (Pins.Count < SolveProblem.MaxPins) Pins.Add((bone, target));
+        if (Pins.Count >= SolveProblem.MaxPins) return;
+        while (_pinSources.Count < Pins.Count) _pinSources.Add((HostSource, 0));
+        Pins.Add((bone, target));
+        _pinSources.Add((source, generation));
     }
 
     internal void Swing(int bone, Vector2 target) => Swings.Add((bone, target));

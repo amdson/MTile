@@ -2,8 +2,9 @@
 
 Updated 2026-12-18. Start with the [runtime map](../Animation/MAP.md) and
 [design](ANIMATION_PROCEDURAL_CLIPS.md). This is an incremental migration on
-top of c3833b8 with local changes. The game runs one animator. The independent
-[experiment](../MTile.Tests/Animation/ClipSlice/README.md) remains test-only.
+top of c3833b8 with local changes. The game runs one animator. The swing-feedback
+[experiment](../MTile.Tests/Animation/ClipSlice/README.md) remains test-only and
+runs on the production animator through a null-by-default hook.
 
 ## What is live
 
@@ -58,25 +59,63 @@ can reveal a costly pose even when a plant holds. See the
 [runtime tests](../MTile.Tests/Animation/AnimClipRuntimeTests.cs) for a
 comparison against actual objective rows.
 
+## Done since the first handoff
+
+Branch `anim-clips-step4`, on top of the baseline commit 2770338.
+
+- **Explicit candidates (old item 1).** [VisualSelection](../Animation/VisualSelection.cs)
+  admits keyed candidates as a unit: mandatory claims before optional grants, then
+  priority, incumbency and ordinal key. Grips buffer their pins and issue them only
+  when admitted. [AimClip](../Animation/AimClip.cs) asks for the hands its aim bones
+  belong to as an optional grant, one arm at a time for a chest-based two-armed aim.
+  **Behaviour change:** a hand held by a grip or host pin is no longer also aimed on
+  that tick. The gesture's pose still paints and the aim returns when the hand is free.
+  In gameplay this is reachable with Guard, BlockGrab, Grab hold and TNT during an
+  ArcJump grab window, and with air attacks that aim while hanging.
+- **Compatibility adapters (old item 2, partly).** [ActionLayers](../Animation/ActionLayers.cs)
+  holds action and variant binding, settle tails, the build pose and its yield rules,
+  the stab bridge and the charged-reversal upright. Code was moved, not changed.
+- **Observation identity (old item 3).** Every point reading carries an
+  `ObservationId` of source, activation generation, target revision and continuity
+  epoch. See [Feedback](../Animation/CharacterAnimator.Feedback.cs). The swing-feedback
+  experiment is its first consumer and drops a pending reading across a Walk to Run
+  handoff, a teleport, a long frame and a jump. A replan meeting a pending reading
+  could not be provoked, because the hook consumes the reading before that tick's
+  planner update; that case is tested with a relabelled reading only.
+- **Duplicate test runtime retired (old item 4).** The swing-feedback experiment runs
+  on the production animator through `GaitClip.Feedback`, with an identical
+  forced-swing table.
+- **Golden traces.** [AnimGoldenTraceTests](../MTile.Tests/Animation/AnimGoldenTraceTests.cs)
+  compares 8 scripted scenarios on both rigs, per bone per tick, exactly. Regenerate
+  with `MTILE_UPDATE_TRACES=1` only for an intended change, and on the machine that
+  will run the comparison. Clip or solver-config edits also require regeneration.
+
 ## What to do next
 
-1. Migrate a single foreground motion and a competing hand grip to explicit
-   candidates. The current grants are ordered by the existing driver code.
-   Placement is still selected by first match and combat does not yet bid
-   for hands. Preserve gameplay progress, settle, aim, glow and attachment
-   lifetimes. Exercise interruption during a fade and reacquisition.
-2. Move remaining slot-specific behavior into compatibility adapters. Keep the
-   current compositor order until the new policy matches both rigs. Test tuck,
-   attack and gait simultaneously. Switching LowRun to current phase moved
-   bone tips up to 1.25 px in the prototype.
-3. Route observations by activation identity once ownership can change
-   independently. Reject stale readings across handoffs, replans or teleports.
-   Keep continuous swing adaptation and penalized resets experimental. In
-   particular, a late reset in the rabbit fixture raised peak plant miss from
-   1.80 to 5.88 px. Validate on real steps before enabling it.
-4. Retire duplicate test-side runtime code once independent trace fixtures
-   cover its comparisons. Keep the disturbance tests and the existing
-   finite-difference oracle.
+1. Give the action layer itself a candidate. Today only its aim bids. Slashes author
+   no aim, so a slash still paints over a gripped arm and the pin bends it: in the
+   `hang_attack` trace a slash while hanging shows up mostly as a 10 px lift of the
+   whole rig. Deciding that needs per-clip hand usage. Attachment bones give the
+   weapon hand for the slashes, but DashSlash and the three Charge clips author a
+   `Bone` key that `AnimAttachment` ignores, and the two-fisted gestures (AirHammer,
+   Burst, Pulse, Grab start and throw) author nothing. An explicit `Hands` field on
+   the document is the likely answer.
+2. Placement is still the first matching driver. Proposing each matching driver with
+   `BodyPlacement` (plus `FootSupportPlan` for cadence) would let a traversal that
+   needs both hands fail as a unit and fall through to the next placement. It needs
+   selection to resolve in two stages, because the winner's `Contribute` proposes grips.
+3. Finish the layer side of old item 2. `OverlayStack` still has a foreground slot and
+   two keyed slots, and the coordinator still reads `ActionBound`/`ActionRegion` for
+   the stiffness ramp. Preserve this when generalizing: while the foreground fades,
+   the fast set falls back to UpperBody even for a FullBody attack. A fading
+   low-priority build pose in slot 1 can paint over a driver overlay in slot 2.
+4. Publishing clocks before sampling followers is still an explicit behaviour change.
+   `driver.Contribute` also sets solver overrides that `GaitClip.Advance` reads on the
+   same tick, so that part must stay ahead of the advance. Switching LowRun to
+   current phase moved bone tips up to 1.25 px in the prototype.
+5. Keep continuous swing adaptation and penalized resets experimental. A late reset in
+   the rabbit fixture raised peak plant miss from 1.80 to 5.88 px. Validate on real
+   steps before enabling either.
 
 ## Verification
 
@@ -86,10 +125,10 @@ Run the focused tests from the repository root.
 dotnet test MTile.Tests/MTile.Tests.csproj -c Release --filter 'FullyQualifiedName~AnimClipRuntimeTests|FullyQualifiedName~AnimChargePoseAndCueTests|FullyQualifiedName~ParkourGrip|FullyQualifiedName~HangGrip|FullyQualifiedName~ClipSlice|FullyQualifiedName~AnimSolverTests|FullyQualifiedName~AnimPhaseServoTests|FullyQualifiedName~AnimPlannedGaitTests|FullyQualifiedName~AnimContactTransferTests|FullyQualifiedName~AnimSwingSolverTests|FullyQualifiedName~BuildAnimationTests|FullyQualifiedName~ActionOverlayTests'
 ```
 
-All 120 focused tests passed. The independent slice compares emitted transforms
-and phases on 2,520 ticks across both rigs. The production tests add point-cost
-and bound checks, request copying, grip arbitration, masks through a fade and
-an observed versus unobserved transition sequence.
+The focused tests pass. Add `FullyQualifiedName~AnimVisualSelectionTests` and
+`FullyQualifiedName~AnimGoldenTraceTests` for selection, observation identity and
+the per-bone traces. The slice's 2,520-tick parity comparison was retired with the
+duplicate runtime; the golden traces replace it.
 
 For a directory-wide check, the following filter selects tests by class. The
 repository's named animation group spans a different set of tests.
@@ -102,8 +141,9 @@ dotnet test MTile.Tests/MTile.Tests.csproj -c Release --filter "$filter"
 
 | Animation directory | Passed | Failed |
 | --- | ---: | ---: |
-| Before | 470 | 14 |
-| After | 478 | 14 |
+| c3833b8 | 470 | 14 |
+| Baseline 2770338 | 478 | 14 |
+| `anim-clips-step4` | 508 | 14 |
 
 The same cases failed by name in both runs. They cover walk cycle distance,
 charged reversal in one direction, rabbit attachments (2), landing continuity,
