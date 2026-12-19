@@ -59,28 +59,59 @@ can reveal a costly pose even when a plant holds. See the
 [runtime tests](../MTile.Tests/Animation/AnimClipRuntimeTests.cs) for a
 comparison against actual objective rows.
 
+## Done since the first handoff
+
+Branch `anim-clips-step4`, on top of the baseline commit 2770338.
+
+- **Explicit candidates (old item 1).** [VisualSelection](../Animation/VisualSelection.cs)
+  admits keyed candidates as a unit: mandatory claims before optional grants, then
+  priority, incumbency and ordinal key. Grips buffer their pins and issue them only
+  when admitted. [AimClip](../Animation/AimClip.cs) asks for the hands its aim bones
+  belong to as an optional grant, one arm at a time for a chest-based two-armed aim.
+  **Behaviour change:** a hand held by a grip or host pin is no longer also aimed on
+  that tick. The gesture's pose still paints and the aim returns when the hand is free.
+  In gameplay this is reachable with Guard, BlockGrab, Grab hold and TNT during an
+  ArcJump grab window, and with air attacks that aim while hanging.
+- **Compatibility adapters (old item 2, partly).** [ActionLayers](../Animation/ActionLayers.cs)
+  holds action and variant binding, settle tails, the build pose and its yield rules,
+  the stab bridge and the charged-reversal upright. Code was moved, not changed.
+- **Observation identity (old item 3).** Every point reading carries an
+  `ObservationId` of source, activation generation, target revision and continuity
+  epoch. See [Feedback](../Animation/CharacterAnimator.Feedback.cs).
+- **Duplicate test runtime retired (old item 4).** The swing-feedback experiment runs
+  on the production animator through `GaitClip.Feedback`, with an identical
+  forced-swing table.
+- **Golden traces.** [AnimGoldenTraceTests](../MTile.Tests/Animation/AnimGoldenTraceTests.cs)
+  compares 8 scripted scenarios on both rigs, per bone per tick, exactly. Regenerate
+  with `MTILE_UPDATE_TRACES=1` only for an intended change, and on the machine that
+  will run the comparison. Clip or solver-config edits also require regeneration.
+
 ## What to do next
 
-1. Migrate a single foreground motion and a competing hand grip to explicit
-   candidates. The current grants are ordered by the existing driver code.
-   Placement is still selected by first match and combat does not yet bid
-   for hands. Preserve gameplay progress, settle, aim, glow and attachment
-   lifetimes. Exercise interruption during a fade and reacquisition.
-2. Move remaining slot-specific behavior into compatibility adapters. Keep the
-   current compositor order until the new policy matches both rigs. Test tuck,
-   attack and gait simultaneously. Switching LowRun to current phase moved
-   bone tips up to 1.25 px in the prototype.
-3. Route observations by activation identity once ownership can change
-   independently. Reject stale readings across handoffs, replans or teleports.
-   Keep continuous swing adaptation and penalized resets experimental. In
-   particular, a late reset in the rabbit fixture raised peak plant miss from
-   1.80 to 5.88 px. Validate on real steps before enabling it.
-4. Done: the duplicate test-side runtime (`ClipAnimator`, `PoseFit`, the slice's
-   own gait clock) is retired. The disturbance experiment now runs on production
-   `CharacterAnimator`s through the null-by-default `GaitClip.Feedback` seam, and
-   all 98 forced-swing rows reproduced exactly. The parity tests that compared
-   the two runtimes went with it, so golden trace fixtures remain to be built.
-   The finite-difference oracle now also checks disturbed frames.
+1. Give the action layer itself a candidate. Today only its aim bids. Slashes author
+   no aim, so a slash still paints over a gripped arm and the pin bends it: in the
+   `hang_attack` trace a slash while hanging shows up mostly as a 10 px lift of the
+   whole rig. Deciding that needs per-clip hand usage. Attachment bones give the
+   weapon hand for the slashes, but DashSlash and the three Charge clips author a
+   `Bone` key that `AnimAttachment` ignores, and the two-fisted gestures (AirHammer,
+   Burst, Pulse, Grab start and throw) author nothing. An explicit `Hands` field on
+   the document is the likely answer.
+2. Placement is still the first matching driver. Proposing each matching driver with
+   `BodyPlacement` (plus `FootSupportPlan` for cadence) would let a traversal that
+   needs both hands fail as a unit and fall through to the next placement. It needs
+   selection to resolve in two stages, because the winner's `Contribute` proposes grips.
+3. Finish the layer side of old item 2. `OverlayStack` still has a foreground slot and
+   two keyed slots, and the coordinator still reads `ActionBound`/`ActionRegion` for
+   the stiffness ramp. Preserve this when generalizing: while the foreground fades,
+   the fast set falls back to UpperBody even for a FullBody attack. A fading
+   low-priority build pose in slot 1 can paint over a driver overlay in slot 2.
+4. Publishing clocks before sampling followers is still an explicit behaviour change.
+   `driver.Contribute` also sets solver overrides that `GaitClip.Advance` reads on the
+   same tick, so that part must stay ahead of the advance. Switching LowRun to
+   current phase moved bone tips up to 1.25 px in the prototype.
+5. Keep continuous swing adaptation and penalized resets experimental. A late reset in
+   the rabbit fixture raised peak plant miss from 1.80 to 5.88 px. Validate on real
+   steps before enabling either.
 
 ## Verification
 

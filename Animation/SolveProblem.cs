@@ -67,7 +67,6 @@ public sealed class SolveProblem
     public float             Phi;         // clip phase (or static solve clip time)
     public float             FrozenT;     // TimeAt(Phi), cached when BasePose/Root are frozen
     public bool              WrapPhase;   // Phi is a cycle phase (CadencePhase/IdleBob/Hold) → wraps
-    public OverlayStack      Overlays;    // the frozen overlay stack composed onto the base
     public readonly SkeletonPose BasePose; // composed Δθ=0 pose at FrozenT (copied each eval)
     public Affine2           Root;        // rig root at FrozenT (SolveForward.RootAt)
 

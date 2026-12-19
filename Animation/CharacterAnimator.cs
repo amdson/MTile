@@ -346,7 +346,6 @@ public sealed partial class CharacterAnimator
             _isCore[i] = nm == "hip" || nm == "chest" || nm == "head";
         }
         // The problem's per-animator constants (everything else is frozen per solve).
-        _problem.Overlays  = _overlays;
         _problem.Scale     = scale;      _problem.InvCharLen   = _invCharLen;
         _problem.IsCore    = _isCore;    _problem.LambdaSmooth = _lambdaSmooth;
         _aim = new AimClip(rig, _problem, _actionClips, _actions);
