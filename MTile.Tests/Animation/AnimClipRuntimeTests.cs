@@ -106,24 +106,30 @@ public class AnimClipRuntimeTests
     {
         var skel = SkeletonExamples.Biped();
         var frame = new FrameInputs();
-        var hang = new GripClip(skel, VisualResource.LeftHand | VisualResource.RightHand);
-        var reach = new GripClip(skel, VisualResource.LeftHand, .45f, .85f);
+        var hang = new GripClip(skel, "grip:hang", VisualResource.LeftHand | VisualResource.RightHand);
+        var reach = new GripClip(skel, "grip:reach", VisualResource.LeftHand, .45f, .85f);
         var hostPin = new ExternalPin("arm_r_lower", new Vector2(8, 3));
         var sample = new CharacterAnimSample(default, default, 1, false, "", "", Dt, pins: new[] { hostPin });
         frame.Begin(skel, sample, VisualResource.BodyPlacement);
-        Assert.False(hang.Evaluate(.5f, Vector2.Zero, frame));
-        Assert.Equal(hostPin.Target, Assert.Single(frame.Pins).Target);
-        Assert.False(reach.Evaluate(.44f, Vector2.Zero, frame));
-        Assert.True(reach.Evaluate(.45f, Vector2.Zero, frame));
-        Assert.False(reach.Evaluate(.5f, Vector2.Zero, frame));
+        int two = hang.Propose(.5f, Vector2.Zero, frame);
+        Assert.Equal(-1, reach.Propose(.44f, Vector2.Zero, frame));
+        int one = reach.Propose(.45f, Vector2.Zero, frame);
+        Assert.Equal(hostPin.Target, Assert.Single(frame.Pins).Target);   // nothing issued before selection
+        frame.Resolve();
+        Assert.False(frame.Selection.Admitted(two));    // the host holds the right hand
+        Assert.True(frame.Selection.Admitted(one));     // and the failed pair left the other free
         Assert.Equal(2, frame.Pins.Count);
 
         frame.Clear();
-        Assert.True(hang.Evaluate(.5f, Vector2.One, frame));
+        two = hang.Propose(.5f, Vector2.One, frame);
+        frame.Resolve();
+        Assert.True(frame.Selection.Admitted(two));
         Assert.Equal(2, frame.Pins.Count);
         frame.Clear();
         for (int i = 0; i < SolveProblem.MaxPins - 1; i++) frame.Pin(i, Vector2.Zero);
-        Assert.False(hang.Evaluate(.5f, Vector2.One, frame));
+        two = hang.Propose(.5f, Vector2.One, frame);
+        frame.Resolve();
+        Assert.False(frame.Selection.Admitted(two));
         Assert.Equal(VisualResource.None, frame.Claimed);
         Assert.Equal(SolveProblem.MaxPins - 1, frame.Pins.Count);
     }

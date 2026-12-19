@@ -234,6 +234,13 @@ public sealed partial class CharacterAnimator
     private int     _aimFacing;    // facing the reference rotation is measured from
     private int _aimBoneL, _aimBoneR;            // this frame's aim pair (the clip's AimFrom → AimTo, else the hands)
     private int _aimBoneR2 = -1;                 // the clip's optional second aimed tip (AimTo2)
+    // The arm chain each bone belongs to, for deciding which hands a gesture directs.
+    private readonly VisualResource[] _handOf;
+    private VisualResource HandOf(int bone) => bone >= 0 ? _handOf[bone] : VisualResource.None;
+    internal const string AimCandidateKey = "aim";
+    internal bool AimActive => _aimActive;
+    // Activation generation of a candidate admitted on the last tick, or 0.
+    internal int GrantGeneration(string key) => _frame.Selection.Generation(key);
     private readonly int _aimHandL, _aimHandR;   // the default pair: the L→R hands
 
     public Skeleton           Skeleton => _skeleton;
@@ -337,6 +344,16 @@ public sealed partial class CharacterAnimator
         _overlays  = new OverlayStack(rig, _regionMasks, _sampler);
         _stabBridgeFrom = rig.CreatePose();
         _chargeSupport = new ChargeSupportClip(rig, SampleContactPose);
+
+        _handOf = new VisualResource[rig.Count];
+        for (int b = 0; b < rig.Count; b++)   // parents precede children
+        {
+            string name = rig.Bones[b].Name;
+            int parent = rig.Bones[b].Parent;
+            _handOf[b] = name.StartsWith("arm_l", StringComparison.Ordinal) || name == "shoulder_l" ? VisualResource.LeftHand
+                       : name.StartsWith("arm_r", StringComparison.Ordinal) || name == "shoulder_r" ? VisualResource.RightHand
+                       : parent >= 0 ? _handOf[parent] : VisualResource.None;
+        }
 
         int I(string n) => rig.IndexOf(n);
         _aimHandL = _aimBoneL = I("arm_l_lower"); _aimHandR = _aimBoneR = I("arm_r_lower");   // the stab-aim hand pair
@@ -684,6 +701,19 @@ public sealed partial class CharacterAnimator
         float aimTau = actClip != null ? actTau : buildTau;
         bool suppressBuildAim = isLowPriorityBuild && actClip == null && buildClip == null;
         ResolveActionAim(in s, aimClip, aimTau, suppressBuildAim);
+
+        // 1.7 Selection. Grips proposed by the driver are mandatory and admit first. Directing
+        //     a hand toward an aim is an optional grant: the gesture's pose paints either way,
+        //     but it aims only the hands it was given this tick.
+        int aimGrant = -1;
+        if (_aimActive)
+        {
+            var hands = HandOf(_aimBoneL) | HandOf(_aimBoneR) | HandOf(_aimBoneR2);
+            if (hands != VisualResource.None)
+                aimGrant = _frame.Selection.Propose(AimCandidateKey, VisualPriority.Action, hands, optional: true);
+        }
+        _frame.Resolve();
+        if (aimGrant >= 0 && !_frame.Selection.Admitted(aimGrant)) _aimActive = false;
         _problem.Clip = anim;
         _problem.Body = s.Position;
         _problem.Dir = s.Facing == 0 ? 1 : s.Facing;

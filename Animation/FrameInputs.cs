@@ -28,10 +28,13 @@ public sealed class FrameInputs
     internal bool SurfacesNear { get; private set; }
     internal bool HasExternalTargets => Pins.Count > 0 || Constraints.Count > 0;
 
+    // Candidates bid here between Begin and Resolve. Incumbents persist across ticks.
+    internal readonly VisualSelection Selection = new();
     internal VisualResource Claimed { get; private set; }
     internal bool Available(VisualResource required) => (Claimed & required) == 0;
 
-    // Call in priority order. A failed request leaves every grant unchanged.
+    // Used by selection and by late optional contributions. A failed request
+    // leaves every grant unchanged.
     internal bool TryAcquire(VisualResource required)
     {
         if (!Available(required)) return false;
@@ -39,8 +42,12 @@ public sealed class FrameInputs
         return true;
     }
 
+    // Admit this tick's candidates. Host pins and the placement owner already hold theirs.
+    internal void Resolve() => Selection.Resolve(this);
+
     public void Clear()
     {
+        Selection.Begin();
         Claimed = VisualResource.None;
         Overlays.Clear();
         Pins.Clear();
