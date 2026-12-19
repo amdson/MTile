@@ -77,7 +77,11 @@ Branch `anim-clips-step4`, on top of the baseline commit 2770338.
   the stab bridge and the charged-reversal upright. Code was moved, not changed.
 - **Observation identity (old item 3).** Every point reading carries an
   `ObservationId` of source, activation generation, target revision and continuity
-  epoch. See [Feedback](../Animation/CharacterAnimator.Feedback.cs).
+  epoch. See [Feedback](../Animation/CharacterAnimator.Feedback.cs). The swing-feedback
+  experiment is its first consumer and drops a pending reading across a Walk to Run
+  handoff, a teleport, a long frame and a jump. A replan meeting a pending reading
+  could not be provoked, because the hook consumes the reading before that tick's
+  planner update; that case is tested with a relabelled reading only.
 - **Duplicate test runtime retired (old item 4).** The swing-feedback experiment runs
   on the production animator through `GaitClip.Feedback`, with an identical
   forced-swing table.
@@ -121,11 +125,10 @@ Run the focused tests from the repository root.
 dotnet test MTile.Tests/MTile.Tests.csproj -c Release --filter 'FullyQualifiedName~AnimClipRuntimeTests|FullyQualifiedName~AnimChargePoseAndCueTests|FullyQualifiedName~ParkourGrip|FullyQualifiedName~HangGrip|FullyQualifiedName~ClipSlice|FullyQualifiedName~AnimSolverTests|FullyQualifiedName~AnimPhaseServoTests|FullyQualifiedName~AnimPlannedGaitTests|FullyQualifiedName~AnimContactTransferTests|FullyQualifiedName~AnimSwingSolverTests|FullyQualifiedName~BuildAnimationTests|FullyQualifiedName~ActionOverlayTests'
 ```
 
-All 118 focused tests pass, including `AnimVisualSelectionTests`. The slice's
-2,520-tick parity comparison was retired with the duplicate runtime. The
-production tests add point-cost
-and bound checks, request copying, grip arbitration, masks through a fade and
-an observed versus unobserved transition sequence.
+The focused tests pass. Add `FullyQualifiedName~AnimVisualSelectionTests` and
+`FullyQualifiedName~AnimGoldenTraceTests` for selection, observation identity and
+the per-bone traces. The slice's 2,520-tick parity comparison was retired with the
+duplicate runtime; the golden traces replace it.
 
 For a directory-wide check, the following filter selects tests by class. The
 repository's named animation group spans a different set of tests.
@@ -138,8 +141,9 @@ dotnet test MTile.Tests/MTile.Tests.csproj -c Release --filter "$filter"
 
 | Animation directory | Passed | Failed |
 | --- | ---: | ---: |
-| Before | 470 | 14 |
-| After | 478 | 14 |
+| c3833b8 | 470 | 14 |
+| Baseline 2770338 | 478 | 14 |
+| `anim-clips-step4` | 508 | 14 |
 
 The same cases failed by name in both runs. They cover walk cycle distance,
 charged reversal in one direction, rabbit attachments (2), landing continuity,

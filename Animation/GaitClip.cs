@@ -119,7 +119,11 @@ internal sealed class GaitClip
                 LoopBack = cfg.LoopBackEnabled ? LoopBackFor(anim, cfg) : null,
                 Config = cfg,
             });
-        else if (Planner.FeetCount > 0) Planner.Reset();
+        else if (Planner.FeetCount > 0)
+        {
+            Planner.Reset();
+            Activation++;   // swing serials restart from zero, so earlier readings must not match
+        }
         return phase;
     }
 
