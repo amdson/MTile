@@ -102,6 +102,10 @@ public sealed partial class CharacterAnimator
                       IdxTheta0 = SolveProblem.IdxTheta0;
     public TimingResult LastTiming => _gait.Timing;
     public float LastObservedResidual => _gait.LastObservedResidual;
+    // Test seams for the swing-feedback experiment (MTile.Tests/Animation/ClipSlice).
+    internal GaitClip Gait => _gait;
+    internal SolveProblem Problem => _problem;
+    internal float BaseInfluence(int bone) => _overlays.BaseBlend[bone];
     // The cadence clip family the stopping policy may hold through a settle (step 1).
     private static bool IsCadenceClip(AnimClip c)
         => c is AnimClip.Walk or AnimClip.WalkBack or AnimClip.Run or AnimClip.CrouchWalk or AnimClip.StepUp or AnimClip.Stairs or AnimClip.StairsDown;

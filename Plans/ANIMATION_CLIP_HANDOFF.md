@@ -2,8 +2,9 @@
 
 Updated 2026-12-18. Start with the [runtime map](../Animation/MAP.md) and
 [design](ANIMATION_PROCEDURAL_CLIPS.md). This is an incremental migration on
-top of c3833b8 with local changes. The game runs one animator. The independent
-[experiment](../MTile.Tests/Animation/ClipSlice/README.md) remains test-only.
+top of c3833b8 with local changes. The game runs one animator. The swing-feedback
+[experiment](../MTile.Tests/Animation/ClipSlice/README.md) remains test-only and
+runs on the production animator through a null-by-default hook.
 
 ## What is live
 
@@ -74,9 +75,12 @@ comparison against actual objective rows.
    Keep continuous swing adaptation and penalized resets experimental. In
    particular, a late reset in the rabbit fixture raised peak plant miss from
    1.80 to 5.88 px. Validate on real steps before enabling it.
-4. Retire duplicate test-side runtime code once independent trace fixtures
-   cover its comparisons. Keep the disturbance tests and the existing
-   finite-difference oracle.
+4. Done: the duplicate test-side runtime (`ClipAnimator`, `PoseFit`, the slice's
+   own gait clock) is retired. The disturbance experiment now runs on production
+   `CharacterAnimator`s through the null-by-default `GaitClip.Feedback` seam, and
+   all 98 forced-swing rows reproduced exactly. The parity tests that compared
+   the two runtimes went with it, so golden trace fixtures remain to be built.
+   The finite-difference oracle now also checks disturbed frames.
 
 ## Verification
 
@@ -86,8 +90,9 @@ Run the focused tests from the repository root.
 dotnet test MTile.Tests/MTile.Tests.csproj -c Release --filter 'FullyQualifiedName~AnimClipRuntimeTests|FullyQualifiedName~AnimChargePoseAndCueTests|FullyQualifiedName~ParkourGrip|FullyQualifiedName~HangGrip|FullyQualifiedName~ClipSlice|FullyQualifiedName~AnimSolverTests|FullyQualifiedName~AnimPhaseServoTests|FullyQualifiedName~AnimPlannedGaitTests|FullyQualifiedName~AnimContactTransferTests|FullyQualifiedName~AnimSwingSolverTests|FullyQualifiedName~BuildAnimationTests|FullyQualifiedName~ActionOverlayTests'
 ```
 
-All 120 focused tests passed. The independent slice compares emitted transforms
-and phases on 2,520 ticks across both rigs. The production tests add point-cost
+All 118 focused tests pass, including `AnimVisualSelectionTests`. The slice's
+2,520-tick parity comparison was retired with the duplicate runtime. The
+production tests add point-cost
 and bound checks, request copying, grip arbitration, masks through a fade and
 an observed versus unobserved transition sequence.
 
