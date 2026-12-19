@@ -4,6 +4,18 @@ using Microsoft.Xna.Framework;
 
 namespace MTile;
 
+// Experimental timing feedback (MTile.Tests/Animation/ClipSlice). Both calls run inside
+// GaitClip.Advance. The game leaves GaitClip.Feedback null.
+internal interface IGaitPhaseFeedback
+{
+    // Before timing advances. gait.Timing still holds the previous tick's result.
+    void AdjustObservation(GaitClip gait, ClipStrideTrack track, in CharacterAnimSample s,
+                           float phase, bool discontinuity, ref bool observed, ref float observedPhase);
+    // After the advance, before the planner runs. Return true after moving phase;
+    // the moved phase also becomes the entry phase.
+    bool TryReenter(GaitClip gait, ClipStrideTrack track, in CharacterAnimSample s, ref float phase);
+}
+
 // One support owner per character. The selected document parameterizes the gait.
 // Entry and current phase deliberately differ. Only Advance reads the prior plan,
 // and all geometry is published before any solver trial.
@@ -27,6 +39,7 @@ internal sealed class GaitClip
     public float LastObservedResidual { get; private set; }
     private TimingResult _timing;
     public TimingResult Timing => _timing;
+    internal IGaitPhaseFeedback Feedback;   // null = stance-only timing
 
     public GaitClip(Skeleton rig, float scale, SampleSupportPose sampleContactPose)
     {
@@ -71,6 +84,7 @@ internal sealed class GaitClip
             GaitTiming.Observe(track, Planner.Plans, Planner.FeetCount, s.Position, s.Facing,
                                _scale, phase, out observedPhase, out residual);
         LastObservedResidual = residual;
+        Feedback?.AdjustObservation(this, track, in s, phase, discontinuity, ref observed, ref observedPhase);
         _timing = GaitTiming.Advance(new TimingInputs
         {
             Clip = anim, Gait = track,
@@ -88,6 +102,7 @@ internal sealed class GaitClip
             IdleSpeed = GroundLocomotionDriver.WalkSpeedThreshold, SettleTime = cfg.SettleTime,
         });
         phase = SolveProblem.Wrap01(phase + _timing.DeltaPhase);
+        if (Feedback != null && Feedback.TryReenter(this, track, in s, ref phase)) EntryPhase = phase;
 
         PlannerActive = s.Chunks != null && cfg.PlannerEnabled && track != null && track.Feet.Length > 0;
         if (PlannerActive)

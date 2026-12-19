@@ -9,7 +9,7 @@ Render-only skeletal animation. Each frame, a `CharacterAnimator` reads a `Chara
 Runtime (per-frame path):
 - `CharacterAnimator.cs` binds documents, resolves facing and clip changes, orchestrates `UpdateCore`, runs the shared `SolvePose` path and emits the pose. It still hosts action timing, aim, and presentation bridges.
 - `FrameInputs.cs` collects visual grants, pins, swings, layers, solver overrides and terrain. `FreezeGeometry` copies point targets into the existing objective and preserves its row order.
-- `GaitClip.cs` owns the cadence clock advance, loop-back, stride cache, planner, self-plants, contact transfer and swing targets for all cadence motions.
+- `GaitClip.cs` owns the cadence clock advance, loop-back, stride cache, planner, self-plants, contact transfer and swing targets for all cadence motions. Its `internal IGaitPhaseFeedback Feedback` is a test-only seam, null in the game: `AdjustObservation` before `GaitTiming.Advance` and `TryReenter` before `Planner.Update`. The swing-feedback experiment in `MTile.Tests/Animation/ClipSlice/` drives it, together with the internal `CharacterAnimator.Gait`, `Problem` and `BaseInfluence(bone)` accessors.
 - `GripClip.cs` grants one or both hands as a unit. `ChargeSupportClip.cs` chooses a support boot and contributes a height row when support is available.
 - `CharacterAnimator.Feedback.cs` exposes point errors, stress, costs and joint bounds at the accepted solution. Point data is lazy and expires on the next update.
 - `CharacterAnimator.Diagnostics.cs`: test and tuning hooks (`MaxJacobianError` is the FD-vs-analytic oracle, plus `SolveScaleReport`, `CaptureDebug`, and the residual/column breakdown gated by the static `CaptureResidualBreakdown`). `CharacterAnimator.Baseline.cs`: read-only accessors for `MTile.Bench`.
@@ -102,5 +102,7 @@ Data:
 - simcore: `TraceExportTests`
 
 Terms match the full FQN including the method name, so a few methods in these classes also run under `animation`, e.g. `ClipBindingTests.EveryAnimClip_HasAnAuthoredFile` and `OpenTailLoopTests.PoseIsContinuousAcrossSeam`.
+
+`ClipSlice/` (`AnimClipSliceTests`, namespace `MTile.Tests.ClipSlice`) runs the swing-feedback experiment on production animators through `GaitClip.Feedback`. It is the only user of that seam; its README has the forced-swing results.
 
 For any change to binding or the solver, run `animation combat physics movement`.
