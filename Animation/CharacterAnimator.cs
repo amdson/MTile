@@ -141,9 +141,6 @@ public sealed partial class CharacterAnimator
     private readonly ChargeSupportClip _chargeSupport;
 
     // The settle tail itself is timed by ActionLayers. The aim it should keep is held here.
-    private Vector2           _settleAim;      // the swing's aim, kept so the settle doesn't un-aim
-    private bool              _settleHasAim;
-    private Vector2           _settleParamAim; // last active action's parameter aim (for driven bones)
 
     // The move-driver registry (Animation/MoveDriver.cs): per-situation animation policy —
     // clip selection, time mode, entry, and per-frame contributions (overlays, pins, future
@@ -200,20 +197,11 @@ public sealed partial class CharacterAnimator
     // Action-aim state (the stab re-aim, §STAB_AIM_PLAN), resolved each frame in step 1.7 and
     // frozen for the solve. û* is captured once at solve start from the Δθ=0 pose into
     // _problem.AimTarget (CaptureAimTarget).
-    private bool    _aimActive;
-    private Vector2 _aimDir;       // world input aim direction (unit) this frame
-    private int     _aimFacing;    // facing the reference rotation is measured from
-    private int _aimBoneL, _aimBoneR;            // this frame's aim pair (the clip's AimFrom → AimTo, else the hands)
-    private int _aimBoneR2 = -1;                 // the clip's optional second aimed tip (AimTo2)
-    // The arm chain each bone belongs to, for deciding which hands a gesture directs.
-    private readonly VisualResource[] _handOf;
-    private VisualResource HandOf(int bone) => bone >= 0 ? _handOf[bone] : VisualResource.None;
-    internal const string AimCandidateKey = "aim", Aim2CandidateKey = "aim2";
+    private readonly AimClip _aim;
+    internal bool AimActive => _aim.Active;
     internal (int From, int To, int To2) GrantedAimBones => (_problem.AimBoneL, _problem.AimBoneR, _problem.AimBoneR2);
-    internal bool AimActive => _aimActive;
     // Activation generation of a candidate admitted on the last tick, or 0.
     internal int GrantGeneration(string key) => _frame.Selection.Generation(key);
-    private readonly int _aimHandL, _aimHandR;   // the default pair: the L→R hands
 
     public Skeleton           Skeleton => _skeleton;
     public SkeletonPose       Pose     => _pose;
@@ -317,18 +305,7 @@ public sealed partial class CharacterAnimator
         _chargeSupport = new ChargeSupportClip(rig, SampleContactPose);
         _actions = new ActionLayers(rig, _actionClips, _overlays);
 
-        _handOf = new VisualResource[rig.Count];
-        for (int b = 0; b < rig.Count; b++)   // parents precede children
-        {
-            string name = rig.Bones[b].Name;
-            int parent = rig.Bones[b].Parent;
-            _handOf[b] = name.StartsWith("arm_l", StringComparison.Ordinal) || name == "shoulder_l" ? VisualResource.LeftHand
-                       : name.StartsWith("arm_r", StringComparison.Ordinal) || name == "shoulder_r" ? VisualResource.RightHand
-                       : parent >= 0 ? _handOf[parent] : VisualResource.None;
-        }
-
         int I(string n) => rig.IndexOf(n);
-        _aimHandL = _aimBoneL = I("arm_l_lower"); _aimHandR = _aimBoneR = I("arm_r_lower");   // the stab-aim hand pair
 
         // Capacity includes two spare columns. Only SolveProblem.Vars participate.
         int nv = IdxTheta0 + rig.Count + 2;
@@ -368,7 +345,7 @@ public sealed partial class CharacterAnimator
         _problem.Overlays  = _overlays;
         _problem.Scale     = scale;      _problem.InvCharLen   = _invCharLen;
         _problem.IsCore    = _isCore;    _problem.LambdaSmooth = _lambdaSmooth;
-        _problem.AimBoneL  = _aimBoneL;  _problem.AimBoneR     = _aimBoneR;
+        _aim = new AimClip(rig, _problem, _actionClips, _actions);
         _cadenceResiduals = (x, r)           => SolveObjective.Residuals(_problem, _eval, x, r);
         _cadenceJacobian  = (x, jac, stride) => SolveObjective.Jacobian(_problem, _eval, x, jac, stride);
         // Bind each clip category to the first authored animation whose Type matches
@@ -647,33 +624,14 @@ public sealed partial class CharacterAnimator
         AnimationDocument aimClip = actClip ?? buildClip;
         float aimTau = actClip != null ? actTau : buildTau;
         bool suppressBuildAim = isLowPriorityBuild && actClip == null && buildClip == null;
-        ResolveActionAim(in s, aimClip, aimTau, suppressBuildAim);
+        _aim.Resolve(in s, aimClip, aimTau, suppressBuildAim, _flipHeld);
 
         // 1.7 Selection. Grips proposed by the driver are mandatory and admit first. Directing
         //     a hand toward an aim is an optional grant: the gesture's pose paints either way,
-        //     but it aims only the hands it was given this tick.
-        //     A two-armed aim asks for each arm separately unless it measures from a hand.
-        int aimGrant = -1, aim2Grant = -1;
-        if (_aimActive)
-        {
-            var from = HandOf(_aimBoneL);
-            var first = from | HandOf(_aimBoneR);
-            var second = _aimBoneR2 >= 0 ? from | HandOf(_aimBoneR2) : VisualResource.None;
-            if (from != VisualResource.None || second == first) { first |= second; second = VisualResource.None; }
-            if (first != VisualResource.None)
-                aimGrant = _frame.Selection.Propose(AimCandidateKey, VisualPriority.Action, first, optional: true);
-            if (second != VisualResource.None)
-                aim2Grant = _frame.Selection.Propose(Aim2CandidateKey, VisualPriority.Action, second, optional: true);
-        }
+        //     but it aims only the arms it was given this tick.
+        _aim.Propose(_frame.Selection);
         _frame.Resolve();
-        if (_aimActive)
-        {
-            bool firstOk = aimGrant < 0 || _frame.Selection.Admitted(aimGrant);
-            bool secondOk = _aimBoneR2 >= 0 && (aim2Grant < 0 ? firstOk : _frame.Selection.Admitted(aim2Grant));
-            if (!firstOk && secondOk) { _problem.AimBoneR = _aimBoneR2; _problem.AimBoneR2 = -1; }
-            else if (!secondOk) _problem.AimBoneR2 = -1;
-            if (!firstOk && !secondOk) _aimActive = false;
-        }
+        _aim.Admit(_frame.Selection);
         _problem.Clip = anim;
         _problem.Body = s.Position;
         _problem.Dir = s.Facing == 0 ? 1 : s.Facing;
@@ -714,7 +672,7 @@ public sealed partial class CharacterAnimator
         // On other ticks, only external rows or penetrating terrain need LM.
         if (_contacts.Count > 0 || _frame.Swings.Count > 0)
             SolvePose(anim, _state.Phase, _gait.EntryPhase, _frame.Solver.CadenceVectorize);
-        else if (hasClip && (_frame.HasExternalTargets || _frame.SurfacesNear || _aimActive))
+        else if (hasClip && (_frame.HasExternalTargets || _frame.SurfacesNear || _aim.Active))
             TryStaticPose(anim, in s);
 
         // 3. Build the target pose, sampled at the time the clip's TimeMode produces (phase
@@ -796,7 +754,7 @@ public sealed partial class CharacterAnimator
         // Declarative driven bones (e.g. aim_pivot with Driver="aim" or "upright"): evaluated
         // post-emit so they track runtime parameters without smoothing lag and never leak into
         // _thetaEmitted or solver priors.
-        ClipParameterDriver.ApplyDrivenBones(_pose, suppressBuildAim ? null : ResolveDrivenAim(in s), _displayFacing);
+        ClipParameterDriver.ApplyDrivenBones(_pose, suppressBuildAim ? null : _aim.DrivenAim(in s), _displayFacing);
 
         _history.EndFrame(in s);
     }
@@ -897,7 +855,6 @@ public sealed partial class CharacterAnimator
         => ActionLayers.IsLowPriorityBuildAction(action, variant);
     internal static bool IsLowPriorityBuildBaseClip(AnimClip clip) => ActionLayers.IsLowPriorityBuildBaseClip(clip);
     internal const float StabBridgeDuration = ActionLayers.StabBridgeDuration;
-    private bool SettleWanted(in CharacterAnimSample s) => _actions.SettleWanted(in s);
 
     // The current clip's normalized sample time under its TimeMode: cadence/idle clips play
     // off the wrapped phase; one-shots off normalized ClipTime (held at the end); progress-
@@ -995,7 +952,7 @@ public sealed partial class CharacterAnimator
         // no-pen half-planes — and those are margin-0/inactive on almost every frame the
         // body merely stands NEAR terrain. One forward pass decides: solve only when some
         // masked tip actually presses past its plane; otherwise leave _haveCorr false.
-        if (!_frame.HasExternalTargets && !_aimActive)
+        if (!_frame.HasExternalTargets && !_aim.Active)
         {
             var root = SolveForward.RootAt(_problem, _problem.TimeAt(phi));
             _sampler.Sample(anim, _problem.TimeAt(phi), _scratch);
@@ -1051,7 +1008,7 @@ public sealed partial class CharacterAnimator
     {
         var p = _problem;
         p.Clip = clip; p.Phi = phi;
-        _frame.FreezeGeometry(p, _contacts, _aimActive);
+        _frame.FreezeGeometry(p, _contacts, _aim.Active);
         p.EaseBase  = _easeBase;
         p.DyEmitted = _dyEmitted;
         p.DxEmitted = _dxEmitted;
@@ -1064,123 +1021,13 @@ public sealed partial class CharacterAnimator
         p.Root = SolveForward.RootAt(p, p.FrozenT);
 
         FillSmoothTargets(clip, p.TimeAt(phiEntry));
-        CaptureAimTarget();
+        _aim.CaptureTarget();
     }
 
     // --- helpers -------------------------------------------------------------
 
     // (The overlay slot machinery — paint/bind/ease/claim — lives in OverlayStack; the
     //  vault's movement overlay + grip-pin policy lives in ParkourDriver.)
-
-    private int ResolveAimBone(AnimationDocument clip, string id)
-    {
-        if (string.IsNullOrEmpty(id)) return -1;
-        return EndpointResolver.TryResolvePoint(_skeleton, clip, id, out var rp) ? rp.Bone : _skeleton.IndexOf(id);
-    }
-
-    private Vector2? ResolveDrivenAim(in CharacterAnimSample s)
-    {
-        if (s.ActionAimDir.LengthSquared() >= 1e-6f)
-        {
-            _settleParamAim = s.ActionAimDir;
-            return s.ActionAimDir;
-        }
-        if (s.HasAim && s.AimDir.LengthSquared() >= 1e-6f)
-        {
-            _settleParamAim = s.AimDir;
-            return s.AimDir;
-        }
-        if (SettleWanted(in s) && _settleParamAim.LengthSquared() >= 1e-6f)
-            return _settleParamAim;
-        if (!SettleWanted(in s))
-            _settleParamAim = default;
-        return null;
-    }
-
-    // Resolve this frame's action aim (§STAB_AIM_PLAN). If the active overlay clip declares
-    // windowed `AimSpan` entries (`AnimationDocument.Aims`), those govern whether aim is active
-    // at the current overlay normalized time and which bones/points are aimed. Otherwise falls
-    // back to legacy whole-clip `AimFrom`/`AimTo`/`AimTo2` (or default L→R hands) gated by `s.HasAim`.
-    private void ResolveActionAim(in CharacterAnimSample s, AnimationDocument activeClip, float activeTau,
-                                  bool suppressAim = false)
-    {
-        _aimActive = false;
-        if (suppressAim)
-        {
-            _problem.AimBoneL = _aimBoneL; _problem.AimBoneR = _aimBoneR; _problem.AimBoneR2 = _aimBoneR2;
-            if (!SettleWanted(in s)) { _settleHasAim = false; _settleAim = default; }
-            return;
-        }
-        // Declarative windowed AimSpan path: takes precedence whenever the clip authors Aims.
-        if (activeClip?.Aims is { Count: > 0 })
-        {
-            AimSpan matched = null;
-            foreach (var span in activeClip.Aims)
-            {
-                if (span == null || !string.Equals(span.Param, "aim", StringComparison.OrdinalIgnoreCase)) continue;
-                if (span.IsActiveAt(activeTau)) { matched = span; break; }
-            }
-            if (matched == null)
-            {
-                _problem.AimBoneL = _aimBoneL; _problem.AimBoneR = _aimBoneR; _problem.AimBoneR2 = _aimBoneR2;
-                return;
-            }
-            int from = ResolveAimBone(activeClip, matched.From);
-            int to0 = matched.To != null && matched.To.Count > 0 ? ResolveAimBone(activeClip, matched.To[0]) : -1;
-            int to1 = matched.To != null && matched.To.Count > 1 ? ResolveAimBone(activeClip, matched.To[1]) : -1;
-            if (from < 0 || to0 < 0) return;
-            _aimBoneL = from; _aimBoneR = to0; _aimBoneR2 = to1;
-            _problem.AimBoneL = _aimBoneL; _problem.AimBoneR = _aimBoneR; _problem.AimBoneR2 = _aimBoneR2;
-            if (_flipHeld) return;
-            bool spanHasAim = false;
-            Vector2 spanAim = default;
-            if (s.HasAim && s.AimDir.LengthSquared() >= 1e-6f) { spanHasAim = true; spanAim = s.AimDir; }
-            else if (s.ActionAimDir.LengthSquared() >= 1e-6f) { spanHasAim = true; spanAim = s.ActionAimDir; }
-            else if (SettleWanted(in s) && _settleHasAim) { spanHasAim = true; spanAim = _settleAim; }
-            if (!SettleWanted(in s)) { _settleHasAim = spanHasAim; _settleAim = spanAim; }
-            if (!spanHasAim || spanAim.LengthSquared() < 1e-6f) return;
-            _aimDir = Vector2.Normalize(spanAim);
-            _aimFacing = s.Facing == 0 ? 1 : s.Facing;
-            _aimActive = true;
-            return;
-        }
-
-        // Legacy whole-clip aim path: AimFrom/AimTo/AimTo2 (or default hands), gated on s.HasAim.
-        bool settleAim = !s.HasAim && SettleWanted(in s) && _settleHasAim;
-        if (!settleAim) { _aimBoneL = _aimHandL; _aimBoneR = _aimHandR; _aimBoneR2 = -1; }
-        AnimationDocument aimClip = activeClip;
-        if (aimClip == null && !settleAim && !string.IsNullOrEmpty(s.Action)
-            && !(s.ActionVariant != null && _actionClips.TryGetValue(VariantKey(s.Action, s.ActionVariant), out aimClip)))
-            _actionClips.TryGetValue(s.Action, out aimClip);
-        if (aimClip?.AimFrom != null && aimClip.AimTo != null)
-        {
-            int from = ResolveAimBone(aimClip, aimClip.AimFrom);
-            int to = ResolveAimBone(aimClip, aimClip.AimTo);
-            if (from >= 0 && to >= 0)
-            {
-                _aimBoneL = from; _aimBoneR = to;
-                if (aimClip.AimTo2 != null) _aimBoneR2 = ResolveAimBone(aimClip, aimClip.AimTo2);
-            }
-        }
-        _problem.AimBoneL = _aimBoneL; _problem.AimBoneR = _aimBoneR; _problem.AimBoneR2 = _aimBoneR2;
-        if (_aimBoneL < 0 || _aimBoneR < 0) return;
-        // Before a turning clip's FlipAt the rig still faces the OLD way while the aim points
-        // the new one — re-aiming would wrench the windup through 180°. The aim engages at
-        // the flip, which a turning attack places before its strike.
-        if (_flipHeld) return;
-        // Through the settle the FSM is in RecoveryAction, which has no aim of its own — the
-        // stab's arm would snap back to horizontal for its follow-through. Hold the swing's
-        // aim until the settle ends.
-        bool hasAim = s.HasAim;
-        var  aim    = s.AimDir;
-        if (!hasAim && SettleWanted(in s) && _settleHasAim) { hasAim = true; aim = _settleAim; }
-        else if (!SettleWanted(in s)) { _settleHasAim = hasAim; _settleAim = aim; }
-        if (!hasAim) return;
-        if (aim.LengthSquared() < 1e-6f) return;
-        _aimDir    = Vector2.Normalize(aim);
-        _aimFacing = s.Facing == 0 ? 1 : s.Facing;
-        _aimActive = true;
-    }
 
     // Freeze this solve's smoothness targets t_i = wrapAngle(emitted_i − composedEntry_i): the
     // deviation of last frame's EMITTED pose from THIS frame's composed base at the entry phase.
@@ -1204,25 +1051,5 @@ public sealed partial class CharacterAnimator
 
     // Freeze the aim target û* for this frame's solve: the authored reference aim (the L→R hand
     // vector of the Δθ=0 composed BasePose) ROTATED by the stab's deviation from horizontal-forward.
-    private void CaptureAimTarget()
-    {
-        if (!_aimActive) return;
-        _problem.BasePose.ComputeWorld(_problem.Root);
-        // The problem's bones are this tick's granted subset of the resolved aim.
-        Vector2 pL = _problem.BasePose.WorldOf(_problem.AimBoneL).Translation;
-        Vector2 pR = _problem.BasePose.WorldOf(_problem.AimBoneR).Translation;
-        Vector2 aRef = pR - pL;
-        // R takes f=(facing,0) → _aimDir: cosθ = f·d = facing·d.x, sinθ = f×d = facing·d.y (both unit).
-        float c = _aimFacing * _aimDir.X, sgn = _aimFacing * _aimDir.Y;
-        Vector2 rot = new Vector2(aRef.X * c - aRef.Y * sgn, aRef.X * sgn + aRef.Y * c);
-        float len = rot.Length();
-        _problem.AimTarget = len > 1e-6f ? rot / len : new Vector2(_aimFacing, 0f);
-        if (_problem.AimBoneR2 < 0) return;
-        Vector2 aRef2 = _problem.BasePose.WorldOf(_problem.AimBoneR2).Translation - pL;
-        Vector2 rot2 = new Vector2(aRef2.X * c - aRef2.Y * sgn, aRef2.X * sgn + aRef2.Y * c);
-        float len2 = rot2.Length();
-        _problem.AimTarget2 = len2 > 1e-6f ? rot2 / len2 : new Vector2(_aimFacing, 0f);
-    }
-
     private static float Wrap01(float x) => SolveProblem.Wrap01(x);
 }

@@ -153,10 +153,10 @@ public sealed partial class CharacterAnimator
             for (int i = npStart; i < npStart + npCount && i < m; i++) maxPen = MathF.Max(maxPen, MathF.Abs(r[i]));
             sb.Append($"  | nopen maxResid={maxPen,5:0.00}");
         }
-        if (_aimActive)
+        if (_aim.Active)
         {
             // The solved aim vector vs the target û* — the angle error left after the solve.
-            Vector2 v = _eval.Pose.WorldOf(_aimBoneR).Translation - _eval.Pose.WorldOf(_aimBoneL).Translation;
+            Vector2 v = _eval.Pose.WorldOf(_problem.AimBoneR).Translation - _eval.Pose.WorldOf(_problem.AimBoneL).Translation;
             float ang = MathF.Atan2(v.X * _problem.AimTarget.Y - v.Y * _problem.AimTarget.X, v.X * _problem.AimTarget.X + v.Y * _problem.AimTarget.Y);
             sb.Append($"  | aim errDeg={ang * 180f / MathF.PI,6:0.0}");
         }
@@ -183,8 +183,8 @@ public sealed partial class CharacterAnimator
     // landed. ~0 means the aim constraint reached its target. NaN when no aim solve ran this frame.
     internal float AimAngleError()
     {
-        if (!_haveCorr || !_aimActive) return float.NaN;
-        Vector2 v = SolvedBoneTipWorld(_aimBoneR) - SolvedBoneTipWorld(_aimBoneL);   // δ cancels in the difference
+        if (!_haveCorr || !_aim.Active) return float.NaN;
+        Vector2 v = SolvedBoneTipWorld(_problem.AimBoneR) - SolvedBoneTipWorld(_problem.AimBoneL);   // δ cancels in the difference
         Vector2 u = _problem.AimTarget;
         return MathF.Atan2(v.X * u.Y - v.Y * u.X, v.X * u.X + v.Y * u.Y);
     }
@@ -365,8 +365,8 @@ public sealed partial class CharacterAnimator
                 float a = MathF.Abs(_solveVars[IdxTheta0 + b]);
                 if (a > d.MaxDTheta) { d.MaxDTheta = a; d.MaxDThetaBone = BoneName(b); }
             }
-            d.AimActive = _aimActive;
-            if (_aimActive)
+            d.AimActive = _aim.Active;
+            if (_aim.Active)
             {
                 d.AimTarget = _problem.AimTarget;
                 float err = AimAngleError();
