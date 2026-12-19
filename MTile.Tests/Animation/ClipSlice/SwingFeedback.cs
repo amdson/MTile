@@ -10,42 +10,61 @@ internal enum Response { Reference, StanceFirst, Blend, Recover, Terrain, Terrai
 internal sealed class SwingFeedback : IGaitPhaseFeedback
 {
     private readonly Response _mode;
+    private readonly CharacterAnimator _anim;
     private readonly int _hip;
     private readonly SkeletonPose _base;
+    // The pending reading: its value, the foot (planner index and bone) it measured and
+    // the identity of the request it measured. It stays pending until the next
+    // AdjustObservation, even across ticks whose gait never advanced (a suspended gait).
     private float _pending, _cooldown;
-    private int _facing, _streak;
-    private bool _cut, _use;
+    private int _foot = -1, _pendingBone = -1, _lastFoot = -1, _streak;
+    private ObservationId _pendingId;
+    private bool _use, _phaseJump;
     private readonly Vector2[] _lastWish = new Vector2[StepPlanner.MaxFeet];
+    private readonly ObservationId[] _lastId = new ObservationId[StepPlanner.MaxFeet];
     private readonly bool[] _valid = new bool[StepPlanner.MaxFeet];
-    private int _foot = -1;
     public bool FeedbackEnabled = true;
-    public int Readings, Applied, Resets;
+    public int Readings, Applied, Resets, Discarded;
+    // True between a reading and the next AdjustObservation that consumes or drops it.
+    public bool HasPending => _pending != 0;
+    public int PendingBone => _pendingBone;
+    // Test seam: relabel the pending reading, to show the gate on a revision that the
+    // production order cannot strand (see AnimSwingIdentityTests).
+    internal ObservationId PendingId { get => _pendingId; set => _pendingId = value; }
 
-    public SwingFeedback(Skeleton rig, Response mode)
+    public SwingFeedback(CharacterAnimator anim, Response mode)
     {
         _mode = mode;
-        _hip = rig.IndexOf("hip");
-        _base = rig.CreatePose();
+        _anim = anim;
+        _hip = anim.Skeleton.IndexOf("hip");
+        _base = anim.Skeleton.CreatePose();
     }
 
-    // Production only cuts on clip entry and loop-back. The experiment also cuts on
-    // the first tick, a facing change and a long frame.
-    public void AdjustObservation(GaitClip gait, ClipStrideTrack track, in CharacterAnimSample s,
+    // Staleness is observation identity: a reading applies only while the gait's request
+    // for that foot still Continues the one it measured. That covers clip entry, loop-back
+    // and resume after suspension (Activation), a new swing or a replan (Revision), and the
+    // first tick, a long frame, a displayed-facing change and a teleport (Epoch). Identity
+    // is read here at the right moment: Activation and Epoch already describe this tick,
+    // and the planner has not yet run, so its serial is still the one the reading measured.
+    public void AdjustObservation(GaitClip gait, ClipStrideTrack track, in CharacterAnimSample s, AnimSolverConfig cfg,
         float phase, bool discontinuity, ref bool observed, ref float observedPhase)
     {
-        _cut = discontinuity || _facing == 0 || s.Facing != _facing || s.Dt > .04f;
-        bool stance = observed && !_cut;
+        if (_pending != 0 && !_pendingId.Continues(_anim.GaitRequestId(_pendingBone, swing: true)))
+        {
+            _pending = 0;
+            Discarded++;
+        }
         var timing = gait.Timing;   // still the previous tick's result
-        _use = FeedbackEnabled && !_cut && _pending != 0 && timing.State == TimingState.Traveling
-            && (!stance || _mode != Response.StanceFirst)
+        _use = FeedbackEnabled && cfg.PhaseServoEnabled && _pending != 0 && timing.State == TimingState.Traveling
+            && (!observed || _mode != Response.StanceFirst)
             && SupportQuery.Revalidate(s.Chunks, gait.Planner.Plans[_foot].Support);
         if (_use)
         {
-            float error = stance ? .5f * (GaitTiming.WrapHalf(observedPhase - phase) + _pending) : _pending;
+            float error = observed ? .5f * (GaitTiming.WrapHalf(observedPhase - phase) + _pending) : _pending;
             observedPhase = SolveProblem.Wrap01(phase + error);
+            observed = true;
             Applied++;
         }
-        observed = stance || _use;
     }
 
     public bool TryReenter(GaitClip gait, ClipStrideTrack track, in CharacterAnimSample s, ref float phase)
@@ -56,8 +75,11 @@ internal sealed class SwingFeedback : IGaitPhaseFeedback
             _mode is Response.Recover or Response.TerrainRecover or Response.Guarded &&
             TryRecover(gait, track, s, gait.EntryPhase, ref phase);
         _pending = 0;
-        _cut |= step.Reentered || reset;
-        _facing = s.Facing;
+        // Not covered by identity: a phase jump inside one request. Timing re-entry and this
+        // observer's own reset move the clock without changing what the gait asked for, so
+        // the request keeps its id, but this tick's DeltaPhase no longer spans the wish
+        // secant. Skip measuring on such a tick.
+        _phaseJump = step.Reentered || reset;
         return reset;
     }
 
@@ -103,20 +125,22 @@ internal sealed class SwingFeedback : IGaitPhaseFeedback
     {
         if (_mode == Response.Reference) return;
         // Compare hip-relative requests to hip-relative output. The backward
-        // secant uses two actual targets of the same committed swing.
+        // secant uses two actual targets of the same committed swing: both ends must
+        // carry the same request identity.
         _base.CopyFrom(p.BasePose);
         var hip = _base.ComputeWorld(p.Root)[_hip].Translation;
         var actualHip = pose.WorldOf(_hip).Translation;
-        int previous = _foot;
-        _foot = -1;
+        int foot = -1;
+        float best = 0;
         for (int i = 0; i < planner.FeetCount; i++)
         {
             var f = planner.Plans[i];
-            bool eligible = !_cut && hipInfluence >= .98f && f.State == FootPlanState.Swing && f.HasSupport
+            var id = _anim.GaitRequestId(f.Bone, swing: true);
+            bool eligible = !_phaseJump && hipInfluence >= .98f && f.State == FootPlanState.Swing && f.HasSupport
                 && p.Cfg.SwingTargetsEnabled && f.Replan == StepReplan.None && f.SwingU < .85f
                 && timing.DeltaPhase > .001f && timing.State == TimingState.Traveling;
             var wish = (f.Target - hip) / p.Scale;
-            if (FeedbackEnabled && eligible && _valid[i])
+            if (FeedbackEnabled && eligible && _valid[i] && _lastId[i].Continues(id))
             {
                 var v = (wish - _lastWish[i]) / timing.DeltaPhase;
                 var miss = (pose.WorldOf(f.Bone).Translation - actualHip) / p.Scale - wish;
@@ -129,13 +153,23 @@ internal sealed class SwingFeedback : IGaitPhaseFeedback
                 if (displaced && v.LengthSquared() > 25f && miss.LengthSquared() > 1f)
                 {
                     float e = Project(v, miss);
-                    if (MathF.Abs(e) > MathF.Abs(_pending)) { _pending = e; _foot = i; }
+                    if (MathF.Abs(e) > MathF.Abs(best)) { best = e; foot = i; }
                 }
             }
             _lastWish[i] = wish;
+            _lastId[i] = id;
             _valid[i] = eligible;
         }
-        if (_foot >= 0) Readings++;
-        _streak = _pending > .04f ? (previous == _foot ? _streak + 1 : 1) : 0;
+        _phaseJump = false;
+        if (foot >= 0)
+        {
+            Readings++;
+            _pending = best;
+            _foot = foot;
+            _pendingBone = planner.Plans[foot].Bone;
+            _pendingId = _anim.GaitRequestId(_pendingBone, swing: true);
+        }
+        _streak = foot >= 0 && best > .04f ? (_lastFoot == foot ? _streak + 1 : 1) : 0;
+        _lastFoot = foot;
     }
 }

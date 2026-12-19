@@ -8,18 +8,18 @@ namespace MTile.Tests.ClipSlice;
 // GaitClip.Feedback. See README.md.
 public class AnimClipSliceTests(ITestOutputHelper log)
 {
-    private const float Dt = Simulation.FixedDt, Scale = Game1.SkeletonScale;
-    private const int Floor = 10 * Chunk.TileSize;
-    private static ChunkMap Terrain() => SimTerrain.FromAscii(new string('X', 160), originTileY: 10);
+    internal const float Dt = Simulation.FixedDt, Scale = Game1.SkeletonScale;
+    internal const int Floor = 10 * Chunk.TileSize;
+    internal static ChunkMap Terrain() => SimTerrain.FromAscii(new string('X', 160), originTileY: 10);
 
-    private static List<AnimationDocument> Load(string rig)
+    internal static List<AnimationDocument> Load(string rig)
     {
         var d = new DirectoryInfo(AppContext.BaseDirectory);
         while (d != null && !File.Exists(Path.Combine(d.FullName, "MTile.sln"))) d = d.Parent;
         return AnimationStore.LoadAll(Path.Combine(d!.FullName, "SkeletonStates", rig));
     }
 
-    private static CharacterAnimSample Sample(ChunkMap terrain, int tick, float speed = 25,
+    internal static CharacterAnimSample Sample(ChunkMap terrain, int tick, float speed = 25,
         SolverSurface[]? surfaces = null)
         => new(new Vector2(700 + tick * speed * Dt, Floor - 2 * PlayerCharacter.Radius),
             new Vector2(speed, 0), Math.Sign(speed), true, "StandingState", "", Dt,
@@ -27,7 +27,7 @@ public class AnimClipSliceTests(ITestOutputHelper log)
 
     // One animator under test with its feedback and a scratch copy of the emitted pose
     // whose world transforms sit at the drawn rig root.
-    private sealed class Runner
+    internal sealed class Runner
     {
         public readonly CharacterAnimator Anim;
         public readonly SwingFeedback Feedback;
@@ -39,7 +39,7 @@ public class AnimClipSliceTests(ITestOutputHelper log)
         public Runner(Skeleton skel, List<AnimationDocument> docs, Response mode)
         {
             Anim = new CharacterAnimator(skel, Scale, docs);
-            Feedback = new SwingFeedback(Anim.Skeleton, mode);
+            Feedback = new SwingFeedback(Anim, mode);
             Anim.Gait.Feedback = Feedback;
             World = Anim.Skeleton.CreatePose();
             _hip = Anim.Skeleton.IndexOf("hip");
