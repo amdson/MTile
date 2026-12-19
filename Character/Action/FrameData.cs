@@ -1,3 +1,5 @@
+using System;
+
 namespace MTile;
 
 // ============================================================================
@@ -74,4 +76,28 @@ public static class FrameData
     //    Release = dedicated toss/heave follow-through animation (spawns live TNT at ReleaseSpawn);
     //    EndLag  = post-release recovery countdown.
     public static class TntSummonAction  { public const float Startup =  8 / F, Active = 60 / F, Release = 10 / F, ReleaseSpawn = 3 / F, EndLag = 8 / F; }
+
+    // Convert an authored FrameData duration (seconds) to an exact whole-frame count
+    // at the active timestep `dt` (matching FrameData's 60 Hz frame authoring:
+    // ceil(seconds / dt - 1e-3), minimum 1 when seconds > 0).
+    public static int Frames(float seconds, float dt)
+        => seconds <= 0f ? 0 : Math.Max(1, (int)MathF.Ceiling(seconds / dt - 1e-3f));
+
+    // True on the exact `Active` frames starting at `Startup`: half-open [S, S + A)
+    // over the 1-based unfrozen action frame index `frameInState`. Eliminates float
+    // accumulation rounding that gave inclusive `<=` comparisons +1 active frame.
+    public static bool IsInWindow(int frameInState, float startupSeconds, float activeSeconds, float dt)
+    {
+        int start  = Frames(startupSeconds, dt);
+        int active = Frames(activeSeconds,  dt);
+        return frameInState >= start && frameInState < start + active;
+    }
+
+    // True on the final active frame of a window (e.g. sticky stab release).
+    public static bool IsLastWindowFrame(int frameInState, float startupSeconds, float activeSeconds, float dt)
+    {
+        int start  = Frames(startupSeconds, dt);
+        int active = Frames(activeSeconds,  dt);
+        return frameInState == start + active - 1;
+    }
 }

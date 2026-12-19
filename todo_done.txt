@@ -1,5 +1,36 @@
 # Done (moved out of todo.txt on 2026-11-05). Newest at the top of each section; see git history for the commits.
 
+## Moved 2026-12-18 (completed & audited against the code and git history)
+- [x] Restore glowing trail on mouse (`GameConfig.MouseTrail = true`, `configs/game_config.json`, `Testing/*.json`; `CombatJumpDashHurtboxTests`).
+- [x] Teach bot spacing (`ApexSense.PredictedGap`/`ThreatReach`/`TargetCharging`, `ApexBot.WalkDirection` velocity-compensated footsies pocket, threat-envelope step-back & neutral whiff-bait weave with `"spacing"` ablation knob, `ApexCrouchSlash`/`ApexStab` real reach alignment, `ApexRetreat` back-dash & corner cross-up hop; `BotManeuverSpacingTests`).
+- [x] Match player hurtbox to visual shape across movement states (`MovementState.HurtboxBounds`, `PlayerCharacter.HurtboxBounds`/`PublishHurtboxes`, `DashState` forward-shifted horizontal dive hurtbox, `JumpingState`/`RunningJumpState`/`DoubleJumpingState`/`CoveredJumpState`/`FallingState`/`CrouchedState`/`WallSlidingState`/`WallJumpingState`/`LedgeGrabState`/`LedgeJumpState`/`SwimmingState`/`WaterJumpState`/`ZTrunkSlideState`/`ZTrunkJumpState`/`TumbleState`, `CrystalContactSystem` max-bottom guard; `CombatJumpDashHurtboxTests`).
+- [x] Long LMB press-to-release still triggers slash (`InputParser.cs`, `SlashActions.cs`; `LongLmbReleaseSlashTests`, `InputParserGestureTests`; e02f5b8).
+- [x] Dive birds bounce off on hit before dying (`DiveBirdEnemy` death-bounce tumble; `DiveBirdTests`; e02f5b8).
+- [x] Dive bird swoop telegraph: visible stop, flap up, subtle flash, caw (`bird_caw_01..03.ogg`), then arc (`DiveBirdEnemy`, `DiveBirdSprite`; `DiveBirdTests`; e02f5b8).
+- [x] `bird_cliff` follow-ups (6ec7a6f, e02f5b8):
+  - Bird HP lowered to one-hit kill in `bird_cliff` (`DiveBirdEnemy.ConfigureCliffVariant`, `FlagOneHitKill`).
+  - Birds reset on player death (`Stages.ResetBirdCliffRun` in `Stages/BirdCliffStage.cs`).
+  - Safe player respawn line-searching straight up from default spawn to first clear space (`Simulation.FindSafeRespawn`).
+  - `bird_cliff` birds explode and cause instant death on hit (`FlagExplosiveDive`, `DetonateOnImpact`, `Hitbox.InstantKill` in `PlayerCharacter.OnHit`; `BirdCliffStageTests`).
+- [x] Clods hurt self after the initial throw (`Hitbox.SelfHarmTarget` in `LobbedAreaProjectile`; `BlockClodSelfDamageTests`; 6ec7a6f).
+- [x] Low-priority building / build-attempt animation while holding RMB (`BuildActions.cs`, `Animation/OverlayStack.cs`, `blockplace.json`, `blockpaint.json`; `BuildAnimationTests`; 6ec7a6f).
+- [x] Dive bird enemy with stylized flapping animation, natural hovering, and swooping (`DiveBirdEnemy.cs`, `DiveBirdSprite.cs`; `DiveBirdTests`; 6ec7a6f).
+- [x] Living root regenerating block overlay (`World/LivingRootOverlay.cs`, `Drawing/CellOverlayRenderer.cs`; `TerrainLivingRootRotLavaTests`; 6ec7a6f).
+- [x] Destructive rot block overlay, combinable with living root on the same block (`ChunkMap.RotOverlay`, `Drawing/CellOverlayRenderer.cs`; `TerrainLivingRootRotLavaTests`; 6ec7a6f).
+- [x] Stylized, more easily visible spiky thorns (`Drawing/ThornRenderer.cs`, `Assets/thorns_base.png`, `Assets/thorns_accent.png`; `TerrainBlendAndThornTests`; 6ec7a6f).
+- [x] Cohesive stone texture rework & mild cross-material blending between stone/dirt/sand (`Drawing/ChunkRenderer.Ink.cs`, `Assets/Tiles/moss_stone.png`; `TerrainBlendAndThornTests`; 6ec7a6f).
+- [x] Lava as a slower-propagating swimmable fluid that rapidly damages the player (`World/Fluids.cs` `FluidKind.Lava`, `PlayerCharacter` lava burn ticks; `TerrainLivingRootRotLavaTests`; 6ec7a6f).
+- [x] `bird_cliff` survival minigame on a high narrow stone pillar with dirt cap, escalating diving bird flocks, living root, and rot (`Stages/BirdCliffStage.cs`, `Drawing/BirdCliffHud.cs`; `BirdCliffStageTests`; 6ec7a6f).
+- [x] Group C-1: on-theme stylized pinecone TNT explosive emitting buoyant spore particles (`Entities/TntExplosive.cs`; 27c5260).
+- [x] Group D (27c5260 and preceding `gd-*` commits):
+  - Z-layer blocks (`-1`, `0`, `+1`) with layer-ordered rendering, attackable non-zero layers, per-material z-friction, tree trunk climbing/sliding/wall-jumping (`World/ChunkMap.cs`, `Physics/ZLayerForces.cs`, `Character/Movement/ZClimbStates.cs`, `Drawing/ChunkRenderer.Layers.cs`; `TrunkClimbTests`, `TerrainLayerCombatTests`, `TerrainLayerRollbackTests`, `TerrainGroupDShowTests`).
+  - Swimming movement state with neutral buoyancy hover, forward-leaning swim animations (`swim_tread.json`, `swim_stroke.json`), floor push-off without walking, sluggish water drag, submerged dash, and cooldown-gated water double jump (`Character/Movement/SwimmingState.cs`; `SwimmingFluidTests`).
+- [x] Additional items audited as done in `todo.txt`:
+  - Airborne pre-run / pre-land foot reach (`ClipTimeMode.Hold` + `MatchPose` in `MoveDriver.cs`, plus procedural descent `SoftGroundContactConstraint _preLandReach` in `AirborneDriver`, commit `2123aa1`; `PreRunAirborneTests`, `AnimMovementPolishTests`).
+  - Phase 4 animation solver horizontal `d.x` `ComOffset` (`ComOffsetConstraint` 4-row `IdxDy` + `IdxDx` + temporal smoothness twins, wired to `CharacterAnimator.HorizontalOffset`, `PlantedContactsConstraint`, `FixedPointConstraint`, and `NoPenetrationConstraint`; standalone `JointLimits` constraint class and local-SDF `NoPenetration` remain open).
+  - Minor clip cleanup items: `blockplace.json` / `blockpaint.json` wired for RMB build animations (`BuildAnimationTests`), and `Contacts` spans added to `SkeletonStates/biped/stepup.json`.
+  - Non-parry shield hit muted thump (`SoundKind.GuardBlock`, `guard_block_01..05.ogg`, `Audio/GameAudio.cs:635`) and combat hit-feel / flash / shake pass (`474baae`, `CombatEffectsPolishTests`).
+
 ## Moved 2026-12-17 (audited against the code and git history)
 - [x] Group C:
   - Gameplay visual polish (`Plans/GAMEPLAY_VISUAL_POLISH.md`), all sections: charge cue and stance (8ece6dc), forest

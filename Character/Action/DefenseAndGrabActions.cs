@@ -731,11 +731,12 @@ public class GrabAction : ActionState
             return false;
         }
         // Finite grab attack window: windup + LatchWindow run to completion while no victim
-        // is caught, then whiff into recovery even if LMB stays held (the grab hitbox can't
-        // be held open indefinitely). Once a victim is latched, the carry lasts while LMB
-        // stays down up to HoldEndSeconds; release or cap hands off the throw in Exit.
-        if (vars.GrabVictim.IsNone) return vars.TimeInState < LatchEndSeconds;
-        return ctx.Input.LeftClick && vars.TimeInState < HoldEndSeconds;
+        // is caught, then whiff into recovery even if LMB stays held. Once latched, carry
+        // lasts while LMB stays down for FrameData.GrabAction.Active frames after startup.
+        int start = FrameData.Frames(StartupSeconds, ctx.Dt);
+        if (vars.GrabVictim.IsNone)
+            return vars.FrameInState < start + FrameData.Frames(LatchWindowSeconds, ctx.Dt);
+        return ctx.Input.LeftClick && vars.FrameInState < start + FrameData.Frames(GrabHoldMaxSeconds, ctx.Dt);
     }
 
     public override void Enter(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
@@ -743,6 +744,7 @@ public class GrabAction : ActionState
         ctx.ClaimActivePress();
         ctx.Intents?.Consume(IntentType.PressEdge, ctx.CurrentFrame);
         vars.TimeInState  = 0f;
+        vars.FrameInState = 0;
         vars.ChargeTime   = 0f;
         vars.IsGrounded   = ctx.GroundedForActions;
         vars.Facing       = ab.Facing == 0 ? 1 : ab.Facing;
@@ -767,6 +769,7 @@ public class GrabAction : ActionState
         var cfg    = MovementConfig.Current;
         int facing = ab.Facing == 0 ? 1 : ab.Facing;
         vars.TimeInState += ctx.Dt;
+        vars.FrameInState++;
 
         // The swipe estimate, as BlockGrabAction: an EMA of the raw cursor's world
         // velocity (gesture position: zoom-independent). It is the throw.
@@ -784,12 +787,14 @@ public class GrabAction : ActionState
         // BallPos tracks where the latch box WILL sit (telegraph + debug box only). The
         // box follows the live cursor angle through windup and latch window alike.
         var focus = ctx.Body.Position + LatchDir(ctx.Body.Position, cursor, facing) * FocusDist;
-        if (vars.TimeInState < StartupSeconds) { vars.BallPos = focus; return; }
+        int start = FrameData.Frames(StartupSeconds, ctx.Dt);
+        if (vars.FrameInState < start) { vars.BallPos = focus; return; }
 
         if (vars.GrabVictim.IsNone)
         {
-            // Latch: the nearest body in the region along the aim. Until one
-            // is caught the grab holds nobody (a whiff, which pays the recovery).
+            // Latch window is exactly LatchWindow frames: [start, start + latch).
+            int latchEnd = start + FrameData.Frames(LatchWindowSeconds, ctx.Dt);
+            if (vars.FrameInState >= latchEnd) { vars.BallPos = focus; return; }
             vars.GrabVictim = PickVictim(ctx, RegionAround(focus), EntityId.None);
             vars.BallPos    = focus;
             if (vars.GrabVictim.IsNone) return;

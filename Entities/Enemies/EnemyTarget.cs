@@ -22,6 +22,7 @@ public static class Teams
     public const int Enemies = 2;
 
     public static int ForPlayerIndex(int index) => index <= 0 ? Player : Player2;
+    public static bool IsPlayer(int team) => team == Player || team == Player2;
 }
 
 // One candidate, flattened to what a brain reads. A value copy taken at the start of

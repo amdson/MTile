@@ -116,7 +116,7 @@ public static class EntityFactory
         if (prop != null) return prop;
         return d.Kind switch
         {
-            EntityKind.Generic       => new Entity(new PhysicsBody(d.Polygon, body.Position) { Impact = d.Impact }, d.MaxHealth),
+            EntityKind.Generic       => new Entity(new PhysicsBody(d.Polygon, body.Position) { Impact = d.Impact }, d.MaxHealth) { Sprite = d.Sprite },
             EntityKind.Bullet        => new BulletProjectile(body.Position, body.Velocity, hitIds),
             // Speed rides in body.Velocity; damage comes back through ProjDamage.
             EntityKind.EnergyBall    => new EnergyBallProjectile(body.Position, body.Velocity, d.HitId, d.Faction, damage: d.ProjDamage,

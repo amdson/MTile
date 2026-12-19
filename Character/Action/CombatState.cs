@@ -634,8 +634,12 @@ public class CombatState
             ? hitstunSecondsOverride
             : Math.Clamp(impulse * HitstunSecondsPerDv, MinHitstunSeconds, MaxHitstunSeconds);
         int frames = SimFrames.FromSeconds(seconds, dt);
-        HitstunChain = HitstunActive ? HitstunChain + 1 : 1;
-        if (HitstunChain > HitstunFullChainHits || (!chains && HitstunChain > 1))
+        bool wasInHitstun = HitstunActive;
+        if (chains)
+            HitstunChain = wasInHitstun ? HitstunChain + 1 : 1;
+        else if (!wasInHitstun)
+            HitstunChain = 0;
+        if ((chains && HitstunChain > HitstunFullChainHits) || (!chains && wasInHitstun))
             frames = Math.Max(1, (int)(frames * HitstunExtensionScale));
 
         int newHitstunExpire = currentFrame + frames;
@@ -866,6 +870,12 @@ public class CombatState
         GuardBroken           = true;
         GuardBreakExpireFrame = currentFrame + SimFrames.FromSeconds(GuardBreakRecoverySeconds, dt);
     }
+
+    private static readonly CombatState CleanInstance = new();
+
+    // Reset all per-life combat state on respawn so the killing hit's hitstun, hitstop,
+    // stun, launch, grab, guard, or sticky catch never leaks into the new life.
+    public void ResetForNewLife() => CopyFrom(CleanInstance);
 
     // Snapshot/restore (roadmap goal 4 §E). All fields are value types — a clone is
     // a flat field-copy with no aliasing back into the live combat state.

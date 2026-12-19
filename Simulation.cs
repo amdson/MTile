@@ -60,6 +60,9 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
     private Func<EntityId, PhysicsBody> _resolveBody;
     private Action<EntityId>            _onGrabHeld;
     private Action<EntityId>            _onThrown;
+    private Func<int, int, bool>        _isCellOccupiedByBody;
+    private Func<int, int, bool>        _isCellOccupiedByPlant;
+    private static readonly Polygon     _cellBox = Polygon.CreateRectangle(Chunk.TileSize, Chunk.TileSize);
     // Cached chunk coordinates for endless terrain streaming so stationary players
     // skip the (2*rx+1)*(2*ry+1) dictionary scan every step. Invalidated on Restore.
     private readonly List<Point> _lastStreamChunk = new();
@@ -157,9 +160,10 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
     public Vector2 RespawnPoint { get => _playerSpawn; set => _playerSpawn = value; }
 
     // Secondary PlayerCharacters: full hittables whose Controllers are never fed
-    // hardware input (real input drives _player only). See Game1.AddSecondaryPlayer
-    // history / SimRunner.RunMulti for the rationale.
+    // hardware input (real input drives _player only). Each secondary keeps its own
+    // respawn point in _secondarySpawns (lockstep with _secondaryPlayers).
     private readonly List<(PlayerCharacter Player, Controller Ctrl)> _secondaryPlayers = new();
+    private readonly List<Vector2>                                   _secondarySpawns  = new();
 
     // Stage-owned scene props: per-frame tickers (moving platforms) and the platform
     // shapes themselves. Populate fills these; Step ticks every callback; the chunk
@@ -198,6 +202,36 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         _resolveBody     = ResolveBody;
         _onGrabHeld      = id => { if (ResolveHittable(id) is PlayerCharacter pc) pc.Combat.MarkGrabbed(pc.Frame); };
         _onThrown        = id => { if (ResolveHittable(id) is PlayerCharacter pc) pc.Combat.RegisterThrown(pc.Frame, FixedDt); };
+        _isCellOccupiedByBody  = IsCellOccupiedByBody;
+        _isCellOccupiedByPlant = IsCellOccupiedByPlant;
+    }
+
+    private bool IsCellOccupiedByPlant(int gtx, int gty)
+    {
+        foreach (var r in _world.Query<EntityRef>())
+            if (r.Component1.Obj is PlantEntity p && !p.IsDead && !p.Spent && p.CellX == gtx && p.CellY == gty)
+                return true;
+        return false;
+    }
+
+    // True when any solid-colliding physical body overlaps cell (gtx, gty). Used by
+    // LivingRootOverlay.Tick so regrowing terrain waits while a player or enemy is inside
+    // the pocket instead of committing Solid over them.
+    private bool IsCellOccupiedByBody(int gtx, int gty)
+    {
+        float half = Chunk.TileSize * 0.5f;
+        var center = new Vector2(gtx * Chunk.TileSize + half, gty * Chunk.TileSize + half);
+        float left = center.X - half, right = center.X + half;
+        float top  = center.Y - half, bottom = center.Y + half;
+        foreach (var r in _world.Query<PhysicsBodyComponent>())
+        {
+            var b = r.Component1.Body;
+            if (b.IgnoreTiles) continue;
+            var bb = b.Polygon.GetBoundingBox(b.Position);
+            if (bb.Right <= left || bb.Left >= right || bb.Bottom <= top || bb.Top >= bottom) continue;
+            if (Collision.Check(b.Polygon, b.Position, 0f, _cellBox, center, 0f).Intersects) return true;
+        }
+        return false;
     }
 
     // Register a player/entity in the World: mint its id, stamp it on the object, and
@@ -536,15 +570,7 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         Versus = stage.Versus && !stage.Coop;
         _combat.Coop = Coop;
         VoidY = stage.VoidY ?? float.PositiveInfinity;
-        _playerSpawn = stage.PlayerSpawn;
-        // Endless levels have no authored ground to aim a spawn at — the surface under
-        // any given X is whatever the noise says. Drop the stage's spawn onto that
-        // surface (keeping its X) rather than leaving it buried in a hillside or
-        // hanging a thousand tiles over a valley. Respawn reuses the corrected point.
-        if (_chunks.Generator is WorldGenerator gen)
-            _playerSpawn = new Vector2(
-                _playerSpawn.X,
-                (gen.SurfaceY((int)MathF.Floor(_playerSpawn.X / Chunk.TileSize)) * Chunk.TileSize) - SpawnClearancePx);
+        _playerSpawn = ResolveEndlessSpawn(stage.PlayerSpawn);
 
         MarkWorldStores();
         _player = new PlayerCharacter(_playerSpawn) { HitIds = _hitIds, CombatSystem = _combat };
@@ -554,7 +580,7 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         if (config.SpawnSecondPlayer && !stage.Solo)
         {
             var offset = new Vector2(config.SecondPlayerOffsetX, config.SecondPlayerOffsetY);
-            _secondSpawn = stage.SecondSpawn ?? (_playerSpawn + offset);
+            _secondSpawn = ResolveEndlessSpawn(stage.SecondSpawn ?? (_playerSpawn + offset));
             AddSecondaryPlayer(_secondSpawn);
         }
 
@@ -572,8 +598,42 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         // neighbourhood before frame 0 — otherwise the opening step runs against empty
         // air and everyone falls through the world.
         StreamTerrain();
+        // Bounded TerrainConfig stages have empty unloaded space outside their Extents box.
+        // Without an explicit VoidY, falling past the lowest loaded chunk would be an
+        // endless soft-lock; install a default kill plane 16 tiles below the lowest chunk.
+        if (stage.VoidY == null && stage.Terrain == null && _chunks.Generator == null)
+        {
+            int maxChunkY = int.MinValue;
+            foreach (var c in _chunks)
+                if (c.ChunkPos.Y > maxChunkY) maxChunkY = c.ChunkPos.Y;
+            if (maxChunkY != int.MinValue)
+                VoidY = (maxChunkY + 1) * Chunk.Size * Chunk.TileSize + 16 * Chunk.TileSize;
+        }
+        // Lift initial stage spawns if terrain/offset happens to intersect solid rock, so
+        // frame-0 spawns obey the same safety guarantee as respawns.
+        _playerSpawn = FindSafeRespawn(_playerSpawn, _player.Body);
+        _player.Body.Position = _playerSpawn;
+        for (int i = 0; i < _secondaryPlayers.Count; i++)
+        {
+            var p = _secondaryPlayers[i].Player;
+            var safe = FindSafeRespawn(_secondarySpawns[i], p.Body);
+            _secondarySpawns[i] = safe;
+            if (i == 0) _secondSpawn = safe;
+            p.Body.Position = safe;
+        }
         // As above: fold the loaded (and stage-populated) grid into the fingerprint once.
         _chunks.RecomputeTerrainHash();
+    }
+
+    // Endless levels have no authored ground to aim a spawn at — the surface under
+    // any given X is whatever the noise says. Drop any spawn onto that surface
+    // (keeping its X) rather than leaving P1 or P2 buried in a hillside.
+    private Vector2 ResolveEndlessSpawn(Vector2 raw)
+    {
+        if (_chunks.Generator is not WorldGenerator gen) return raw;
+        return new Vector2(
+            raw.X,
+            (gen.SurfaceY((int)MathF.Floor(raw.X / Chunk.TileSize)) * Chunk.TileSize) - SpawnClearancePx);
     }
 
     // How far above the generated surface an endless level's spawn point sits, in px.
@@ -656,6 +716,8 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         };
         RegisterPlayer(player);
         _secondaryPlayers.Add((player, ctrl));
+        _secondarySpawns.Add(spawn);
+        if (_secondarySpawns.Count == 1) _secondSpawn = spawn;
         return (player, ctrl);
     }
 
@@ -697,7 +759,9 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         // of the clock (snapshot-safe — see _elapsed).
         foreach (var tick in _stageTickers) tick(_elapsed);
 
-        _chunks.TickSprouts(dt);
+        _chunks.TickSprouts(dt,
+            _chunks.LivingRoots.BrokenCount > 0 ? _isCellOccupiedByBody : null,
+            _chunks.Thorns.PatchCount > 0 ? _isCellOccupiedByPlant : null);
 
         // Combat frame phases: clear registries → publish hurtboxes → player update
         // (publishes hitboxes + force fields) → entity AI → CombatSystem.Apply →
@@ -749,42 +813,11 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
             onThrown:   _onThrown,
             coop: Coop, gravity: Gravity);
 
-        // The void: falling past the stage's kill plane is a KO, taken by the respawn
-        // code right below (same events, same death count as a combat kill).
-        if (_player.Body.Position.Y > VoidY) _player.Health = 0f;
-        foreach (var (p, _) in _secondaryPlayers)
-            if (p.Body.Position.Y > VoidY) p.Health = 0f;
-
-        // Player respawn on death — line-search straight upward from default spawn if
-        // blocks have been placed/regenerated there so players never spawn inside terrain.
+        // Combat / void KO & respawn before physics so a player killed in combat does not
+        // coast through StepSwept as a corpse (and starts with spawn protection before
+        // post-sweep hazards run). Match scoring decides once after ALL damage channels.
         bool scoring = MatchActive && _result == MatchResult.Running;
-        if (!_player.IsAlive)
-        {
-            var koPos = _player.Body.Position;
-            OnPlayerKo?.Invoke(0, koPos);
-            _player.Respawn(FindSafeRespawn(_playerSpawn, _player.Body));
-            _playerDeaths++;
-            if (scoring) _kosP2++;
-            OnPlayerRespawn?.Invoke(0, _player.Body.Position);
-        }
-        // Co-op: a dead partner comes back too, beside the checkpoint so the two don't
-        // overlap. Otherwise a dead secondary comes back at its own start. (It used to
-        // "stay dead" outside Versus, but nothing removed it, so a bot opponent kept
-        // fighting on negative HP.)
-        for (int i = 0; i < _secondaryPlayers.Count; i++)
-        {
-            var p = _secondaryPlayers[i].Player;
-            if (!p.IsAlive)
-            {
-                var koPos = p.Body.Position;
-                OnPlayerKo?.Invoke(i + 1, koPos);
-                p.Respawn(FindSafeRespawn(Coop ? CoopRespawnSpot() : _secondSpawn, p.Body));
-                _playerDeaths++;
-                if (scoring && i == 0) _kosP1++;
-                OnPlayerRespawn?.Invoke(i + 1, p.Body.Position);
-            }
-        }
-        if (scoring) DecideMatch();
+        ProcessPlayerKOs(scoring);
 
         // Entity gravity-scale opt-out, applied right before uniform gravity integrates.
         // Fresh query so entities spawned this frame are included (as before).
@@ -804,12 +837,15 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         LaunchSystem.StepSwept(_bodyScratch, _chunks, dt, Gravity);
 
         // Spike contact damage: after the sweep, so contacts are where bodies came to
-        // rest and the impact speed is the pre-sweep approach (CapturePreStep). Before
-        // the charged-break drain and the dead sweep, so an entity spiked to death is
-        // swept this same frame.
-        _spikes.Apply(_chunks, _hurtboxes, _resolveHittable, _resolveBody, _hitIds, _frame);
+        // rest and the impact speed is the pre-sweep approach (CapturePreStep).
+        _spikes.Apply(_chunks, _hurtboxes, _resolveHittable, _resolveBody, _hitIds, _frame, Coop);
         // Crystal waves: same slot and reasoning as the spikes above.
         _crystals.Apply(_chunks, _hurtboxes, _resolveHittable, _resolveBody, _hitIds, Coop);
+
+        // Second KO/respawn pass after post-sweep hazards (spikes, crystals, post-sweep void)
+        // so no player ever ends a Step dead and limit-frame hazard KOs are scored cleanly.
+        ProcessPlayerKOs(scoring);
+        if (scoring) DecideMatch();
 
         // Lava burn on non-rooted live physical entities (matches player lava burn cadence).
         foreach (var r in _world.Query<EntityRef>())
@@ -861,6 +897,39 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
             foreach (var e in _entityScratch) _world.Destroy(e.Id);
             _entitiesDirty = true;
             _bodiesDirty   = true;
+        }
+    }
+
+    // Apply void kill plane and respawn any dead players immediately inside the Step.
+    // PlayerDeaths tracks the primary player only (per its contract and stage reset tickers).
+    private void ProcessPlayerKOs(bool scoring)
+    {
+        if (_player.Body.Position.Y > VoidY) _player.Health = 0f;
+        foreach (var (p, _) in _secondaryPlayers)
+            if (p.Body.Position.Y > VoidY) p.Health = 0f;
+
+        if (!_player.IsAlive)
+        {
+            var koPos = _player.Body.Position;
+            OnPlayerKo?.Invoke(0, koPos);
+            _player.Respawn(FindSafeRespawn(_playerSpawn, _player.Body));
+            _playerDeaths++;
+            if (scoring) _kosP2++;
+            OnPlayerRespawn?.Invoke(0, _player.Body.Position);
+        }
+
+        for (int i = 0; i < _secondaryPlayers.Count; i++)
+        {
+            var p = _secondaryPlayers[i].Player;
+            if (!p.IsAlive)
+            {
+                var koPos = p.Body.Position;
+                OnPlayerKo?.Invoke(i + 1, koPos);
+                var baseSpawn = Coop ? CoopRespawnSpot() : _secondarySpawns[i];
+                p.Respawn(FindSafeRespawn(baseSpawn, p.Body));
+                if (scoring && i == 0) _kosP1++;
+                OnPlayerRespawn?.Invoke(i + 1, p.Body.Position);
+            }
         }
     }
 

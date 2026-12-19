@@ -103,7 +103,7 @@ public static partial class Stages
         Register(new Stage {
             Name          = "arena",
             TerrainConfig = "arena.json",
-            PlayerSpawn   = new Vector2(64f, 0f),
+            PlayerSpawn   = AtTile(4f, 6f, -30f),
             Populate      = PopulateArena,
         });
 
@@ -130,6 +130,7 @@ public static partial class Stages
             Name          = "training",
             TerrainConfig = "training.json",
             PlayerSpawn   = TrainingPlayerSpawn,
+            VoidY         = 320f,
             Populate      = PopulateTraining,
         });
 
@@ -310,7 +311,7 @@ public static partial class Stages
         Register(new Stage {
             Name          = "gym",
             TerrainConfig = "gym.json",
-            PlayerSpawn   = new Vector2(8f, 100f),
+            PlayerSpawn   = AtTile(1.5f, 8f, -30f),
             Populate      = _ => { },
         });
 
@@ -324,13 +325,14 @@ public static partial class Stages
         Register(new Stage {
             Name          = "stairs",
             TerrainConfig = "stairs.json",
-            // Feet land on the approach floor (top at 13*11 = 143 px).
-            PlayerSpawn   = new Vector2(33f, 113f),
+            // Feet land on the approach floor (top at tile y 13, flat cols 0..7).
+            PlayerSpawn   = AtTile(3f, 13f, -30f),
+            SecondSpawn   = AtTile(6f, 13f, -30f),
             Populate      = _ => { },
         });
 
         // ─── gauntlet ─────────────────────────────────────────────────────────
-        // Left-to-right combat run: eight authored chunks (world x 0..2048)
+        // Left-to-right combat run: eight authored chunks (tile x 0..127)
         // strung as gallery → terraces → tunnel → chamber, each section built
         // around one of the three gauntlet enemies and the last mixing all
         // three. See Levels/gauntlet.json for the terrain and PopulateGauntlet
@@ -338,7 +340,7 @@ public static partial class Stages
         Register(new Stage {
             Name          = "gauntlet",
             TerrainConfig = "gauntlet.json",
-            PlayerSpawn   = new Vector2(40f, 150f),
+            PlayerSpawn   = AtTile(3.5f, 12f, -24f),
             Populate      = PopulateGauntlet,
         });
 
@@ -434,7 +436,7 @@ public static partial class Stages
         Register(new Stage {
             Name          = "hill",
             TerrainConfig = "hill.json",
-            PlayerSpawn   = new Vector2(-400f, 150f),
+            PlayerSpawn   = AtTile(-30f, 13f, -30f),
             Populate      = PopulateHill,
         });
 
@@ -573,39 +575,38 @@ public static partial class Stages
         g.SpawnEntity(EntityFactory.Stalker(new Vector2(180f, -200f)));
     }
 
+    // Tile-grid position helper: world coords from (col, row) in Chunk.TileSize units plus
+    // an optional pixel vertical offset (e.g. body radius above a floor row or below a ceiling).
+    private static Vector2 AtTile(float col, float row, float dyPx = 0f)
+        => new(col * Chunk.TileSize, row * Chunk.TileSize + dyPx);
+
     private static void PopulateArena(Simulation g)
     {
-        // Floor at world y ≈ 96 (tile y=6); player spawn (64,0) is mid-arena and
-        // drops cleanly to the floor. Walls at world x ≈ -192 and 320, ceiling at
-        // y ≈ -160. See arena.json for the exact rules.
-        const float floorTopY = 6 * Chunk.TileSize;          // arena floor surface (tile y = 6)
-        const float floorY = floorTopY - Chunk.TileSize;     // body-center y when standing on the floor
-        g.SpawnEntity(EntityFactory.Stalker(new Vector2(-100f, floorY)));
-        g.SpawnEntity(EntityFactory.Stalker(new Vector2(  64f, floorY)));
-        g.SpawnEntity(EntityFactory.Stalker(new Vector2( 220f, floorY)));
+        // Bounded room (Levels/arena.json): floor at tile y = 6, walls at x <= -12 and
+        // x >= 20, ceiling at y <= -10 (open interior x ∈ [-11..19], y ∈ [-9..5]).
+        g.SpawnEntity(EntityFactory.Stalker(AtTile(-6f,  6f, -Chunk.TileSize)));
+        g.SpawnEntity(EntityFactory.Stalker(AtTile( 4f,  6f, -Chunk.TileSize)));
+        g.SpawnEntity(EntityFactory.Stalker(AtTile(14f,  6f, -Chunk.TileSize)));
 
         // Ammo. Coral floating balls the player can slash into stalkers for big
         // chip damage; the impact system will dent the walls if they ricochet hard.
-        g.SpawnEntity(EntityFactory.FloatingBall(new Vector2(-80f, -40f)));
-        g.SpawnEntity(EntityFactory.FloatingBall(new Vector2(150f, -40f)));
+        g.SpawnEntity(EntityFactory.FloatingBall(AtTile(-5f,  -2.5f)));
+        g.SpawnEntity(EntityFactory.FloatingBall(AtTile( 9.5f, -2.5f)));
 
-        // A pair of turrets perched up on the ceiling corners of the arena —
-        // visibly charge, then snipe across the room. Forces the player to
-        // either dodge their line of fire or close in and slash them down.
-        g.SpawnEntity(EntityFactory.Turret(new Vector2(-160f, -140f)));
-        g.SpawnEntity(EntityFactory.Turret(new Vector2( 280f, -140f)));
+        // A pair of turrets perched inside the upper corners below the ceiling (y = -9).
+        g.SpawnEntity(EntityFactory.Turret(AtTile(-9.5f, -9f, 14f)));
+        g.SpawnEntity(EntityFactory.Turret(AtTile(18.0f, -9f, 14f)));
     }
 
-    // Shared between the stage registration and the void-respawn ticker below.
-    private static readonly Vector2 TrainingPlayerSpawn = new(-120f, 60f);
+    // Plateau floor at tile y = 6 (x ∈ [-18, 18]).
+    private static readonly Vector2 TrainingPlayerSpawn = AtTile(-8f, 6f, -24f);
 
     private static void PopulateTraining(Simulation g)
     {
-        // Plateau: solid for tile x ∈ [-18, 18], top at tile y = 6 (world y = 96).
+        // Plateau: solid for tile x ∈ [-18, 18], top at tile y = 6.
         // Dummy home is the plateau center, body resting on the floor.
-        var home = new Vector2(8f, 75f);
+        var home = AtTile(0.5f, 6f, -24f);
         const float MaxDrift = 150f;   // px from home before the dummy auto-resets
-        const float VoidY    = 320f;   // below the plateau face — somebody fell off
 
         var (dummy, ctrl) = g.AddSecondaryPlayer(home);
 
@@ -613,8 +614,7 @@ public static partial class Stages
         // its spawn point, five tiles above the plateau floor (floor top at tile
         // y = 6). Off to the player-spawn side so the rally has open air away
         // from the dummy's attack cycle.
-        const float floorTopY = 6 * Chunk.TileSize;
-        g.SpawnEntity(EntityFactory.Practice(new Vector2(-60f, floorTopY - 5 * Chunk.TileSize)));
+        g.SpawnEntity(EntityFactory.Practice(AtTile(-4f, 1f)));
 
         // Dummy attack script, driven as a pure function of the sim clock + sim
         // state (positions, facing) — deterministic and rollback-safe for the same
@@ -631,13 +631,11 @@ public static partial class Stages
         g.AddTicker(t =>
         {
             // Auto-reset: killed, knocked off the plateau, or otherwise displaced.
+            // Void falls for all players (P1, config P2, dummy) go through Stage.VoidY.
             if (!dummy.IsAlive || Vector2.Distance(dummy.Body.Position, home) > MaxDrift)
                 dummy.Respawn(home);
 
-            // The void has no floor — give the primary player a respawn too.
             var hero = g.Player;
-            if (hero.Body.Position.Y > VoidY)
-                hero.Respawn(TrainingPlayerSpawn);
 
             int frame = (int)MathF.Round(t / Simulation.FixedDt);
             int cf        = frame % CycleFrames;
@@ -871,60 +869,40 @@ public static partial class Stages
             g.SpawnEntity(EnemyFactory.Create(EntityKind.Aspid, p));
     }
 
-    // Gauntlet encounter layout. Positions are given in world pixels and derived
-    // from the chunk grid: chunk cx spans world x [256·cx, 256·cx+255], and every
-    // gauntlet chunk shares a floor whose top surface is tile y 12 → world y 192.
-    // A body resting on a surface sits one radius above it, which is where the
-    // "surface − radius" figures below come from.
-    //
-    // The run is paced as three teaching sections plus a test:
-    //   x    0.. 512  gallery   — one Bastion, two consumable pillars
-    //   x  768..1279  terraces  — three Pouncers on stacked platforms
-    //   x 1280..1791  tunnel    — Latchers on a ceiling, then a pinch point
-    //   x 1792..2047  chamber   — one of each, in a walled room
+    // Gauntlet encounter layout in tile coordinates (eight chunks, tile x 0..127;
+    // every chunk shares a floor whose top surface is tile row 12).
+    //   cx 0..2  (tile x   0.. 47) gallery   — one Bastion, two consumable pillars
+    //   cx 3..4  (tile x  48.. 79) terraces  — three Pouncers on stacked platforms
+    //   cx 5..6  (tile x  80..111) tunnel    — Latchers on a ceiling, then a pinch point
+    //   cx 7     (tile x 112..127) chamber   — one of each, in a walled room
     private static void PopulateGauntlet(Simulation g)
     {
-        const float FloorTop   = 12 * Chunk.TileSize;   // 192 — shared across all eight chunks
-        const float FloorStand = FloorTop - 11f;        // body centre for a radius-11 enemy
-
         // ── Gallery (cx 1-2) ────────────────────────────────────────────────
-        // The Bastion perches on the cx=2 platform (top surface tile y 8 → 128)
-        // and fires back down the open lane. Its own MinRange (70px) is the
-        // player's escape hatch: get under the perch and it cannot charge.
-        g.SpawnEntity(EnemyFactory.Create(EntityKind.Bastion, new Vector2(700f, 128f - 14f)));
+        // Bastion perches on the cx=2 platform (tile x 41..47, top row 8).
+        g.SpawnEntity(EntityFactory.CreateEnemy(EntityKind.Bastion, AtTile(44.5f, 8f, -14f)));
 
         // ── Terraces (cx 3-4) ───────────────────────────────────────────────
-        // Three Pouncers seeded at three heights. The top one has the longest
-        // fall, so it hits hardest — the slam scales on impact speed — which
-        // makes "which one is above me" the question the section asks.
-        g.SpawnEntity(EnemyFactory.Create(EntityKind.Pouncer, new Vector2( 820f,  80f - 11f)));  // cx3 upper terrace
-        g.SpawnEntity(EnemyFactory.Create(EntityKind.Pouncer, new Vector2( 990f, 128f - 11f)));  // cx3 lower terrace
-        g.SpawnEntity(EnemyFactory.Create(EntityKind.Pouncer, new Vector2(1090f,  96f - 11f)));  // cx4 terrace
+        g.SpawnEntity(EntityFactory.CreateEnemy(EntityKind.Pouncer, AtTile(51.5f, 5f, -11f)));  // cx3 upper terrace
+        g.SpawnEntity(EntityFactory.CreateEnemy(EntityKind.Pouncer, AtTile(62.0f, 8f, -11f)));  // cx3 lower terrace
+        g.SpawnEntity(EntityFactory.CreateEnemy(EntityKind.Pouncer, AtTile(68.0f, 6f, -11f)));  // cx4 terrace
 
         // ── Tunnel (cx 5-6) ─────────────────────────────────────────────────
-        // Spawned just under the corridor ceiling (underside at tile y 7 → 112)
-        // so they latch on frame one rather than falling to the floor first and
-        // having to climb back up — the section only reads correctly if the
-        // player meets them overhead.
-        g.SpawnEntity(EnemyFactory.Create(EntityKind.Latcher, new Vector2(1400f, 112f + 11f)));
-        g.SpawnEntity(EnemyFactory.Create(EntityKind.Latcher, new Vector2(1560f, 112f + 11f)));
-        // Floor-level crawler by the pinch point, so the player is pincered
-        // between an overhead lash and a ground-level one at the tightest spot.
-        g.SpawnEntity(EnemyFactory.Create(EntityKind.Latcher, new Vector2(1700f, FloorTop - 10f)));
+        // Spawned just under the corridor ceiling (underside at row 7) so they latch on frame 1.
+        g.SpawnEntity(EntityFactory.CreateEnemy(EntityKind.Latcher, AtTile( 87.5f,  7f,  11f)));
+        g.SpawnEntity(EntityFactory.CreateEnemy(EntityKind.Latcher, AtTile( 97.5f,  7f,  11f)));
+        // Floor-level crawler by the pinch point.
+        g.SpawnEntity(EntityFactory.CreateEnemy(EntityKind.Latcher, AtTile(106.25f, 12f, -10f)));
 
         // ── Final chamber (cx 7) ────────────────────────────────────────────
-        // One of each, with the Bastion on the elevated platform (tile y 7 →
-        // 112) covering the room. The cover stub at world x ≈ 1880 is the only
-        // thing between the tunnel mouth and its firing line.
-        g.SpawnEntity(EnemyFactory.Create(EntityKind.Bastion, new Vector2(1990f, 112f - 14f)));
-        g.SpawnEntity(EnemyFactory.Create(EntityKind.Pouncer, new Vector2(1860f, FloorStand)));
-        g.SpawnEntity(EnemyFactory.Create(EntityKind.Latcher, new Vector2(1930f, FloorTop - 10f)));
+        // Bastion on elevated platform (tile x 122..126, top row 7); cover stub at tile x 117.
+        g.SpawnEntity(EntityFactory.CreateEnemy(EntityKind.Bastion, AtTile(124.5f,  7f, -14f)));
+        g.SpawnEntity(EntityFactory.CreateEnemy(EntityKind.Pouncer, AtTile(119.0f, 12f, -11f)));
+        g.SpawnEntity(EntityFactory.CreateEnemy(EntityKind.Latcher, AtTile(121.5f, 12f, -10f)));
 
-        // Ammo. Same idea as the arena/plain stages — weightless balls the
-        // player can slash into an emplacement that otherwise ignores knockback.
-        g.SpawnEntity(EntityFactory.FloatingBall(new Vector2(300f, 150f)));
-        g.SpawnEntity(EntityFactory.FloatingBall(new Vector2(1150f, 150f)));
-        g.SpawnEntity(EntityFactory.FloatingBall(new Vector2(1850f, 150f)));
+        // Ammo: weightless balls in open air above the floor (row 12).
+        g.SpawnEntity(EntityFactory.FloatingBall(AtTile( 18.5f, 9.5f)));
+        g.SpawnEntity(EntityFactory.FloatingBall(AtTile( 72.0f, 8.5f)));
+        g.SpawnEntity(EntityFactory.FloatingBall(AtTile(119.5f, 9.5f)));
     }
 
     // Zeus on the spire. The statue's position has to be exact rather than

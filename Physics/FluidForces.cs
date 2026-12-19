@@ -135,8 +135,15 @@ public static class FluidForces
                 if (b.FluidResponse is FluidResponse.Character or FluidResponse.Standard
                     && b.Velocity.Y > EntryCushionSpeed)
                 {
-                    float nextBottom = b.Bounds.Bottom + b.Velocity.Y * dt;
-                    if (chunks.HasFluidAt(b.Position.X, nextBottom))
+                    float startBottom = b.Bounds.Bottom;
+                    float nextBottom  = startBottom + b.Velocity.Y * dt;
+                    float step        = Chunk.TileSize * 0.5f;
+                    bool hitsFluid    = false;
+                    for (float y = startBottom + step; y < nextBottom; y += step)
+                    {
+                        if (chunks.HasFluidAt(b.Position.X, y)) { hitsFluid = true; break; }
+                    }
+                    if (hitsFluid || chunks.HasFluidAt(b.Position.X, nextBottom))
                         b.Velocity.Y = MathF.Min(b.Velocity.Y, EntryCushionCap);
                 }
                 continue;
@@ -165,12 +172,13 @@ public static class FluidForces
             b.Velocity /= denom;
 
             // Fall cushioning inside water: scrub excess plunge speed rapidly so landing on
-            // a shallow pool bed never bills crush damage.
+            // a shallow pool bed never bills crush damage. Also cap immediately if this step
+            // would exit the bottom of a shallow puddle (e.g. barely-entered 1-tile pool).
             if (!isProj && b.Velocity.Y > EntryCushionSpeed)
             {
                 float excess = b.Velocity.Y - EntryCushionSpeed;
                 b.Velocity.Y = EntryCushionSpeed + excess * MathF.Max(0f, 1f - 18f * s.Submersion * dt);
-                if (s.Submersion >= 0.25f)
+                if (s.Submersion >= 0.25f || !chunks.HasFluidAt(b.Position.X, b.Bounds.Bottom + b.Velocity.Y * dt))
                     b.Velocity.Y = MathF.Min(b.Velocity.Y, EntryCushionCap);
             }
         }

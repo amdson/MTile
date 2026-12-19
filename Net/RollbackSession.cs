@@ -285,10 +285,12 @@ public sealed class RollbackSession
                     if (frame < _frame + BufferLen)
                         _remote.Set(frame, pkt.Inputs[i], imputed: false);
                 }
-                else if (frame > _frame - BufferLen)
+                else if (frame > _confirmedThrough && frame > _frame - BufferLen)
                 {
-                    // Already simulated. If we'd predicted it (or never had it) and the
-                    // real value differs, that frame must be re-simulated.
+                    // Already simulated, not yet confirmed. If we'd predicted it (or never
+                    // had it) and the real value differs, that frame must be re-simulated.
+                    // Frames <= _confirmedThrough are already confirmed and their snapshots /
+                    // terrain journal history may already have been trimmed.
                     bool had = _remote.TryGet(frame, out var slot);
                     if (!had || !InputCompare.Equal(slot.Input, pkt.Inputs[i]))
                         rollbackTo = Math.Min(rollbackTo, frame);

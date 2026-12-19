@@ -1,0 +1,3 @@
+I'd like to allow for movement between stages through entryways. They should be very simply interactable. They should look like a background layer, similar to the tile background that already exist e.g. underground, and should be configurable to use arbitrary graphics. The ones I have in mind now would look like doors, cave openings, tunnels, etc. On walking over, a configurable outline should light up subtly. If the player presses up while in front of one, they should be transported into the entryway, and to another entryway in an arbitrary stage. Supporting entryways will require prior support for loading and switching between stages. 
+
+Start: a rudimentary dwelling in the woods. peaceful. lots of trees, a hole in a hill

@@ -67,10 +67,14 @@ public sealed class SpikeContactSystem
         return ContactDamage + (MaxImpactDamage - ContactDamage) * t;
     }
 
-    // Does a spike placed by `spikeTeam` hurt a body on `team`? A pure team test: every
-    // other team, never the placer's own. (Co-op players who shouldn't hurt each other
-    // share a team.)
-    public static bool Opposes(int spikeTeam, int team) => spikeTeam != team;
+    // Does a spike placed by `spikeTeam` hurt a body on `team`? Every other team, never the
+    // placer's own — and in co-op, players never hurt each other (matching CombatSystem and
+    // CrystalContactSystem).
+    public static bool Opposes(int spikeTeam, int team, bool coop = false)
+    {
+        if (coop && Teams.IsPlayer(spikeTeam) && Teams.IsPlayer(team)) return false;
+        return spikeTeam != team;
+    }
 
     // Record every body's velocity before the physics sweep zeroes the normal component
     // of whatever it hits. Called by Simulation immediately before StepSwept.
@@ -85,7 +89,7 @@ public sealed class SpikeContactSystem
     // deterministic. Returns the number of ticks landed (tests/diagnostics).
     public int Apply(ChunkMap chunks, HurtboxWorld hurtboxes,
                      Func<EntityId, IHittable> resolve, Func<EntityId, PhysicsBody> bodyOf,
-                     HitIdAllocator hitIds, int frame)
+                     HitIdAllocator hitIds, int frame, bool coop = false)
     {
         int cooldownFrames = SimFrames.FromSeconds(CooldownSeconds, Simulation.FixedDt);
         int landed = 0;
@@ -100,6 +104,10 @@ public sealed class SpikeContactSystem
             var target = resolve(hb.Target);
             var body   = bodyOf(hb.Target);
             if (target == null || body == null || body.IgnoreTiles) continue;
+            // Re-check live vitality and spawn protection: hurtboxes were published at
+            // frame start, before mid-step combat KOs and respawns.
+            if (target is PlayerCharacter liveP && (!liveP.IsAlive || liveP.IsSpawnProtected)) continue;
+            if (target is Entity liveE && liveE.IsDead) continue;
             int team = target switch
             {
                 PlayerCharacter p => p.Team,
@@ -110,7 +118,7 @@ public sealed class SpikeContactSystem
             // A grounded player's torso hovers over the floor it stands on (the stand fold
             // never physically touches it) — its feet reach FootReach below the AABB.
             float footReach = target is PlayerCharacter pc && pc.IsGrounded ? FootReach : 0f;
-            if (!FindContact(chunks, body, footReach, team, out var normal, out int spikeTeam)) continue;
+            if (!FindContact(chunks, body, footReach, team, coop, out var normal, out int spikeTeam)) continue;
 
             _preStepVelocity.TryGetValue(body, out var vin);
             float speed  = MathF.Max(0f, -Vector2.Dot(vin, normal));
@@ -133,7 +141,7 @@ public sealed class SpikeContactSystem
     // The worst (most-opposing-approach) armed, opposing spike cell the body overlaps.
     // Its normal points away from the solid block the spike clings to — up off a floor,
     // out of a wall — which is the direction a spike shoves.
-    private bool FindContact(ChunkMap chunks, PhysicsBody body, float footReach, int team,
+    private bool FindContact(ChunkMap chunks, PhysicsBody body, float footReach, int team, bool coop,
                              out Vector2 normal, out int spikeTeam)
     {
         normal = default; spikeTeam = 0;
@@ -153,7 +161,7 @@ public sealed class SpikeContactSystem
         {
             if (!chunks.IsArmedSpike(gx, gy)) continue;
             int st = chunks.GetCellTeam(gx, gy);
-            if (!Opposes(st, team)) continue;
+            if (!Opposes(st, team, coop)) continue;
 
             // Away from the supporting face the body is on: of the solid 4-neighbours the
             // spike clings to, the one whose outward normal points most toward the body —

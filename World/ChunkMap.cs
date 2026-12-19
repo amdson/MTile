@@ -442,6 +442,9 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     }
 
     // Lazily materialize a chunk, journaling the creation so a restore can drop it.
+    // When a Generator is attached, run it right here so no write path (build request,
+    // spike, ghost promotion, editor write) can materialize an empty shell that blocks
+    // EnsureChunk from generating the endless world's terrain.
     private Chunk GetOrCreateChunk(Point pos)
     {
         if (TryGet(pos, out var c)) return c;
@@ -450,6 +453,14 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         _lastChunkPos = pos;
         _lastChunk = c;
         _journal.RecordChunkCreated(pos);
+        if (Generator != null)
+        {
+            Generator.Generate(c);
+            RecountChunk(c);
+            AddChunkCounts(c);
+            TerrainHash ^= ChunkHash(c);
+            WakeChunkFluids(c);
+        }
         return c;
     }
 
@@ -780,12 +791,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     public bool EnsureChunk(Point pos)
     {
         if (Generator == null || _dict.ContainsKey(pos)) return false;
-        var chunk = GetOrCreateChunk(pos);
-        Generator.Generate(chunk);
-        RecountChunk(chunk);
-        AddChunkCounts(chunk);
-        TerrainHash ^= ChunkHash(chunk);
-        WakeChunkFluids(chunk);
+        GetOrCreateChunk(pos);
         return true;
     }
 
@@ -1194,6 +1200,10 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
                 return deferred;
             }
             var chunk = GetOrCreateChunk(chunkPos);
+            // If GetOrCreateChunk just generated this chunk from an endless Generator,
+            // make sure the generated cell itself is still open before placing a sprout.
+            if (mid ? !chunk.Tiles[tx, ty].State.IsOpen() : ZCells(chunk, z)[tx, ty].State != TileState.Empty)
+                return null;
             var node = Graph.AddGrowing(chunkPos, tx, ty, gtx, gty,
                 anchor != null ? AllFaces : faces, LifetimeFor(wave, source), z);
             node.AnchorLayer = anchor;
@@ -1290,7 +1300,9 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         if (Graph.TryGet(gtx, gty, out _)) return false;
         if (SolidFaces(gtx, gty) == SproutFaces.None) return false;
         var (chunkPos, tx, ty) = GlobalCellToChunkLocal(gtx, gty);
-        WriteTile(GetOrCreateChunk(chunkPos), tx, ty, TileState.Spike, TileType.Spike, null,
+        var chunk = GetOrCreateChunk(chunkPos);
+        if (chunk.Tiles[tx, ty].State != TileState.Empty) return false;
+        WriteTile(chunk, tx, ty, TileState.Spike, TileType.Spike, null,
                   (byte)Math.Clamp(team, 0, Tile.MaxTeams - 1));
         SpikeSeeds.Set(gtx, gty, TerrainFrame);
         if (rooting) Rot.OnThornPlaced(gtx, gty, TerrainFrame);
@@ -1350,6 +1362,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
 
         var (chunkPos, tx, ty) = GlobalCellToChunkLocal(gtx, gty);
         var chunk = GetOrCreateChunk(chunkPos);
+        if (!chunk.Tiles[tx, ty].State.IsOpen()) return null;
         var node = Graph.AddGrowing(chunkPos, tx, ty, gtx, gty,
             faces, LifetimeFor(default, SproutSource.Paint));
         node.Type       = type;
@@ -1429,7 +1442,8 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // two sides would promote with one face and grow asymmetrically. Committing
     // the whole ring first means every ghost sees the same completed ring, which
     // is what makes the build expand as a symmetric shell.
-    public void TickSprouts(float dt)
+    public void TickSprouts(float dt, Func<int, int, bool> isCellOccupied = null,
+                            Func<int, int, bool> isThornCellBlocked = null)
     {
         // Foam decay runs unconditionally each frame — its lifecycle is
         // independent of sprout finalization. Do it first so a foam cell that
@@ -1445,7 +1459,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         SpikeSeeds.Tick(TerrainFrame);
         // ── Thorns ── each due patch requests one more spike (after the seed tick, so a
         // new thorn starts its own arming telegraph this frame).
-        Thorns.Tick(this, TerrainFrame);
+        Thorns.Tick(this, TerrainFrame, isThornCellBlocked);
         // Crystal wave front: pending crystals beside a grown one seed this frame.
         Crystals.Tick(this, TerrainFrame);
 
@@ -1457,7 +1471,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         // ── Thorn rot ── root, spread, eat (may break cells through DamageCell).
         Rot.Tick(this, TerrainFrame);
         // ── Living roots ── regenerate broken living-root blocks back to Solid.
-        LivingRoots.Tick(this, TerrainFrame);
+        LivingRoots.Tick(this, TerrainFrame, isCellOccupied);
         // ── Destructive rot overlay ── rapidly decay placed blocks touching rot-infested blocks.
         RotOverlay.Tick(this, TerrainFrame);
         // Bleed stale partial build mass so the table stays bounded (see TileMassField).
@@ -1770,6 +1784,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         // Lookup the cell's material type and thorn-infestation state so TileDamage can
         // compare accumulated damage against its effective max HP (-80% when infested).
         var type = GetCellType(gtx, gty);
+        if (TileTypes.IsUnbreakableWall(type)) return false;
         // ── Thorns ── a block with a thorn-patch spike on any face is reinforced. Every
         // tile damage source lands here, so none is exempt; hand-placed spikes aren't in
         // the patch table and don't reinforce.
@@ -1788,6 +1803,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         if (z == TileZLayer.Mid) return DamageCell(gtx, gty, amount, impactDir, impactIntensity);
         if (GetCellState(gtx, gty, z) != TileState.Solid) return false;
         var type = GetCellType(gtx, gty, z);
+        if (TileTypes.IsUnbreakableWall(type)) return false;
         if (!Damage.ApplyDamage(gtx, gty, z, amount, TileDamage.MaxHPFor(type))) return false;
         return BreakCellAtLayer(gtx, gty, z, impactDir, impactIntensity);
     }
@@ -1839,6 +1855,11 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             {
                 hit.Stopped = true;
                 hit.Capped  = true;
+                break;
+            }
+            if (TileTypes.IsUnbreakableWall(type))
+            {
+                hit.Stopped = true;
                 break;
             }
             float scale = z == TileZLayer.Mid && Thorns.Reinforces(gtx, gty) ? ThornPatches.ReinforceDamageScale : 1f;

@@ -144,7 +144,8 @@ public sealed class ThornPatches
 
     // Called once per TickSprouts. Each due patch makes one growth attempt, then waits
     // a full interval whatever the outcome (a capped or boxed-in patch retries later).
-    public void Tick(ChunkMap chunks, int now)
+    // `isCellBlocked` lets the sim keep thorns out of cells held by a live plant.
+    public void Tick(ChunkMap chunks, int now, Func<int, int, bool> isCellBlocked = null)
     {
         if (_patches.Count == 0) return;
         for (int i = 0; i < _patches.Count; i++)
@@ -155,7 +156,7 @@ public sealed class ThornPatches
             _patches[i] = p;
             if (p.CellCount >= MaxCellsPerPatch) continue;
             if (CellsOf(p.Team) >= MaxCellsPerTeam) continue;
-            if (!PickGrowthCell(chunks, p, out int gx, out int gy)) continue;
+            if (!PickGrowthCell(chunks, p, isCellBlocked, out int gx, out int gy)) continue;
             if (!chunks.TryRequestSpike(gx, gy, p.Team)) continue;
             _cells[(gx, gy)] = p.Id;
             p.CellCount++;
@@ -168,7 +169,8 @@ public sealed class ThornPatches
     // The open cell beside one of the patch's cells that touches solid, within MaxRadius
     // of the seed, minimising (Manhattan distance, squared distance, gty, gtx) from the
     // seed — a total order, so the pick is independent of dictionary iteration order.
-    private bool PickGrowthCell(ChunkMap chunks, in Patch p, out int bestX, out int bestY)
+    private bool PickGrowthCell(ChunkMap chunks, in Patch p, Func<int, int, bool> isCellBlocked,
+                                out int bestX, out int bestY)
     {
         bestX = bestY = 0;
         bool found = false;
@@ -184,6 +186,7 @@ public sealed class ThornPatches
                 if (man > MaxRadius) continue;
                 if (chunks.GetCellState(cx, cy) != TileState.Empty) continue;
                 if (chunks.Graph.TryGet(cx, cy, out _)) continue;
+                if (isCellBlocked != null && isCellBlocked(cx, cy)) continue;
                 if (!TouchesSolid(chunks, cx, cy)) continue;
                 // Pack the key: each component is small and non-negative after offsetting.
                 long key = ((long)man << 48) | ((long)(ox * ox + oy * oy) << 32)

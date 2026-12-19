@@ -114,9 +114,11 @@ public class HardenedBlockTests(ITestOutputHelper output)
                 "The same damage must not break hardened rock.");
         Assert.Equal(TileState.Solid, terrain.GetCellState(9, 3));
 
-        // It is *hard*, not invincible: pour in its full HP and it does go.
-        Assert.True(terrain.DamageCell(9, 3, hardHP),
-            "Hardened rock should still break once its (much larger) HP is actually paid.");
+        // Hardened rock is an unbreakable wall material (TileTypes.IsUnbreakableWall):
+        // even pouring in its full nominal HP leaves it solid.
+        Assert.False(terrain.DamageCell(9, 3, hardHP),
+            "Hardened rock is unbreakable and must survive even full nominal HP damage.");
+        Assert.Equal(TileState.Solid, terrain.GetCellState(9, 3));
     }
 
     // ── Placement ───────────────────────────────────────────────────────────────

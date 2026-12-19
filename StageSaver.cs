@@ -24,9 +24,9 @@ public static class StageSaver
     };
 
     // Material → ascii char for saved chunk rows; TerrainLoader.LoadChunkFromFile reads
-    // the same map back ('X' doubles as the legacy solid char, '~' is a water source).
+    // the same map back ('X' doubles as the legacy solid char, '~' water / '%' lava source).
     // Flowing/falling cells and sprouts are derived sim state, so they save as empty.
-    public static char TileChar(in Tile t) => !t.IsSolid ? (Fluid.IsSource(t.Fluid) ? '~' : '.') : MaterialChar(t.Type);
+    public static char TileChar(in Tile t) => !t.IsSolid ? (Fluid.IsSource(t.Fluid) ? (Fluid.IsLava(t.Fluid) ? '%' : '~') : '.') : MaterialChar(t.Type);
 
     // A -1 / +1 layer cell: its material, or '.' (a sprouting cell saves as empty too).
     public static char TileChar(in ZTile t) => t.IsSolid ? MaterialChar(t.Type) : '.';

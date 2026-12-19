@@ -132,6 +132,10 @@ public class TumbleState : MovementState
     // heavy hit doesn't read.
     public override AnimTag AnimationTag => AnimTag.Tumble;
 
+    // Compact mid-air tumbling silhouette, conservatively inside the body (tumble.json).
+    public override BoundingBox HurtboxBounds(PhysicsBody body, int facing, in MovementVars vars)
+        => FacingBox(body.Position, facing, -6.0f, 6.5f, -6.5f, 11.5f);
+
     // Airborne and helpless: stunned, or flying from a hit while its hitstun lasts. A
     // launch past its hitstun is NOT a tumble - the victim gets air control and jump
     // back even if still in flight (todo G: launch never blocks jump by itself).

@@ -240,25 +240,38 @@ public static class ImpactSpringField
                     if (!solid[i]) { next[i] = Vector2.Zero; continue; }
                     if (i == Centre) { next[i] = direction; continue; }
 
-                    Vector2 num = Vector2.Zero;
-                    float wsum = 0f;
+                    // Pair horizontally symmetric neighbours (W+E, NW+NE, SW+SE) and N+S so
+                    // horizontal reflection x ↦ -x gives bit-identical Jacobi updates.
+                    Vector2 sumW = Vector2.Zero, sumE = Vector2.Zero;
+                    Vector2 sumNW = Vector2.Zero, sumNE = Vector2.Zero;
+                    Vector2 sumSW = Vector2.Zero, sumSE = Vector2.Zero;
+                    Vector2 sumN = Vector2.Zero, sumS = Vector2.Zero;
+                    double wNW = 0, wNE = 0, wW = 0, wE = 0, wSW = 0, wSE = 0, wN = 0, wS = 0;
+
                     for (int k = 0; k < 8; k++)
                     {
                         int nx = lx + NeighbourDx[k];
                         int ny = ly + NeighbourDy[k];
                         float w = weight[k];
-                        if (nx < 0 || nx >= Span || ny < 0 || ny >= Span)
+                        bool oob = nx < 0 || nx >= Span || ny < 0 || ny >= Span;
+                        int j = oob ? -1 : ny * Span + nx;
+                        if (!oob && !solid[j]) continue;      // empty neighbour ⇒ no spring ⇒ free surface
+                        Vector2 term = oob ? Vector2.Zero : w * phi[j];
+                        switch (k)
                         {
-                            // Outside the window: assume solid, displacement zero.
-                            wsum += w;
-                            continue;
+                            case 0: wNW = w; sumNW = term; break;
+                            case 1: wN  = w; sumN  = term; break;
+                            case 2: wNE = w; sumNE = term; break;
+                            case 3: wW  = w; sumW  = term; break;
+                            case 4: wE  = w; sumE  = term; break;
+                            case 5: wSW = w; sumSW = term; break;
+                            case 6: wS  = w; sumS  = term; break;
+                            default: wSE = w; sumSE = term; break;
                         }
-                        int j = ny * Span + nx;
-                        if (!solid[j]) continue;      // empty neighbour ⇒ no spring ⇒ free surface
-                        wsum += w;
-                        num += w * phi[j];
                     }
-                    next[i] = wsum <= 0f ? Vector2.Zero : (Beta * num) / (1f + Beta * wsum);
+                    double wsum = (wN + wS) + ((wW + wE) + ((wNW + wNE) + (wSW + wSE)));
+                    Vector2 num = (sumN + sumS) + ((sumW + sumE) + ((sumNW + sumNE) + (sumSW + sumSE)));
+                    next[i] = wsum <= 0 ? Vector2.Zero : (Beta * num) / (float)(1.0 + Beta * wsum);
                 }
             }
             (phi, next) = (next, phi);
@@ -272,19 +285,22 @@ public static class ImpactSpringField
         // of the impact in springs that can never break anything and then refund it —
         // which showed up as craters that stayed small however hard you hit AND a body
         // that barely decelerated.
-        float groundE = 0f;
+        double groundE = 0.0;
         for (int ly = 0; ly < Span; ly++)
         {
-            for (int lx = 0; lx < Span; lx++)
+            int row = ly * Span;
+            int mid = Radius;
+            if (solid[row + mid]) groundE += 0.5 * phi[row + mid].LengthSquared();
+            for (int d = 1; d <= Radius; d++)
             {
-                int i = ly * Span + lx;
-                if (!solid[i]) continue;
-                groundE += 0.5f * phi[i].LengthSquared();
+                double pL = solid[row + mid - d] ? 0.5 * phi[row + mid - d].LengthSquared() : 0.0;
+                double pR = solid[row + mid + d] ? 0.5 * phi[row + mid + d].LengthSquared() : 0.0;
+                groundE += pL + pR;
             }
         }
         // Read the relaxed field as a distribution: cell i takes a share |phi_i|^2 of the
         // impact, and the shares sum to exactly the energy delivered.
-        float e1 = groundE;
+        float e1 = (float)groundE;
         if (e1 <= 1e-9f) return new Result(0f, false);
 
         // Exact rescale: energy is quadratic in the field, so s² = E / E1.
@@ -292,79 +308,113 @@ public static class ImpactSpringField
 
 
         // ---- share out, then spill the surplus -----------------------------------------
-        // A cell can only absorb the HP it actually has. Without somewhere for the excess
-        // to go it is handed straight back to the body, which at high speed means the
-        // crater saturates this window and every surplus joule turns into forward motion
-        // — the body drills instead of cratering. Energy that a cell cannot take should
-        // go into the material around it, so spill it once, proportionally, into whatever
-        // capacity the neighbourhood has left. One pass: bounded, order-independent, and
-        // it cannot cascade.
-        float surplus = 0f;
-        for (int i = 0; i < Cells; i++)
+        double surplusD = 0.0;
+        for (int ly = 0; ly < Span; ly++)
         {
-            if (!solid[i]) { energy[i] = 0f; continue; }
-            energy[i] = 0.5f * s2 * phi[i].LengthSquared();
-            // Yield is judged on the load OFFERED, before the cap to what the cell has
-            // left. Judged after it, a cell chipped below YieldFraction of full strength
-            // could never be offered enough to yield again — immune to every impact
-            // forever, and a free energy sink that stops a body dead. A load past yield
-            // finishes such a cell; a sub-yield tap still leaves no mark.
-            if (energy[i] >= yield[i]) yield[i] = 0f;
-            if (energy[i] > hp[i]) { surplus += energy[i] - hp[i]; energy[i] = hp[i]; }
+            int row = ly * Span;
+            for (int lx = 0; lx < Span; lx++)
+            {
+                int i = row + lx;
+                if (!solid[i]) { energy[i] = 0f; continue; }
+                energy[i] = 0.5f * s2 * phi[i].LengthSquared();
+                if (energy[i] >= yield[i]) yield[i] = 0f;
+                if (energy[i] > hp[i]) energy[i] = hp[i];
+            }
+            int mid = Radius;
+            if (solid[row + mid])
+            {
+                float raw = 0.5f * s2 * phi[row + mid].LengthSquared();
+                if (raw > hp[row + mid]) surplusD += raw - hp[row + mid];
+            }
+            for (int d = 1; d <= Radius; d++)
+            {
+                int iL = row + mid - d, iR = row + mid + d;
+                double exL = solid[iL] ? Math.Max(0.0, 0.5 * s2 * phi[iL].LengthSquared() - hp[iL]) : 0.0;
+                double exR = solid[iR] ? Math.Max(0.0, 0.5 * s2 * phi[iR].LengthSquared() - hp[iR]) : 0.0;
+                surplusD += exL + exR;
+            }
         }
+        float surplus = (float)surplusD;
 
-        // Spill follows the same shape as the original impact — share ∝ |phi_i|² — rather
-        // than each cell's leftover room. Weighting by room spreads the surplus as an even
-        // film over the whole window, which lands most cells just under their breaking
-        // point: a wide smear of damage and almost nothing actually destroyed. Following
-        // the field instead fills the cells nearest the strike to failure first, so extra
-        // energy widens the crater rather than lightly bruising the neighbourhood.
-        // Capping at each cell's room means a pass can leave surplus unplaced, so run a
-        // few; whatever is still unplaced at the end is energy the neighbourhood could not
-        // take, and the body keeps it.
         for (int pass = 0; pass < SpillPasses && surplus > 1e-6f; pass++)
         {
-            float wsum = 0f;
-            for (int i = 0; i < Cells; i++)
-                if (solid[i] && energy[i] < hp[i]) wsum += phi[i].LengthSquared();
+            double wsumD = 0.0;
+            for (int ly = 0; ly < Span; ly++)
+            {
+                int row = ly * Span;
+                int mid = Radius;
+                if (solid[row + mid] && energy[row + mid] < hp[row + mid]) wsumD += phi[row + mid].LengthSquared();
+                for (int d = 1; d <= Radius; d++)
+                {
+                    int iL = row + mid - d, iR = row + mid + d;
+                    double wL = (solid[iL] && energy[iL] < hp[iL]) ? phi[iL].LengthSquared() : 0.0;
+                    double wR = (solid[iR] && energy[iR] < hp[iR]) ? phi[iR].LengthSquared() : 0.0;
+                    wsumD += wL + wR;
+                }
+            }
+            float wsum = (float)wsumD;
             if (wsum <= 1e-9f) break;
 
-            float placed = 0f;
-            for (int i = 0; i < Cells; i++)
+            double placedD = 0.0;
+            for (int ly = 0; ly < Span; ly++)
             {
-                if (!solid[i]) continue;
-                float room = hp[i] - energy[i];
-                if (room <= 0f) continue;
-                float give = MathF.Min(room, surplus * phi[i].LengthSquared() / wsum);
-                energy[i] += give;
-                placed += give;
+                int row = ly * Span;
+                int mid = Radius;
+                if (solid[row + mid])
+                {
+                    float room = hp[row + mid] - energy[row + mid];
+                    if (room > 0f)
+                    {
+                        float give = MathF.Min(room, surplus * phi[row + mid].LengthSquared() / wsum);
+                        energy[row + mid] += give;
+                        placedD += give;
+                    }
+                }
+                for (int d = 1; d <= Radius; d++)
+                {
+                    int iL = row + mid - d, iR = row + mid + d;
+                    double gL = 0.0, gR = 0.0;
+                    if (solid[iL])
+                    {
+                        float room = hp[iL] - energy[iL];
+                        if (room > 0f) { float give = MathF.Min(room, surplus * phi[iL].LengthSquared() / wsum); energy[iL] += give; gL = give; }
+                    }
+                    if (solid[iR])
+                    {
+                        float room = hp[iR] - energy[iR];
+                        if (room > 0f) { float give = MathF.Min(room, surplus * phi[iR].LengthSquared() / wsum); energy[iR] += give; gR = give; }
+                    }
+                    placedD += gL + gR;
+                }
             }
+            float placed = (float)placedD;
             if (placed <= 1e-9f) break;
             surplus -= placed;
         }
 
         // ---- chip and break -----------------------------------------------------------
-        float consumed = 0f;
-        float brokenHp = 0f;
+        double consumedD = 0.0;
+        double brokenHpD = 0.0;
         int broken = 0;
         var unitDir = direction.LengthSquared() > 1e-6f ? Vector2.Normalize(direction) : Vector2.Zero;
         float baseIntensity = MathHelper.Clamp(0.45f + MathF.Log2(1f + energyHp / 4f) * 0.24f, 0.45f, 1.25f);
         for (int ly = 0; ly < Span; ly++)
         {
+            int row = ly * Span;
+            int mid = Radius;
+            if (solid[row + mid] && energy[row + mid] > 0f)
+                consumedD += MathF.Min(energy[row + mid], hp[row + mid]);
+            for (int d = 1; d <= Radius; d++)
+            {
+                int iL = row + mid - d, iR = row + mid + d;
+                double cL = (solid[iL] && energy[iL] > 0f) ? MathF.Min(energy[iL], hp[iL]) : 0.0;
+                double cR = (solid[iR] && energy[iR] > 0f) ? MathF.Min(energy[iR], hp[iR]) : 0.0;
+                consumedD += cL + cR;
+            }
             for (int lx = 0; lx < Span; lx++)
             {
-                int i = ly * Span + lx;
+                int i = row + lx;
                 if (!solid[i] || energy[i] <= 0f) continue;
-
-                // The body is charged for what the rock took, whether or not the rock
-                // kept a mark: energy under the yield point still goes into elastic waves
-                // and heat, it just does not leave permanent damage. Refunding it instead
-                // — which is what skipping the charge for sub-yield cells amounts to —
-                // hands most of a spread-out impact straight back as forward motion, and
-                // the body bores on through soft rock instead of stopping in its crater.
-                // Only what is left once the whole neighbourhood has taken its fill
-                // carries the body into the space behind.
-                consumed += MathF.Min(energy[i], hp[i]);
                 if (energy[i] < yield[i]) continue;   // absorbed, but elastic — no scar
 
                 int dx = lx - Radius;
@@ -387,9 +437,11 @@ public static class ImpactSpringField
                         : (unitDir.LengthSquared() > 1e-6f ? unitDir : radial);
                     cellIntensity = baseIntensity * (1f - MathF.Min(dist / Radius, 1f) * 0.20f);
                 }
-                if (chunks.DamageCell(gtx, gty, energy[i], breakDir, cellIntensity)) { broken++; brokenHp += hp[i]; }
+                if (chunks.DamageCell(gtx, gty, energy[i], breakDir, cellIntensity)) { broken++; brokenHpD += hp[i]; }
             }
         }
+        float consumed = (float)consumedD;
+        float brokenHp = (float)brokenHpD;
 
         // ---- did the body's path open? ------------------------------------------------
         bool pathCleared = pathCells != null && pathCells.Count > 0;

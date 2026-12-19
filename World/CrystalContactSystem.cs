@@ -53,6 +53,8 @@ public sealed class CrystalContactSystem
             var target = resolve(hb.Target);
             var body   = bodyOf(hb.Target);
             if (target == null || body == null || body.IgnoreTiles) continue;
+            if (target is PlayerCharacter liveP && (!liveP.IsAlive || liveP.IsSpawnProtected)) continue;
+            if (target is Entity liveE && liveE.IsDead) continue;
             int team = target switch
             {
                 PlayerCharacter p => p.Team,
@@ -61,9 +63,14 @@ public sealed class CrystalContactSystem
             };
 
             // A grounded player's feet reach below the torso AABB (SpikeContactSystem).
+            // Use Max against body.Bounds.Bottom + FootReach so hurtboxes that already
+            // extend down to the standing feet don't double-count FootReach.
             var r = hb.Region;
             if (target is PlayerCharacter pc && pc.IsGrounded)
-                r = new BoundingBox(r.Left, r.Top, r.Right, r.Bottom + SpikeContactSystem.FootReach);
+            {
+                float footBottom = MathF.Max(r.Bottom, body.Bounds.Bottom + SpikeContactSystem.FootReach);
+                r = new BoundingBox(r.Left, r.Top, r.Right, footBottom);
+            }
 
             TryPush(field, chunks, r, body, hb.Owner, team, coop, now);
 

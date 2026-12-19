@@ -175,17 +175,16 @@ public sealed class ApexParry : BotManeuver
     }
 }
 
-// ── CrouchSlash: Apex's primary melee weapon ───────────────────────────────────────────
-// 0.40 HP (vs S1's 0.25 HP), 1.45x reach (~75 px centre-to-centre vs S1's ~54 px),
-// 7f startup, 6f hit-lag / 9f whiff-lag (virtually unpunishable!), StrikeSpeed 200
-// (breaks S3 armor), AND one-shots opposing spikes (0.40 >= TileSpikeWear.Toughness 0.35).
+// ── CrouchSlash: Apex's primary melee poke ─────────────────────────────────────────────
+// 0.25 HP, 1.15x reach (~60.3 px centre-to-centre vs GroundSlash1's ~53.3 px),
+// 7f startup, quick tail, AND one-shots opposing spikes.
 public sealed class ApexCrouchSlash : BotManeuver
 {
     public override bool IsAttack => true;
     private readonly ApexSense _s;
     public ApexCrouchSlash(ApexSense s) => _s = s;
 
-    public float MaxReach = 70f;
+    public float MaxReach = 59f;
     private int _t, _phase;   // 0 = face/crouch, 1 = click, 2 = release
 
     public override int  Cooldown       => 4;
@@ -197,14 +196,14 @@ public sealed class ApexCrouchSlash : BotManeuver
         var pred = _s.Predicted(v, 5f);
         float adx = MathF.Abs(pred.X - v.Me.X);
         float dy  = pred.Y - v.Me.Y;
-        if (adx > MaxReach || dy < -26f || dy > 32f) return 0f;
+        if (adx > MaxReach || dy < -24f || dy > 28f) return 0f;
         // Standing in a pit (a clod crater, usually) the swing only carves the wall.
         if (!v.LineOfSight()) return 0f;
         // Against a live guard at lunge-grab range, let ApexGrab win; outside grab range, Stab beats guard.
         if (_s.TargetGuarding && adx < 54f) return 0.4f;
-        if (_s.TargetHelpless || _s.TargetRecovering) return 1.65f;
-        // Sweet tip range (46..70 px): outranges every standing slash in the game!
-        if (adx >= 44f) return 1.50f;
+        if (_s.TargetHelpless || _s.TargetRecovering) return 1.68f;
+        // Sweet tip range (48..59 px): outranges standing GroundSlash1 (~53 px)!
+        if (adx >= 48f) return 1.54f;
         return 1.35f;
     }
 
@@ -278,22 +277,22 @@ public sealed class ApexStab : BotManeuver
         float dy  = MathF.Abs(pred.Y - v.Me.Y);
         if (dy > 28f) return 0f;
 
-        // 1. Guard breaker at 34..82 px (Stab beats held guard!).
-        if (_s.TargetGuarding && adx >= 32f && adx <= 84f) return 1.55f;
+        // 1. Guard breaker at 32..78 px (Stab beats held guard!).
+        if (_s.TargetGuarding && adx >= 32f && adx <= 78f) return 1.55f;
 
-        // 2. Quick armored stab at mid-close range (56..92 px): catches approaches, punishes
+        // 2. Quick armored stab at mid-close range (52..78 px): catches approaches, punishes
         //    recoveries, and launches opponent straight across our spike carpet!
-        if (adx >= 56f && adx <= 92f)
+        if (adx >= 52f && adx <= 78f)
         {
-            if (_s.TargetHelpless || _s.TargetRecovering) return 1.60f;
+            if (_s.TargetHelpless || _s.TargetRecovering) return 1.62f;
             if (_s.TargetPinned) return 1.58f;   // back to the rim: the launch is a ring-out
             if (_s.Closing(v) > 15f || v.TargetHealth <= 1.2f) return 1.48f;
             return 1.25f;
         }
 
-        // 3. Sweet-spot Charged Stab setup (88..145 px): opponent walking in or recovering/ranged!
+        // 3. Sweet-spot Charged Stab setup (78..140 px): opponent walking in or recovering/ranged!
         //    We charge while walking to keep spacing, and release at 1.00s sweet spot (2.34 HP!).
-        if (adx >= 88f && adx <= 148f && v.LineOfSight()
+        if (adx >= 78f && adx <= 140f && v.LineOfSight()
             && (_s.Closing(v) > 20f || _s.TargetRanged || _s.TargetRecovering))
             return 1.32f;
 
@@ -341,9 +340,9 @@ public sealed class ApexStab : BotManeuver
         // Keep swiped cursor aimed at target.
         input.MouseWorldPosition = v.Me + dir * StabGesture.SwipePx;
 
-        // Walk slowly while charging (60% speed) to land in exact stab tip reach (~68 px).
-        if (adx > 74f) BotInput.Move(ref input, v.Toward);
-        else if (adx < 48f && !_s.WallBehind(v)) BotInput.Move(ref input, -v.Toward);
+        // Walk slowly while charging (60% speed) to land in exact stab tip reach (~64 px).
+        if (adx > 70f) BotInput.Move(ref input, v.Toward);
+        else if (adx < 46f && !_s.WallBehind(v)) BotInput.Move(ref input, -v.Toward);
 
         bool charging  = v.Self.CurrentActionName == "RecoveryAction" && v.Self.CurrentActionVars.Charging;
         bool sweetSpot = charging && RecoveryAction.InSweetSpot(v.Self.CurrentActionVars.TimeInState);
@@ -652,41 +651,114 @@ public sealed class ApexDashPunish : BotManeuver
     }
 }
 
-// ── Hit-and-run Micro-Retreat ──────────────────────────────────────────────────────────
-// After swinging, step back to ~62 px (outside opponent S1 reach, INSIDE our CrouchSlash
-// reach!), pulling them onto our own spike carpet if we have one. Interruptible by Parry!
+// ── Hit-and-run Micro-Retreat, Back-Dash Spacing & Corner Cross-Up ────────────────────
+// Steps back cleanly outside opponent jab/crouch reach (~66 px) after swinging or when
+// crowded, uses a crisp back-dash to make close grabs and heavy attacks whiff completely
+// when there's room behind us, and hops over a crowding opponent if backed into a wall.
 public sealed class ApexRetreat : BotManeuver
 {
     private readonly ApexSense _s;
     public ApexRetreat(ApexSense s) => _s = s;
 
-    private int _t, _len;
-    public override int  Cooldown       => 8;
+    private enum Mode { WalkBack, BackDash, CornerHop }
+    private Mode _mode;
+    private int  _t, _len;
+    private float _goalDist;
+    public override int  Cooldown       => _mode == Mode.BackDash ? 22 : 8;
     public override bool OwnsLocomotion => true;
 
     public override float Score(BotView v)
     {
-        if (!v.Grounded || _s.TargetHelpless || _s.TargetGuarding || _s.WallBehind(v)) return 0f;
-        float adx = MathF.Abs(v.Dx);
-        if (MathF.Abs(v.Dy) > 30f || adx > 52f) return 0f;
-        if (v.FramesSinceAttack < 14) return 1.42f;
-        if (adx < 24f) return 0.90f;
+        if (!v.Grounded || _s.TargetHelpless || _s.TargetGuarding) return 0f;
+        if (MathF.Abs(v.Dy) > 32f) return 0f;
+
+        float predGap = _s.PredictedGap(v, 3f);
+        float adx     = MathF.Abs(v.Dx);
+        bool  wallBehind = _s.WallBehind(v) || _s.MyBack < 4f * Chunk.TileSize;
+
+        // 1. Back-dash out of unguardable grabs or close heavy/charged threats when we have safe space behind.
+        bool unguardableThreat = _s.SpacingEnabled && (_s.Action == "GrabAction"
+            || ((_s.Action == "StabAction" || _s.Action == "GroundSlash3" || _s.TargetCharging) && predGap < 62f));
+        if (unguardableThreat && !wallBehind && !v.Self.Abilities.HasDashed
+            && (_s.MyBack > 7f * Chunk.TileSize)
+            && !v.Solid(v.Me + new Vector2(-v.Toward * 40f, -12f))
+            && !ApexSiegeDodge.IsImminentDanger(v, v.Me + new Vector2(-v.Toward * 44f, 0f))
+            && !ApexSense.IsImminentTntDanger(v, v.Me + new Vector2(-v.Toward * 44f, 0f)))
+            return _s.Action == "GrabAction" ? 1.88f : 1.66f;
+
+        // 2. Cornered and crowded: jump/cross-up over the opponent if overhead is clear.
+        if (_s.SpacingEnabled && wallBehind && adx < 38f && (_s.TargetAttacking || _s.Closing(v) > 20f || adx < 24f)
+            && !v.Solid(v.Me + new Vector2(0f, -3f * Chunk.TileSize))
+            && !v.Solid(v.Me + new Vector2(v.Toward * 2f * Chunk.TileSize, -3f * Chunk.TileSize)))
+            return 1.56f;
+
+        if (wallBehind) return 0f;
+
+        // 3. Post-attack micro-retreat: step cleanly outside counter-slash reach (~66 px).
+        if (adx <= 56f && v.FramesSinceAttack < 16 && !_s.TargetRecovering) return 1.46f;
+
+        // 4. Crowded / opponent walking into our face while not recovering.
+        if (predGap < 34f && !_s.TargetRecovering) return 1.20f;
         return 0f;
     }
 
     public override void Begin(BotView v)
     {
-        _t   = 0;
-        _len = v.Rng.Next(10, 18);
+        _t = 0;
+        float predGap = _s.PredictedGap(v, 3f);
+        bool wallBehind = _s.WallBehind(v) || _s.MyBack < 4f * Chunk.TileSize;
+        bool unguardableThreat = _s.SpacingEnabled && (_s.Action == "GrabAction"
+            || ((_s.Action == "StabAction" || _s.Action == "GroundSlash3" || _s.TargetCharging) && predGap < 62f));
+
+        if (unguardableThreat && !wallBehind && !v.Self.Abilities.HasDashed && _s.MyBack > 7f * Chunk.TileSize)
+        {
+            _mode = Mode.BackDash;
+            _len  = 12;
+            _goalDist = 76f;
+        }
+        else if (wallBehind)
+        {
+            _mode = Mode.CornerHop;
+            _len  = 18;
+            _goalDist = 0f;
+        }
+        else
+        {
+            _mode = Mode.WalkBack;
+            _len  = v.Rng.Next(10, 18);
+            _goalDist = 66f;
+        }
     }
 
     public override bool Step(BotView v, ref PlayerInput input)
     {
-        if (_s.TargetHelpless || _s.WallBehind(v)) return false;
-        float adx = MathF.Abs(v.Dx);
-        if (adx >= 60f) return false;   // reached sweet CrouchSlash tip spacing!
+        if (_s.TargetHelpless || _s.TargetRecovering) return false;
+        _t++;
+
+        if (_mode == Mode.BackDash)
+        {
+            if (_s.WallBehind(v)) return false;
+            // Aim cursor slightly upward-away so Shift+Space fires a clean back-dash away from the threat.
+            input.MouseWorldPosition = v.Me + new Vector2(-v.Toward * 90f, -24f);
+            BotInput.Move(ref input, -v.Toward);
+            if (_t == 1) { input.Shift = true; input.Space = true; return true; }
+            if (_t == 2) { input.Shift = true; return true; }
+            if (MathF.Abs(v.Dx) >= _goalDist && _t >= 5) return false;
+            return _t < _len && (_t <= 4 || v.Self.CurrentStateName == "DashState");
+        }
+
+        if (_mode == Mode.CornerHop)
+        {
+            // Jump up and cross over the crowding opponent to escape the corner.
+            BotInput.Move(ref input, v.Toward);
+            if (_t <= 10) input.Space = true;
+            return _t < _len && !(_t > 5 && v.Grounded);
+        }
+
+        if (_s.WallBehind(v) || _s.MyBack < 4f * Chunk.TileSize) return false;
+        if (MathF.Abs(v.Dx) >= _goalDist) return false;   // reached clean footsies spacing outside jab/crouch!
         BotInput.Move(ref input, -v.Toward);
-        return ++_t < _len;
+        return _t < _len;
     }
 }
 

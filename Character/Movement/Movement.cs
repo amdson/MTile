@@ -143,4 +143,32 @@ public abstract class MovementState
     // playing an approximate canned reach. Default none. Render-only, same contract as
     // AnimationProgress: derived from deterministic body/world data, the sim never reads it.
     public virtual bool TryAnimationGrip(out Vector2 target) { target = default; return false; }
+
+    // Build a world-space AABB around `pos` with horizontal extents measured in the
+    // player's facing frame (`backX` behind, `frontX` ahead; both signed along +facing)
+    // and vertical extents in world Y-down (`topY` above, `bottomY` below).
+    protected static BoundingBox FacingBox(Vector2 pos, int facing, float backX, float frontX, float topY, float bottomY)
+    {
+        int dir = facing == 0 ? 1 : facing;
+        float x0 = pos.X + dir * backX;
+        float x1 = pos.X + dir * frontX;
+        return new BoundingBox(MathF.Min(x0, x1), pos.Y + topY, MathF.Max(x0, x1), pos.Y + bottomY);
+    }
+
+    // Upright standing visual hurtbox: conservatively tucked inside the player's visual
+    // torso/head/hips (slightly narrower than Body.Bounds, extending modestly into the hips).
+    public static BoundingBox DefaultHurtboxBounds(PhysicsBody body)
+    {
+        float hipDrop = MathF.Min(1.8f, MathF.Max(0f, MovementConfig.Current.FoldHoverOffset));
+        return new BoundingBox(body.Position.X - 5.5f, body.Position.Y - 10.5f,
+                               body.Position.X + 5.5f, body.Bounds.Bottom + hipDrop);
+    }
+
+    // Defensive hurtbox region for this movement state (world-space AABB).
+    // States whose visual pose shifts or reshapes relative to the physics polygon
+    // (jumps, shift-dash forward dive, crouch, wall slide, ledge hang, swim, tumble)
+    // override this so hits match what the player sees on screen. Deterministic and
+    // sim-only (never reads Animation/), so rollback stays exact.
+    public virtual BoundingBox HurtboxBounds(PhysicsBody body, int facing, in MovementVars vars)
+        => DefaultHurtboxBounds(body);
 }

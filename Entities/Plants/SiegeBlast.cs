@@ -346,7 +346,8 @@ public static class SiegeBlast
                 hitstunSecondsOverride: HitstunSeconds,
                 origin: c,                                 // terrain shields bodies from the blast
                 launchDecay: LaunchDecay,
-                stunSeconds: StunSeconds));
+                stunSeconds: StunSeconds,
+                killsPlants: true));
         }
     }
 
@@ -377,7 +378,8 @@ public static class SiegeBlast
                 shape: poly, shapePos: reach.Muzzle,
                 hitstunSecondsOverride: HitstunSeconds,
                 launchDecay: LaunchDecay,
-                stunSeconds: StunSeconds));
+                stunSeconds: StunSeconds,
+                killsPlants: true));
         }
     }
 

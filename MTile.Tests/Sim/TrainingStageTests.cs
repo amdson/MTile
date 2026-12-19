@@ -13,7 +13,7 @@ namespace MTile.Tests;
 // which isn't available headless); the Populate delegate is the real one.
 public class TrainingStageTests(ITestOutputHelper output)
 {
-    private static readonly Vector2 DummyHome = new(8f, 75f);
+    private static readonly Vector2 DummyHome = new(0.5f * Chunk.TileSize, 6f * Chunk.TileSize - 24f);
 
     private static Simulation BuildSim()
     {
@@ -28,7 +28,7 @@ public class TrainingStageTests(ITestOutputHelper output)
             OOOOOOOOOOOOOOOO
             XXXXXXXXXXXXXXXX
             XXXXXXXXXXXXXXXX", originTileX: -8, originTileY: 0);
-        return new Simulation(terrain, new Vector2(-120f, 60f),
+        return new Simulation(terrain, new Vector2(-7.5f * Chunk.TileSize, 6f * Chunk.TileSize - 24f),
                               Stages.Get("training").Populate);
     }
 
@@ -53,8 +53,8 @@ public class TrainingStageTests(ITestOutputHelper output)
         Assert.Contains("GroundSlash1", actions);
         Assert.Contains("StabAction",   actions);
         // "Without moving": un-attacked, the dummy stays parked near home
-        // (settle drop + facing-flip nudges only).
-        Assert.True(maxDriftSeen < 40f,
+        // (settle drop + slash/stab forward lunges only, well under MaxDrift = 150).
+        Assert.True(maxDriftSeen < 50f,
             $"Dummy wandered {maxDriftSeen:F1} px from home without being hit.");
     }
 

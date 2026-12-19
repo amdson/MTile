@@ -44,6 +44,21 @@ public class DashState : MovementState
     public override MovementCapability RequiredCapabilities => MovementCapability.Jump;
     public override AnimTag AnimationTag => AnimTag.Dash;
 
+    // Forward-shifted dash hurtbox (dash.json): keeps a conservative, near-body size
+    // (~13 x 16..17 px) tucked inside the lunging torso and head, shifted forward along
+    // facing (+3..+4 px) and slightly down to follow the visual dive without over-widening.
+    public override BoundingBox HurtboxBounds(PhysicsBody body, int facing, in MovementVars vars)
+    {
+        float u    = Math.Clamp(vars.TimeInState / Duration, 0f, 1f);
+        float dive = MathF.Sin(MathF.Min(u / 0.85f, 1f) * MathF.PI);
+        float tail = Math.Clamp((u - 0.55f) / 0.45f, 0f, 1f);
+        float backX   = MathHelper.Lerp(-3.5f, -2.0f, tail) - 0.5f * dive;
+        float frontX  = 9.5f + 1.0f * dive;
+        float topY    = -3.5f + 1.5f * dive;
+        float bottomY = 14.0f - 0.5f * dive;
+        return FacingBox(body.Position, facing, backX, frontX, topY, bottomY);
+    }
+
     // Airborne as the Shift+Space chord sees it: no footing, or a jump state (or the
     // dash itself) is driving the body even if the probe still sees the floor it is
     // leaving. `current` is the movement state in charge — PreviousState(0) during

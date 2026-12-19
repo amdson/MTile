@@ -281,8 +281,8 @@ public static class CorrectorChannels
         float rLeft2  = rLeftFace  * rLeftFace;
         float rRight2 = rRightFace * rRightFace;
         const float ts = Chunk.TileSize;
-        int gx0 = (int)MathF.Floor((pos.X - rMax) / ts), gx1 = (int)MathF.Floor((pos.X + rMax) / ts);
-        int gy0 = (int)MathF.Floor((pos.Y - rMax) / ts), gy1 = (int)MathF.Floor((pos.Y + rMax) / ts);
+        int gx0 = (int)MathF.Floor((pos.X - rMax) / ts), gx1 = (int)MathF.Ceiling((pos.X + rMax) / ts) - 1;
+        int gy0 = (int)MathF.Floor((pos.Y - rMax) / ts), gy1 = (int)MathF.Ceiling((pos.Y + rMax) / ts) - 1;
         for (int gy = gy0; gy <= gy1; gy++)
         {
             float y0 = gy * ts, y1 = y0 + ts;
@@ -460,8 +460,8 @@ public static class CorrectorChannels
         if (grounded || (rising && !risingLips) || vel.Y > plunge)
             return false;
         const float ts = Chunk.TileSize;
-        int gx0 = (int)MathF.Floor((pos.X - R) / ts), gx1 = (int)MathF.Floor((pos.X + R) / ts);
-        int gy0 = (int)MathF.Floor((pos.Y - R) / ts), gy1 = (int)MathF.Floor((pos.Y + R) / ts);
+        int gx0 = (int)MathF.Floor((pos.X - R) / ts), gx1 = (int)MathF.Ceiling((pos.X + R) / ts) - 1;
+        int gy0 = (int)MathF.Floor((pos.Y - R) / ts), gy1 = (int)MathF.Ceiling((pos.Y + R) / ts) - 1;
         for (int gy = gy0; gy <= gy1; gy++)
         {
             float cornerY = gy * ts + ts;
@@ -658,12 +658,19 @@ public static class CorrectorChannels
     // contributes z·dt), summed across channels into s.TickDv.
     public static void ComputeTickDv(CorrectorScratch s, CorrectionProblem p, int n, float dt)
     {
-        for (int k = 0; k < n; k++) s.TickDv[k] = Vector2.Zero;
+        Span<double> sx = stackalloc double[n];
+        Span<double> sy = stackalloc double[n];
         for (int c = 0; c < p.ChannelCount; c++)
         {
             bool vu = p.Channels[c].Lever == LeverKind.VelocityUpdate;
+            int baseIdx = c * n;
             for (int k = 0; k < n; k++)
-                s.TickDv[k] += vu ? s.Z[c * n + k] : s.Z[c * n + k] * dt;
+            {
+                var zk = s.Z[baseIdx + k];
+                sx[k] += vu ? zk.X : (double)zk.X * dt;
+                sy[k] += vu ? zk.Y : (double)zk.Y * dt;
+            }
         }
+        for (int k = 0; k < n; k++) s.TickDv[k] = new Vector2((float)sx[k], (float)sy[k]);
     }
 }

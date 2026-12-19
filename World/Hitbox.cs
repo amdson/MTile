@@ -237,6 +237,11 @@ public readonly struct Hitbox
     // unblocked contact kills the player outright with no knockback.
     public readonly bool        InstantKill;
 
+    // Plant instant-kill override (SiegeBlast blast + lance, Plans/PLANT_SEEDS_PLAN.md §4.4).
+    // Explicit so other Faction.Hazard sources (e.g. TntExplosive) deal their normal damage
+    // instead of insta-killing mature plants.
+    public readonly bool        KillsPlants;
+
     // Input cheat-sheet (details on the fields above):
     //   Identity   region (broad AABB) · hitId (dedupe key) · owner/source · targets
     //              · shape/shapePos/shapeRotation (optional narrow-phase polygon)
@@ -290,8 +295,10 @@ public readonly struct Hitbox
                   StickPhase stick = StickPhase.None,
                   Vector2 carryVelocity = default,
                   EntityId selfHarmTarget = default,
-                  bool instantKill = false)
+                  bool instantKill = false,
+                  bool killsPlants = false)
     {
+        KillsPlants          = killsPlants;
         InstantKill          = instantKill;
         SelfHarmTarget       = selfHarmTarget;
         Stick                = stick;

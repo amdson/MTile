@@ -112,8 +112,10 @@ public sealed class LivingRootOverlay
     }
 
     // Advance ONLY currently broken living-root cells and regenerate completed ones in
-    // deterministic (gty, gtx) order. O(broken) — zero work when idle.
-    public void Tick(ChunkMap chunks, int terrainFrame)
+    // deterministic (gty, gtx) order. O(broken) — zero work when idle. When `isCellOccupied`
+    // is supplied, a cell whose timer is ready waits until no physical body overlaps it so
+    // regrowth never entombs a player or enemy inside permanent terrain.
+    public void Tick(ChunkMap chunks, int terrainFrame, Func<int, int, bool> isCellOccupied = null)
     {
         if (_broken.Count == 0) return;
 
@@ -139,6 +141,8 @@ public sealed class LivingRootOverlay
 
             if (terrainFrame - brokenFrame >= EffectiveRegenFrames(regenFrames))
             {
+                if (isCellOccupied != null && isCellOccupied(key.gtx, key.gty))
+                    continue;
                 _broken.Remove(key);
                 chunks.RestoreLivingRootCell(key.gtx, key.gty, origType);
             }

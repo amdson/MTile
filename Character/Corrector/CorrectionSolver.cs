@@ -306,15 +306,17 @@ public static class CorrectionSolver
 
         Span<float> slack = stackalloc float[ClearanceConstraintBuilder.MaxEvents];
         Span<int>   activeRows = stackalloc int[ClearanceConstraintBuilder.MaxEvents];
-        Span<Vector2> dv   = stackalloc Vector2[BallisticPredictor.MaxHorizon];
+        Span<double> dvX = stackalloc double[BallisticPredictor.MaxHorizon];
+        Span<double> dvY = stackalloc double[BallisticPredictor.MaxHorizon];
         Span<Vector2> disp = stackalloc Vector2[BallisticPredictor.MaxHorizon];
         float dt = p.Dt;
 
         for (int it = 0; it < p.InnerIterations; it++)
         {
             // O(C·H + R) prefix-sum displacements: dv[k] = Σ_c lever_v(z),
-            // disp[T] = Σ_{k≤T} (T − k + 1)·dt·dv[k]. Replaces O(R·C·H) slack loop.
-            for (int k = 0; k < H; k++) dv[k] = Vector2.Zero;
+            // disp[T] = Σ_{k≤T} (T − k + 1)·dt·dv[k]. Double accumulators keep channel
+            // summation order (e.g. Drive +x slot 1 vs -x slot 4) bit-for-bit mirror-symmetric.
+            for (int k = 0; k < H; k++) { dvX[k] = 0.0; dvY[k] = 0.0; }
             for (int c = 0; c < C; c++)
             {
                 ulong a = act[c];
@@ -324,13 +326,15 @@ public static class CorrectionSolver
                 for (int k = 0; k < H; k++)
                 {
                     if ((a >> k & 1) == 0) continue;
-                    dv[k] += isForce ? z[baseIdx + k] * dt : z[baseIdx + k];
+                    var zk = z[baseIdx + k];
+                    dvX[k] += isForce ? (double)zk.X * dt : zk.X;
+                    dvY[k] += isForce ? (double)zk.Y * dt : zk.Y;
                 }
             }
             Vector2 cumV = Vector2.Zero, cumP = Vector2.Zero;
             for (int T = 0; T < H; T++)
             {
-                cumV += dv[T];
+                cumV += new Vector2((float)dvX[T], (float)dvY[T]);
                 cumP += cumV * dt;
                 disp[T] = cumP;
             }
@@ -363,15 +367,20 @@ public static class CorrectionSolver
                     int i = baseIdx + k;
                     if ((a >> k & 1) == 0) { zScratch[i] = Vector2.Zero; continue; }
 
-                    var g = 2f * ch.Weight * z[i];
+                    double gx = 2.0 * ch.Weight * z[i].X;
+                    double gy = 2.0 * ch.Weight * z[i].Y;
                     float L = Lt[i];
 
                     if (p.DeltaWeight > 0f)
                     {
                         var prev = k == ch.ActiveFrom ? p.PrevApplied[c] : z[i - 1];
-                        g += 2f * p.DeltaWeight * (z[i] - prev);
+                        gx += 2.0 * p.DeltaWeight * (z[i].X - prev.X);
+                        gy += 2.0 * p.DeltaWeight * (z[i].Y - prev.Y);
                         if (k + 1 < ch.ActiveTo)
-                            g -= 2f * p.DeltaWeight * (z[i + 1] - z[i]);
+                        {
+                            gx -= 2.0 * p.DeltaWeight * (z[i + 1].X - z[i].X);
+                            gy -= 2.0 * p.DeltaWeight * (z[i + 1].Y - z[i].Y);
+                        }
                     }
 
                     if (L <= 0f) { zScratch[i] = z[i]; continue; }
@@ -383,12 +392,14 @@ public static class CorrectionSolver
                         if (k > row.Tick) continue;
                         if ((sk & (1ul << j)) != 0) continue;
                         float lever = Lev(kd, row.Tick, k, levV, levF);
-                        var push = hs2[j] * slack[j] * lever * row.Normal;
-                        g -= push;
+                        double scalePush = (double)hs2[j] * slack[j] * lever;
+                        gx -= scalePush * row.Normal.X;
+                        gy -= scalePush * row.Normal.Y;
                         if (p.RowPush != null && k == 0)
-                            p.RowPush[j] += rowPushScale * push / L;
+                            p.RowPush[j] += rowPushScale * (float)scalePush * row.Normal / L;
                     }
 
+                    var g = new Vector2((float)gx, (float)gy);
                     zScratch[i] = Project(ch, k, p.CoastVel[k], z[i] - g / L, dt);
                 }
             }
@@ -434,17 +445,113 @@ public static class CorrectionSolver
                 cumVy[t] = p.CoastVel[t].Y + addVy;
             }
         }
+        // Pre-compute opposing unilateral axis pairs (e.g. Drive +x/-x, LegServo/Tuck,
+        // ContactPush L/R) so ExactSweeps solves each pair as ONE signed scalar λ ∈ [-cap2, +cap1].
+        // Solving opposing channels jointly eliminates the Gauss-Seidel channel-order bias
+        // (CR-1 / MV-2) and cancels opposing actuators in a single sweep instead of fighting
+        // across hundreds of iterations.
+        Span<int> pairOf = stackalloc int[C];
+        for (int c = 0; c < C; c++) pairOf[c] = -1;
+        for (int c = 0; c < C; c++)
+        {
+            if (pairOf[c] >= 0) continue;
+            var ch1 = p.Channels[c];
+            if (!ch1.AxisOnly || !ch1.Unilateral) continue;
+            for (int c2 = c + 1; c2 < C; c2++)
+            {
+                if (pairOf[c2] >= 0) continue;
+                var ch2 = p.Channels[c2];
+                if (!ch2.AxisOnly || !ch2.Unilateral) continue;
+                if (ch2.Lever != ch1.Lever
+                    || ch2.SkipSoftHorizontal != ch1.SkipSoftHorizontal
+                    || ch2.SkipReference != ch1.SkipReference) continue;
+                if ((ch1.Axis + ch2.Axis).LengthSquared() < 1e-6f)
+                {
+                    pairOf[c]  = c2;
+                    pairOf[c2] = c;
+                    break;
+                }
+            }
+        }
+
         for (int sw = 0; sw < sweeps; sw++)
         for (int k = 0; k < ticks; k++)
         {
-            // Axis channels first (exact 1D safeguarded Newton), then 2D channels
-            // (Redirect / CornerPlant) via block-Lipschitz projected gradient so
-            // primary actuators always get first crack and Redirect cleanly drops
-            // to zero whenever the axis channels already satisfy every row.
+            // Axis channels first (exact 1D safeguarded Newton; opposing unilateral pairs
+            // solved jointly), then 2D channels (Redirect / CornerPlant) via block-Lipschitz
+            // projected gradient so primary actuators always get first crack and Redirect
+            // cleanly drops to zero whenever the axis channels already satisfy every row.
             for (int c = 0; c < C; c++)
             {
                 var ch = p.Channels[c];
-                if (!ch.AxisOnly || !Active(ch, k)) continue;
+                if (!ch.AxisOnly) continue;
+                int c2 = pairOf[c];
+                if (c2 >= 0 && c2 < c && Active(p.Channels[c2], k)) continue; // solved with partner c2
+
+                bool act1 = Active(ch, k);
+                bool act2 = c2 > c && Active(p.Channels[c2], k);
+                if (!act1 && !act2) continue;
+
+                if (act1 && act2)
+                {
+                    var ch2 = p.Channels[c2];
+                    int i1 = c * H + k, i2 = c2 * H + k;
+                    float pScale = ch.Lever == LeverKind.Force ? p.Dt : 1f;
+                    float oldDvY1 = z[i1].Y * pScale, oldDvY2 = z[i2].Y * pScale;
+                    float pOtherVy = cumVy[k] - oldDvY1 - oldDvY2;
+                    float cap1 = MathF.Max(0f, MathF.Min(CapAt(ch, k),  RiseHeadroom(ch,  pOtherVy, p.Dt)));
+                    float cap2 = MathF.Max(0f, MathF.Min(CapAt(ch2, k), RiseHeadroom(ch2, pOtherVy, p.Dt)));
+                    float lamOld1 = Vector2.Dot(z[i1], ch.Axis);
+                    float lamOld2 = Vector2.Dot(z[i2], ch2.Axis);
+                    float pLamOld = lamOld1 - lamOld2;
+
+                    int pn = 0;
+                    for (int j = 0; j < R; j++)
+                    {
+                        var row = p.Rows[j];
+                        if (row.Tick < k) continue;
+                        float coef = Lever(ch.Lever, row.Tick, k, p.Dt) * Vector2.Dot(ch.Axis, row.Normal);
+                        if (coef == 0f) continue;
+                        a[pn] = coef; b[pn] = slack[j] + coef * pLamOld; rj[pn] = j;
+                        w[pn] = Skips(ch, row) ? 0f : p.HingeWeight * row.HingeScale;
+                        pn++;
+                    }
+                    float pLo = -cap2, pHi = cap1;
+                    float pLam;
+                    if (pLo >= pHi) pLam = 0f;
+                    else if (DerivPair(pLo, ch.Weight, ch2.Weight, a, b, w, pn) >= 0f) pLam = pLo;
+                    else if (DerivPair(pHi, ch.Weight, ch2.Weight, a, b, w, pn) <= 0f) pLam = pHi;
+                    else
+                    {
+                        float l = pLo, h = pHi;
+                        pLam = (pLamOld > l && pLamOld < h) ? pLamOld : 0.5f * (l + h);
+                        for (int it = 0; it < 16; it++)
+                        {
+                            DerivAndSlopePair(pLam, ch.Weight, ch2.Weight, a, b, w, pn, out float d, out float dd);
+                            if (d == 0f) break;
+                            if (d > 0f) h = pLam; else l = pLam;
+                            if (h - l <= 1e-6f * MathF.Max(1f, MathF.Abs(h) + MathF.Abs(l)))
+                            {
+                                pLam = 0.5f * (l + h);
+                                break;
+                            }
+                            float next = dd > 0f ? pLam - d / dd : 0.5f * (l + h);
+                            if (!(next > l && next < h)) next = 0.5f * (l + h);
+                            if (next == pLam) break;
+                            pLam = next;
+                        }
+                    }
+                    float new1 = pLam > 0f ? pLam : 0f;
+                    float new2 = pLam < 0f ? -pLam : 0f;
+                    z[i1] = new1 * ch.Axis;
+                    z[i2] = new2 * ch2.Axis;
+                    float pDeltaDvY = (z[i1].Y + z[i2].Y) * pScale - (oldDvY1 + oldDvY2);
+                    if (pDeltaDvY != 0f) for (int t = k; t < H; t++) cumVy[t] += pDeltaDvY;
+                    for (int q = 0; q < pn; q++) slack[rj[q]] = b[q] - a[q] * pLam;
+                    continue;
+                }
+
+                if (!act1) continue;
                 int i = c * H + k;
                 float scale = ch.Lever == LeverKind.Force ? p.Dt : 1f;
                 float oldDvY = z[i].Y * scale;
@@ -537,27 +644,30 @@ public static class CorrectionSolver
                     n++;
                 }
                 var zCur = zOld;
-                for (int it = 0; it < 4; it++)
+                for (int it = 0; it < 16; it++)
                 {
-                    var grad = 2f * ch.Weight * zCur;
-                    float L = 2f * ch.Weight;
+                    double gx = 2.0 * ch.Weight * zCur.X;
+                    double gy = 2.0 * ch.Weight * zCur.Y;
+                    double L  = 2.0 * ch.Weight;
                     for (int q = 0; q < n; q++)
                     {
                         float wq = w[q];
                         if (wq == 0f) continue;
                         var nrm = p.Rows[rj[q]].Normal;
                         float aq = a[q];
-                        float s = b[q] - aq * Vector2.Dot(zCur, nrm);
-                        if (s > 0f)
+                        double s = (double)b[q] - (double)aq * ((double)zCur.X * nrm.X + (double)zCur.Y * nrm.Y);
+                        if (s > 0.0)
                         {
-                            float w2a = 2f * wq * aq;
-                            grad -= (w2a * s) * nrm;
-                            L += w2a * aq;
+                            double w2a = 2.0 * wq * aq;
+                            gx -= w2a * s * nrm.X;
+                            gy -= w2a * s * nrm.Y;
+                            L  += w2a * aq;
                         }
                     }
-                    if (L <= 0f) break;
-                    var zNext = Project(ch, k, p.CoastVel[k], otherVy, zCur - grad / L, p.Dt);
-                    if ((zNext - zCur).LengthSquared() < 1e-8f) { zCur = zNext; break; }
+                    if (L <= 0.0) break;
+                    var step = new Vector2((float)(zCur.X - gx / L), (float)(zCur.Y - gy / L));
+                    var zNext = Project(ch, k, p.CoastVel[k], otherVy, step, p.Dt);
+                    if ((zNext - zCur).LengthSquared() < 1e-12f) { zCur = zNext; break; }
                     zCur = zNext;
                 }
                 z[i] = zCur;
@@ -567,6 +677,48 @@ public static class CorrectionSolver
                     slack[rj[q]] = b[q] - a[q] * Vector2.Dot(zCur, p.Rows[rj[q]].Normal);
             }
         }
+    }
+
+    // Paired opposing unilateral derivative: wPos for λ >= 0, wNeg for λ < 0.
+    // Continuous and strictly monotone increasing across λ = 0. Double accumulation
+    // keeps row summation order bit-for-bit mirror-symmetric.
+    private static float DerivPair(float lam, float wPos, float wNeg, ReadOnlySpan<float> a,
+                                   ReadOnlySpan<float> b, ReadOnlySpan<float> w, int n)
+    {
+        double wt = lam >= 0f ? wPos : wNeg;
+        double d = 2.0 * wt * lam;
+        for (int q = 0; q < n; q++)
+        {
+            float wq = w[q];
+            if (wq == 0f) continue;
+            double s = (double)b[q] - (double)a[q] * lam;
+            if (s > 0.0) d -= 2.0 * wq * a[q] * s;
+        }
+        return (float)d;
+    }
+
+    private static void DerivAndSlopePair(float lam, float wPos, float wNeg, ReadOnlySpan<float> a,
+                                          ReadOnlySpan<float> b, ReadOnlySpan<float> w, int n,
+                                          out float d, out float dd)
+    {
+        double wt = lam >= 0f ? wPos : wNeg;
+        double dAcc = 2.0 * wt * lam;
+        double ddAcc = 2.0 * wt;
+        for (int q = 0; q < n; q++)
+        {
+            float wq = w[q];
+            if (wq == 0f) continue;
+            double aq = a[q];
+            double s = (double)b[q] - aq * lam;
+            if (s > 0.0)
+            {
+                double wa2 = 2.0 * wq * aq;
+                dAcc  -= wa2 * s;
+                ddAcc += wa2 * aq;
+            }
+        }
+        d  = (float)dAcc;
+        dd = (float)ddAcc;
     }
 
     // d/dλ of Σ w_j·max(0, b_j − a_j λ)² + weight·λ² — monotone increasing.
@@ -619,9 +771,10 @@ public static class CorrectionSolver
     {
         int H = p.H, C = p.ChannelCount, R = p.RowCount;
         float dt = p.Dt;
-        Span<Vector2> dv   = stackalloc Vector2[BallisticPredictor.MaxHorizon];
+        Span<double> dvX  = stackalloc double[BallisticPredictor.MaxHorizon];
+        Span<double> dvY  = stackalloc double[BallisticPredictor.MaxHorizon];
         Span<Vector2> disp = stackalloc Vector2[BallisticPredictor.MaxHorizon];
-        for (int k = 0; k < H; k++) dv[k] = Vector2.Zero;
+        for (int k = 0; k < H; k++) { dvX[k] = 0.0; dvY[k] = 0.0; }
         for (int c = 0; c < C; c++)
         {
             var ch = p.Channels[c];
@@ -630,13 +783,15 @@ public static class CorrectionSolver
             for (int k = 0; k < H; k++)
             {
                 if (!Active(ch, k)) continue;
-                dv[k] += isForce ? z[baseIdx + k] * dt : z[baseIdx + k];
+                var zk = z[baseIdx + k];
+                dvX[k] += isForce ? (double)zk.X * dt : zk.X;
+                dvY[k] += isForce ? (double)zk.Y * dt : zk.Y;
             }
         }
         Vector2 cumV = Vector2.Zero, cumP = Vector2.Zero;
         for (int T = 0; T < H; T++)
         {
-            cumV += dv[T];
+            cumV += new Vector2((float)dvX[T], (float)dvY[T]);
             cumP += cumV * dt;
             disp[T] = cumP;
         }

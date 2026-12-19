@@ -1,10 +1,10 @@
 # MTile — Codebase Overview
 
-A 2D platformer in C#/MonoGame about "the terrain IS the weapon" — the player slashes, stabs, pulses, fires, and erupts blocks to shape the battlefield while moving through chunked tile terrain. 
+A 2D platformer in C#/MonoGame where the player slashes, stabs, pulses, fires, and erupts blocks to shape the battlefield while moving through chunked tile terrain. 
 
 The game logic lives at the repo root and is compiled by several hosts (see `CLAUDE.md` for the project layout and build commands): `MTile.Core` (the library), `MTile.Desktop` (DesktopGL host), `MTile.Web` (KNI/Blazor WASM host), `MTile.Tests` (xUnit), plus the tooling projects `MTile.Probe`, `MTile.Demo`, `MTile.Bench`, `MTile.FxLab` and the `MTile.Rtc` transport. Fixed timestep of 60 fps (`Simulation.FixedDt = 1/60`).
 
-> **Architecture in one sentence:** [`Simulation`](Simulation.cs) is the deterministic game world that advances on inputs alone via `Step(PlayerInput)`; [`Game1`](Game1.cs) is the render/input shell around it; snapshot/restore and the rollback session on top of it are **built and running** (`Net/`), not aspirational.
+> **Architecture in one sentence:** [`Simulation`](Simulation.cs) is the deterministic game world that advances on inputs alone via `Step(PlayerInput)`; [`Game1`](Game1.cs) is the render/input shell around it; snapshot/restore and the rollback session on top of it are **built and running** (`Net/`). 
 
 ## Per-area maps
 

@@ -119,15 +119,16 @@ public abstract class PlantEntity : Entity, ITelegraphSource
         if (!Spent) base.PublishHurtboxes(world);
     }
 
-    // The siege shot (Faction.Hazard, SiegeBlast — the only Hazard source) "kills plants it
-    // touches" (§4.4): any plant it lands on dies outright, whoever owns it. A dead or Spent
-    // plant ignores hits, so a firing pod — whose hurtbox was published before it fired this
-    // frame — is not handled twice by its own shot.
+    // The siege shot (KillsPlants = true, SiegeBlast) "kills plants it touches" (§4.4):
+    // any plant it lands on dies outright, whoever owns it. Other Hazard sources (such as
+    // TntExplosive) deal their ordinary BodyDamage. A dead or Spent plant ignores hits, so
+    // a firing pod — whose hurtbox was published before it fired this frame — is not
+    // handled twice by its own shot.
     public override Vector2 OnHit(in Hitbox hit, in Hurtbox hb)
     {
         if (IsDead || Spent) return Vector2.Zero;
         var delivered = base.OnHit(in hit, in hb);
-        if (hit.Owner == Faction.Hazard) Health = 0f;
+        if (hit.KillsPlants) Health = 0f;
         return delivered;
     }
 

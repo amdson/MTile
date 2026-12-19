@@ -54,13 +54,10 @@ public static partial class Stages
             Populate    = g =>
             {
                 // The duel exists whatever GameConfig.SpawnSecondPlayer says: reuse P2 if the
-                // config made it (at SecondSpawn), otherwise add it here.
+                // config made it (at SecondSpawn), otherwise add it here (AddSecondaryPlayer
+                // records p2 as its own respawn point).
                 if (g.SecondaryPlayers.Count > 0) return;
-                var opp = g.AddSecondaryPlayer(p2).Player;
-                // A stage-added P2 has no sim-side second spawn (Simulation only records one
-                // when the config spawns P2), so the sim's death respawn puts it at the world
-                // origin. Stateless fix-up, safe under rollback: the frame after, move it home.
-                g.AddTicker(_ => { if (opp.Body.Position == Vector2.Zero) opp.Respawn(p2); });
+                g.AddSecondaryPlayer(p2);
             },
         });
     }

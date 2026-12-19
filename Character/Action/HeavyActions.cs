@@ -189,7 +189,8 @@ public class StabAction : ActionState
 
     public override void Enter(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
-        vars.TimeInState = 0f;
+        vars.TimeInState  = 0f;
+        vars.FrameInState = 0;
         // Grounded latch with passive step-off coyote grace (ArmorCoyoteSeconds): stepping
         // off a 1-tile lip into FallingState within the window still commits a grounded stab
         // (superarmor, grounded lunge, Goldenrod cue, Boost = 1x so a step-off never
@@ -311,33 +312,31 @@ public class StabAction : ActionState
             if (velAlongStab < LungeSpeed)
                 ctx.Body.Velocity = v + vars.StabDir * (LungeSpeed - velAlongStab);
         }
+    }
 
+    public override void ApplyConnectFeedback(EnvironmentContext ctx, ref ActionVars vars)
+    {
         // Newton's-third-law recoil from last frame's connecting hits. Read once
-        // per frame; applied as an instantaneous Δv (body has no mass, impulse
-        // and Δv coincide). BreakProtected on the primary box means only cells
-        // that survived the hit / entities that were struck contribute, so
-        // ploughing through sand stays thrust-positive while a stab into stone
-        // bounces the player off. Runs regardless of grounded/lunge windows so
-        // air-stab pogo (the canonical pogo case) also fires.
-        if (ctx.CombatSystem != null)
+        // per frame (even while hitstopFrozen, routing into HeldVelocity) so a
+        // simultaneous armor/trade freeze never drops the bounce.
+        if (ctx.CombatSystem == null) return;
+        var recoil = ctx.CombatSystem.PeekRecoil(vars.HitId);
+        if (recoil != Vector2.Zero)
         {
-            var recoil = ctx.CombatSystem.PeekRecoil(vars.HitId);
-            if (recoil != Vector2.Zero)
-            {
-                var before = ctx.Body.Velocity;
-                var v = before + recoil;
-                // y is down. Clamp only the rise the recoil produced: a player already
-                // climbing faster than the ceiling keeps that ascent.
-                if (recoil.Y < 0f)
-                    v.Y = MathF.Max(v.Y, MathF.Min(before.Y, -MaxRecoilRiseSpeed));
-                ctx.Body.Velocity = v;
-            }
+            var before = LiveVelocity(ctx);
+            var v = before + recoil;
+            // y is down. Clamp only the rise the recoil produced: a player already
+            // climbing faster than the ceiling keeps that ascent.
+            if (recoil.Y < 0f)
+                v.Y = MathF.Max(v.Y, MathF.Min(before.Y, -MaxRecoilRiseSpeed));
+            SetLiveVelocity(ctx, v);
         }
     }
 
     public override void Update(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
         vars.TimeInState += ctx.Dt;
+        vars.FrameInState++;
         _tipTrail.Tick(ctx.Dt);
 
         // Soft mouse-tracking: rotate _stabDir toward the cursor direction, with
@@ -369,8 +368,7 @@ public class StabAction : ActionState
         vars.TipExt = TipExtension(vars.TimeInState / Duration);
         _tipTrail.Push(ctx.Body.Position + vars.StabDir * vars.TipExt);
 
-        if (vars.TimeInState >= HurtboxStartTime &&
-            vars.TimeInState <= HurtboxStartTime + HurtboxActiveDuration &&
+        if (FrameData.IsInWindow(vars.FrameInState, HurtboxStartTime, HurtboxActiveDuration, ctx.Dt) &&
             ctx.Hitboxes != null)
         {
             // Both stab hitboxes use the actual rotated-rectangle polygon for narrow-phase
@@ -392,7 +390,7 @@ public class StabAction : ActionState
             // earliest-contact victim of the plain stab was.
             var   mc       = MovementConfig.Current;
             bool  sticky   = mc.StabSticky;
-            bool  release  = sticky && vars.TimeInState + ctx.Dt > HurtboxStartTime + HurtboxActiveDuration;
+            bool  release  = sticky && FrameData.IsLastWindowFrame(vars.FrameInState, HurtboxStartTime, HurtboxActiveDuration, ctx.Dt);
             var   stick    = !sticky ? StickPhase.None : release ? StickPhase.Release : StickPhase.Hold;
             var   carryVel = ctx.Body.Velocity + vars.StabDir * ((vars.TipExt - prevTipExt) / ctx.Dt);
             float strikeSpeed = release ? mc.StabThrowSpeed : mc.StabStrikeSpeed;
@@ -631,7 +629,8 @@ public class AirWhipKick : ActionState
 
     public override void Enter(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
-        vars.TimeInState = 0f;
+        vars.TimeInState  = 0f;
+        vars.FrameInState = 0;
         vars.IsGrounded  = false;
         vars.HitId       = ctx.HitIds.Next();
         vars.TipExt      = 0f;
@@ -677,12 +676,12 @@ public class AirWhipKick : ActionState
     public override void Update(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
         vars.TimeInState += ctx.Dt;
+        vars.FrameInState++;
         _tipTrail.Tick(ctx.Dt);
         vars.TipExt = TipExtension(vars.TimeInState / Duration);
         _tipTrail.Push(LineOrigin(ctx.Body.Position) + vars.StabDir * vars.TipExt);
 
-        if (vars.TimeInState < HurtboxStartTime ||
-            vars.TimeInState > HurtboxStartTime + HurtboxActiveDuration ||
+        if (!FrameData.IsInWindow(vars.FrameInState, HurtboxStartTime, HurtboxActiveDuration, ctx.Dt) ||
             ctx.Hitboxes == null) return;
 
         // Sweet spot first — see the class comment on publish order.
@@ -858,7 +857,8 @@ public class AirHammerAction : ActionState
 
     public override void Enter(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
-        vars.TimeInState = 0f;
+        vars.TimeInState  = 0f;
+        vars.FrameInState = 0;
         vars.IsGrounded  = false;
         vars.HitId       = ctx.HitIds.Next();
         vars.Facing      = ab.Facing == 0 ? 1 : ab.Facing;
@@ -893,16 +893,19 @@ public class AirHammerAction : ActionState
     {
         if (InActiveWindow(vars.TimeInState) && ctx.Body.Velocity.Y < SlamSpeed)
             ctx.Body.Velocity = new Vector2(ctx.Body.Velocity.X, SlamSpeed);
+    }
 
+    public override void ApplyConnectFeedback(EnvironmentContext ctx, ref ActionVars vars)
+    {
         if (ctx.CombatSystem == null) return;
-        var recoil = ctx.CombatSystem.PeekRecoil(vars.HitId);
-        if (recoil != Vector2.Zero) ctx.Body.Velocity += recoil;
+        ApplyVelocityFeedback(ctx, ctx.CombatSystem.PeekRecoil(vars.HitId));
     }
 
     public override void Update(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
         vars.TimeInState += ctx.Dt;
-        if (!InActiveWindow(vars.TimeInState) || ctx.Hitboxes == null) return;
+        vars.FrameInState++;
+        if (!FrameData.IsInWindow(vars.FrameInState, HurtboxStartTime, HurtboxActiveDuration, ctx.Dt) || ctx.Hitboxes == null) return;
 
         var center    = ctx.Body.Position + new Vector2(vars.Facing * ForwardOffset, DownOffset);
         var strikeDir = Vector2.Normalize(new Vector2(vars.Facing * StrikeForwardLean, 1f));
@@ -1026,7 +1029,8 @@ public class PulseAction : ActionState
 
     public override void Enter(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
-        vars.TimeInState = 0f;
+        vars.TimeInState  = 0f;
+        vars.FrameInState = 0;
         vars.IsGrounded  = ctx.GroundedForActions;
         vars.HitId       = ctx.HitIds.Next();
         ctx.Intents.Consume(IntentType.Circle, ctx.CurrentFrame);
@@ -1065,9 +1069,9 @@ public class PulseAction : ActionState
     public override void Update(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
         vars.TimeInState += ctx.Dt;
+        vars.FrameInState++;
 
-        if (vars.TimeInState < HitboxStartTime ||
-            vars.TimeInState > HitboxStartTime + HitboxActiveDuration ||
+        if (!FrameData.IsInWindow(vars.FrameInState, HitboxStartTime, HitboxActiveDuration, ctx.Dt) ||
             ctx.Hitboxes == null) return;
 
         // Radius lerps from start → end across the active window.
@@ -1233,7 +1237,8 @@ public class BurstAction : ActionState
 
     public override void Enter(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
-        vars.TimeInState = 0f;
+        vars.TimeInState  = 0f;
+        vars.FrameInState = 0;
         vars.IsGrounded  = ctx.GroundedForActions;
         vars.HitId       = ctx.HitIds.Next();
         vars.AttackDir   = ComputeBurstDir(ctx, ab);
@@ -1266,13 +1271,13 @@ public class BurstAction : ActionState
     public override void Update(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
         vars.TimeInState += ctx.Dt;
+        vars.FrameInState++;
 
-        if (vars.TimeInState < HitboxStartTime ||
-            vars.TimeInState > FanStartTime + HitboxActiveDuration ||
+        if (!FrameData.IsInWindow(vars.FrameInState, HitboxStartTime, HitboxActiveDuration, ctx.Dt) ||
             ctx.Hitboxes == null) return;
 
         float knockback = KnockbackMagnitude * MathHelper.Lerp(1f, MaxChargeKnockback, vars.ChargeBoost);
-        if (vars.TimeInState < FanStartTime)
+        if (vars.FrameInState < FrameData.Frames(FanStartTime, ctx.Dt))
         {
             PublishSegment(ctx, in vars, NearCenter(ctx.Body.Position, vars.AttackDir), vars.AttackDir, knockback);
             return;
@@ -1319,7 +1324,7 @@ public class BurstAction : ActionState
 
     // Same 1-frame inbox read as DownAirSlash: PeekHits is per-victim deduped across
     // all the shell's segments (they share one HitId), so this fires once per body.
-    public override void ApplyActionForces(EnvironmentContext ctx, in ActionVars vars)
+    public override void ApplyConnectFeedback(EnvironmentContext ctx, ref ActionVars vars)
     {
         if (ctx.CombatSystem == null || !IsPogo(in vars)) return;
         if (ctx.CombatSystem.PeekHits(vars.HitId) <= 0) return;
@@ -1347,7 +1352,7 @@ public class BurstAction : ActionState
         float scale = VisualReachScale(vars.ChargeBoost);
         int mark = t.Sprite(BurstEffect, null, progress, origin, rot, Color.White, mirror: flipX, scale: scale);
         // Fallback when art is absent: near ring or expanding fan arc matching the live hitbox envelope.
-        if (vars.TimeInState >= HitboxStartTime && vars.TimeInState <= FanStartTime + HitboxActiveDuration)
+        if (vars.TimeInState >= HitboxStartTime && vars.TimeInState < HitboxStartTime + HitboxActiveDuration)
         {
             var color = BurstColorFor(vars.IsGrounded);
             if (vars.TimeInState < FanStartTime)
@@ -1385,7 +1390,8 @@ public class BurstAction : ActionState
     // linear ring sweep Pulse uses. `charge` (vars.ChargeBoost, 0..1) pushes the rim out.
     public static float BurstDist(float t, float charge)
     {
-        float u = MathHelper.Clamp((t - FanStartTime) / HitboxActiveDuration, 0f, 1f);
+        float fanDur = MathF.Max(HitboxActiveDuration - NearDuration, Simulation.FixedDt);
+        float u = MathHelper.Clamp((t - FanStartTime) / fanDur, 0f, 1f);
         float eased = 1f - (1f - u) * (1f - u);
         return MathHelper.Lerp(StartDist, EndDist * MathHelper.Lerp(1f, MaxChargeReach, charge), eased);
     }

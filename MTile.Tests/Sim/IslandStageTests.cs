@@ -78,7 +78,7 @@ public class IslandStageTests
 
         Assert.Equal(1, kos);
         Assert.Equal(who, koIndex);
-        Assert.Equal(1, g.PlayerDeaths);
+        Assert.Equal(who == 0 ? 1 : 0, g.PlayerDeaths);
         Assert.True(frames > 30, "the fall should take a while — the plane is far below");
         Assert.True(p.IsAlive);
         Assert.Equal(p.MaxHealth, p.Health);

@@ -4,12 +4,12 @@
   //debug options: hover_targets
   //pvp: island, fractured_
   // minigame: bird_cliff
-  "Stage": "bird_cliff",
+  "Stage": "island",
   "WindowWidth": 1000,
   "WindowHeight": 900,
   "Fullscreen": true,
-  "DebugDrawHitboxes":          false,
-  "DebugDrawHurtboxes":         false,
+  "DebugDrawHitboxes":          true,
+  "DebugDrawHurtboxes":         true,
   "DebugDrawPlayerOrientation": false,
   "DebugDrawBodies":            false,
   "DrawBackground":             true,
@@ -39,7 +39,7 @@
   "DebugDrawCorridor":           false, // corridor probe scan
   "DebugDrawHealthBars":        false,
   "DebugDrawForceFields":       false,
-  "MouseTrail": false,
+  "MouseTrail": true,
   "DebugDrawPrimitiveDemo": false,
   "DebugDrawDensityDemo": false,
   "DebugDrawMetaballDemo": false,

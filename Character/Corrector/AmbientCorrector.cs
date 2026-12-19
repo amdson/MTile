@@ -115,9 +115,9 @@ public static class AmbientCorrector
         // flush beside a shelf/wall side (0 px over the top) never reads the side-corner
         // bevel as a standable floor and floats beside it in StandingState.
         float maxDx = MathF.Max(0f, t.XExtent - GroundChecker.HorizontalInset);
-        int cMin = (int)MathF.Floor((x - maxDx) / ts), cMax = (int)MathF.Floor((x + maxDx) / ts);
+        int cMin = (int)MathF.Floor((x - maxDx) / ts), cMax = (int)MathF.Ceiling((x + maxDx) / ts) - 1;
         int rMin = (int)MathF.Floor((bandMinY - t.Reach) / ts);
-        int rMax = (int)MathF.Floor((bandMaxY + t.Reach) / ts);
+        int rMax = (int)MathF.Ceiling((bandMaxY + t.Reach) / ts) - 1;
         for (int gtx = cMin; gtx <= cMax; gtx++)
         for (int gty = rMin; gty <= rMax; gty++)
         {
@@ -157,6 +157,31 @@ public static class AmbientCorrector
                 float yTop = c.Y + ry;
                 if (yTop < bandMinY || yTop > bandMaxY) continue;
                 if (yTop < env) { env = yTop; found = true; }
+            }
+        }
+
+        // External shape providers (moving platforms, MV-4): match GroundChecker's scan
+        // so resting on a MovingRectangle grants Legs and StandingState instead of leaving
+        // the player permanently in FallingState. Zero-cost when no platforms exist.
+        if (chunks.Providers.Count > 0)
+        {
+            var probeBox = new BoundingBox(x - maxDx, bandMinY - t.Reach, x + maxDx, bandMaxY + t.Reach);
+            for (int pi = 0; pi < chunks.Providers.Count; pi++)
+            {
+                foreach (var shape in chunks.Providers[pi].ShapesInRect(probeBox))
+                {
+                    var sb = shape.Polygon.GetBoundingBox(shape.Position);
+                    float platHalf = MathF.Min(half, (sb.Right - sb.Left) * 0.5f);
+                    float cx = Math.Clamp(x, sb.Left + platHalf, sb.Right - platHalf);
+                    if (MathF.Abs(x - cx) > maxDx) continue;
+                    float cy = sb.Top + half;
+                    if (TileQuery.IsSolidAt(chunks, cx, cy - ts)) continue;   // ceiling flush over platform
+                    float ry = t.TopSurfaceRy(x - cx, out bool valid);
+                    if (!valid) continue;
+                    float yTop = cy + ry;
+                    if (yTop < bandMinY || yTop > bandMaxY) continue;
+                    if (yTop < env) { env = yTop; found = true; }
+                }
             }
         }
         return env;

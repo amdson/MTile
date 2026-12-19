@@ -14,6 +14,10 @@ public class LedgeGrabState : MovementState
 {
     public override AnimTag AnimationTag => AnimTag.LedgeGrab;
 
+    // Hanging slightly back from the ledge wall, conservatively inside the body (hang.json).
+    public override BoundingBox HurtboxBounds(PhysicsBody body, int facing, in MovementVars vars)
+        => FacingBox(body.Position, _wallDir, -6.0f, 4.5f, -8.5f, 11.5f);
+
     private readonly int _wallDir;
     private FloatingSurfaceDistance _wall;
     private FloatingSurfaceDistance _floor;
@@ -95,7 +99,9 @@ public class LedgeGrabState : MovementState
         // ...unless the body is already high enough to crawl over (LedgePullState.CrawlsOver):
         // then the pull just ends and the body carries on over the lip instead of being
         // hauled back to the hang.
+        // True while the corner's lip tile is still solid terrain (MV-3).
         if (ctx.PreviousState(0) is LedgePullState pull && pull.WallDir == _wallDir
+            && LipStillSolid(ctx.Chunks, abilities.GrabbedCorner, _wallDir)
             && !PullCompleted(ctx, abilities)
             && !LedgePullState.CrawlsOver(ctx, abilities))
             return true;
@@ -103,9 +109,20 @@ public class LedgeGrabState : MovementState
         // Dropdown.Exit made the offer (DropChainDir + GrabbedCorner) because the
         // corner checkers can't see the foot-level drop corner from the mid-slide
         // pose; one-frame window, same Exit-before-scan idiom as path C.
-        if (ctx.PreviousState(0) is DropdownState && abilities.DropChainDir == _wallDir)
+        if (ctx.PreviousState(0) is DropdownState && abilities.DropChainDir == _wallDir
+            && LipStillSolid(ctx.Chunks, abilities.GrabbedCorner, _wallDir))
             return true;
         return false;
+    }
+
+    // Re-verify the lip cell behind GrabbedCorner is still Solid (MV-3: hanging or
+    // re-grabbing must end immediately if the lip tile is destroyed).
+    internal static bool LipStillSolid(ChunkMap chunks, Vector2 corner, int wallDir)
+    {
+        if (chunks == null) return true;
+        int gx = (int)MathF.Floor((corner.X + wallDir * 0.5f) / Chunk.TileSize);
+        int gy = (int)MathF.Floor((corner.Y + 0.5f) / Chunk.TileSize);
+        return chunks.IsSolidCell(gx, gy);
     }
 
     // Same completion geometry as LedgePullState (reads the pull's resolved goal
@@ -127,6 +144,8 @@ public class LedgeGrabState : MovementState
 
     public override bool CheckConditions(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)
     {
+        // A hang cannot outlive the tile it grips (MV-3), even during entry grace.
+        if (!LipStillSolid(ctx.Chunks, abilities.GrabbedCorner, _wallDir)) return false;
         // Entry grace: drop-in enters with Down still held, and a re-grab from an
         // abandoned pull needs the damper a few frames to absorb the pull's velocity
         // before an away/Down exit may carry it out of the state.
@@ -454,6 +473,7 @@ public class LedgePullState : MovementState
     public override bool CheckConditions(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)
     {
         if (!ctx.Input.Up) return false;
+        if (!LedgeGrabState.LipStillSolid(ctx.Chunks, abilities.GrabbedCorner, _wallDir)) return false;
         if (vars.TimeInState >= MovementConfig.Current.MaxLipManeuverTime) return false;
 
         // Completion is judged against the grabbed corner and the pull's resolved goal
@@ -588,6 +608,10 @@ public class LedgeJumpState : MovementState
     public override int PassivePriority => MovementPriorities.LedgeJumpPassive;
     public override MovementCapability RequiredCapabilities => MovementCapability.Jump;
     public override AnimTag AnimationTag => AnimTag.LedgeJump;
+
+    // Upright ledge launch matching airborne com offset (ledgejump.json).
+    public override BoundingBox HurtboxBounds(PhysicsBody body, int facing, in MovementVars vars)
+        => FacingBox(body.Position, facing, -5.0f, 6.0f, -8.0f, 11.5f);
 
     // Legs fully extended below the body center: a standing body's floor line.
     private static float LegReach => PlayerCharacter.StandingHeight - PlayerCharacter.Radius;

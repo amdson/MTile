@@ -268,14 +268,20 @@ public abstract class SlashLikeAction : ActionState
         ? ComboClickLookbackFrames
         : IntentBuffer.OpenerLookbackFrames;
 
-    protected static bool PeekSlashClick(EnvironmentContext ctx, int maxAgeFrames)
-        => ctx.Intents.Peek(IntentType.Click,     ctx.CurrentFrame, out _, maxAgeFrames)
-        || ctx.Intents.Peek(IntentType.LongClick, ctx.CurrentFrame, out _, maxAgeFrames);
+    // True for actions allowed to consume a short Click that began with Shift held
+    // (GuardRetaliate on a charged parry, DashSlash mid-dash, GrabbedSlash while held).
+    // Plain slashes decline Shift-opened clicks so an early Shift+LMB grab tap in recovery
+    // does not misfire a combo slash while Shift is held.
+    protected virtual bool AcceptShiftOpenedClick => false;
 
-    protected static void ConsumeSlashClick(EnvironmentContext ctx, int maxAgeFrames)
+    protected bool PeekSlashClick(EnvironmentContext ctx, int maxAgeFrames)
+        => ctx.Intents.Peek(IntentType.Click,     ctx.CurrentFrame, out _, maxAgeFrames, allowShiftOpened: AcceptShiftOpenedClick)
+        || ctx.Intents.Peek(IntentType.LongClick, ctx.CurrentFrame, out _, maxAgeFrames, allowShiftOpened: AcceptShiftOpenedClick);
+
+    protected void ConsumeSlashClick(EnvironmentContext ctx, int maxAgeFrames)
     {
-        if (!ctx.Intents.Consume(IntentType.Click, ctx.CurrentFrame, maxAgeFrames))
-            ctx.Intents.Consume(IntentType.LongClick, ctx.CurrentFrame, maxAgeFrames);
+        if (!ctx.Intents.Consume(IntentType.Click, ctx.CurrentFrame, maxAgeFrames, allowShiftOpened: AcceptShiftOpenedClick))
+            ctx.Intents.Consume(IntentType.LongClick, ctx.CurrentFrame, maxAgeFrames, allowShiftOpened: AcceptShiftOpenedClick);
     }
 
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState ab)
@@ -307,6 +313,7 @@ public abstract class SlashLikeAction : ActionState
     public override void Enter(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
         vars.TimeInState     = 0f;
+        vars.FrameInState    = 0;
         vars.AttackDir        = ComputeSlashDir(ctx, ab);
         vars.HitId           = ctx.HitIds.Next();
         vars.AttackConnected = false;
@@ -336,21 +343,12 @@ public abstract class SlashLikeAction : ActionState
     public override void Update(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
         vars.TimeInState += ctx.Dt;
+        vars.FrameInState++;
         var dot = ComputeDotPosition(ctx.Body.Position, in vars);
         _trail.Tick(ctx.Dt);
         _trail.Push(dot);
 
-        // Hit-confirm latch (Phase 3): poll the prior frame's connection count for
-        // this HitId. Entity hits are deduped per target, so the count is non-zero
-        // only on the frame after a fresh connection — latch it so OnExitSetFlags
-        // (which fires a few frames later, after the active window) can gate combos.
-        if (!vars.AttackConnected && ctx.CombatSystem != null
-            && ctx.CombatSystem.PeekHits(vars.HitId) > 0)
-            vars.AttackConnected = true;
-
-        float windowStart = HurtboxStartSeconds;
-        float windowEnd   = windowStart + HurtboxActiveSeconds;
-        if (vars.TimeInState >= windowStart && vars.TimeInState <= windowEnd && ctx.Hitboxes != null)
+        if (FrameData.IsInWindow(vars.FrameInState, HurtboxStartSeconds, HurtboxActiveSeconds, ctx.Dt) && ctx.Hitboxes != null)
         {
             // Oriented capsule from the body's edge out to the reach (see
             // HitShape), rotated onto the swing direction — so the damage volume
@@ -481,10 +479,16 @@ public abstract class SlashLikeAction : ActionState
                     ctx.Body.Velocity = new Vector2(aimSign * stepSpeed, v.Y);
             }
         }
+    }
 
+    // Consume 1-frame hit-confirm + recoil inboxes even when hitstopFrozen (e.g. an
+    // armored S3 trade), routing velocity into HeldVelocity while parked in hitstop.
+    public override void ApplyConnectFeedback(EnvironmentContext ctx, ref ActionVars vars)
+    {
         if (ctx.CombatSystem == null) return;
-        var recoil = ctx.CombatSystem.PeekRecoil(vars.HitId);
-        if (recoil != Vector2.Zero) ctx.Body.Velocity += recoil;
+        if (!vars.AttackConnected && ctx.CombatSystem.PeekHits(vars.HitId) > 0)
+            vars.AttackConnected = true;
+        ApplyVelocityFeedback(ctx, ctx.CombatSystem.PeekRecoil(vars.HitId));
     }
 }
 
@@ -967,25 +971,24 @@ public class DownAirSlash : SlashLikeAction
         c.StampRecoveryForSeconds(FrameData.DownAirSlash.EndLag, f, dt);
     }
 
+    public override void ApplyActionForces(EnvironmentContext ctx, in ActionVars vars) { }
+
     // Replaces the base's plain `Velocity += recoil` on an ENTITY connect (see the
     // class comment for why additive can't work there). Terrain-only contacts keep the
-    // additive form, scaled by TileRecoilShare.
-    public override void ApplyActionForces(EnvironmentContext ctx, in ActionVars vars)
+    // additive form, scaled by TileRecoilShare. Runs in ApplyConnectFeedback so a
+    // simultaneous hitstop freeze never drops the pogo.
+    public override void ApplyConnectFeedback(EnvironmentContext ctx, ref ActionVars vars)
     {
         if (ctx.CombatSystem == null) return;
 
-        // PeekHits is the count of entities this HitId connected with on the frame
-        // just resolved — the same 1-frame inbox PeekRecoil rides, and deduped per
-        // (HitId, target), so it reads non-zero exactly once per victim per attack.
         if (ctx.CombatSystem.PeekHits(vars.HitId) <= 0)
         {
-            // Nothing but terrain (or nothing at all): plain additive bounce, trimmed
-            // to the stock slash's strength so hard rock feels the way it always did.
             var tile = ctx.CombatSystem.PeekRecoil(vars.HitId);
-            if (tile != Vector2.Zero) ctx.Body.Velocity += tile * TileRecoilShare;
+            if (tile != Vector2.Zero) ApplyVelocityFeedback(ctx, tile * TileRecoilShare);
             return;
         }
 
+        vars.AttackConnected = true;
         ApplyEntityPogo(ctx, ctx.CombatSystem.PeekRecoil(vars.HitId));
     }
 
@@ -999,14 +1002,14 @@ public class DownAirSlash : SlashLikeAction
         // upward share. Clamp it into the pogo band; the floor is what makes a bounce
         // off a featherweight still feel like a bounce.
         float bounce = scale * MathHelper.Clamp(MathF.Abs(recoil.Y), PogoSpeed, PogoMaxSpeed);
-        var v = ctx.Body.Velocity;
+        var v = LiveVelocity(ctx);
         // Min, not assignment: y is down, so this only ever makes the velocity MORE
         // upward. A player already rising faster than the pogo keeps their ascent.
         v.Y = MathF.Min(v.Y, -bounce);
         // Horizontal recoil is small (the chop is near-vertical) and reads fine added
         // straight on — it's just the sideways lean of an off-axis hit.
         v.X += recoil.X * scale;
-        ctx.Body.Velocity = v;
+        SetLiveVelocity(ctx, v);
     }
 }
 
@@ -1056,6 +1059,7 @@ public class DashSlash : SlashLikeAction
     public override string   SwingEffect         => HeavyEffect;
 
     public override int PassivePriority => 53;
+    protected override bool AcceptShiftOpenedClick => true;
 
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState ab)
     {
@@ -1112,6 +1116,7 @@ public class GuardRetaliateAction : SlashLikeAction
     // for the frame hitstun ended, so it never landed (2026-11-06). Flinch (60) and a grab
     // latch still interrupt it.
     public override int ActivePriority  => 50;
+    protected override bool AcceptShiftOpenedClick => true;
 
     protected override int SlashClickLookbackFrames => IntentBuffer.DefaultLookbackFrames;
 
@@ -1174,6 +1179,7 @@ public class GrabbedSlash : SlashLikeAction
     // is the only attack available.
     public override int PassivePriority => 36;
     public override bool AllowedWhileGrabbed => true;
+    protected override bool AcceptShiftOpenedClick => true;
 
     protected override int SlashClickLookbackFrames => IntentBuffer.DefaultLookbackFrames;
 

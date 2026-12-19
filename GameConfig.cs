@@ -135,9 +135,9 @@ public sealed class GameConfig
     // long-standing hardcoded value.
     public float CameraZoom                { get; set; } = 1.55f;
 
-    // Cosmetic: tiny particle trail under the cursor so it's easier to spot
+    // Cosmetic: glowing ribbon trail under the cursor so it's easier to spot
     // against busy terrain. Set false to disable; toggle independently of debug overlays.
-    public bool MouseTrail { get; set; } = false;
+    public bool MouseTrail { get; set; } = true;
 
     // Cosmetic: movement/attack particles (Drawing/MotionFxSystem) — jump dust, air-jump
     // ring, landing/skid/wall-slide dust, speed lines, dash burst, launch smoke, charge

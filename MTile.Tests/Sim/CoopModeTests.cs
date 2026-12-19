@@ -18,9 +18,9 @@ public class CoopModeTests
 
     private static Simulation Build(bool coop, Vector2? respawn = null)
     {
-        var stage = new Stage { Name = "coop-test", Terrain = Floor, PlayerSpawn = new Vector2(40f, 38f), Coop = coop, Populate = _ => { } };
+        var stage = new Stage { Name = "coop-test", Terrain = Floor, PlayerSpawn = new Vector2(40f, 18f), Coop = coop, Populate = _ => { } };
         var sim = new Simulation(new GameConfig { SpawnSecondPlayer = false }, stage);
-        sim.AddSecondaryPlayer(new Vector2(100f, 38f));
+        sim.AddSecondaryPlayer(new Vector2(100f, 18f));
         if (respawn is Vector2 r) sim.RespawnPoint = r;
         return sim;
     }
@@ -76,13 +76,15 @@ public class CoopModeTests
     [Fact]
     public void Coop_DeadSecondaryRespawnsAtRespawnPoint_AndCountsADeath()
     {
-        var sim = Build(coop: true, respawn: new Vector2(60f, 38f));
+        var sim = Build(coop: true, respawn: new Vector2(60f, 18f));
         var p2 = sim.SecondaryPlayers[0].Player;
+        int p2Respawns = 0;
+        sim.OnPlayerRespawn += (idx, _) => { if (idx == 1) p2Respawns++; };
         p2.Health = -1f;
-        float p1Before = sim.Player.Body.Position.X;
         sim.Step(new PlayerInput());
         Assert.True(p2.IsAlive);
-        Assert.Equal(1, sim.PlayerDeaths);
+        Assert.Equal(1, p2Respawns);
+        Assert.Equal(0, sim.PlayerDeaths);   // PlayerDeaths counts the primary player only
         // Respawned beside the checkpoint: 24 px right of RespawnPoint, i.e. (60+24)-40
         // ahead of where the primary stood. Relative, because both bodies settle on the
         // first frame.
@@ -94,11 +96,14 @@ public class CoopModeTests
     {
         var sim = Build(coop: false);
         var p2 = sim.SecondaryPlayers[0].Player;
+        int p2Respawns = 0;
+        sim.OnPlayerRespawn += (idx, _) => { if (idx == 1) p2Respawns++; };
         p2.Health = -1f;
         sim.Step(new PlayerInput());
         Assert.True(p2.IsAlive);
         Assert.Equal(p2.MaxHealth, p2.Health);
-        Assert.Equal(1, sim.PlayerDeaths);
+        Assert.Equal(1, p2Respawns);
+        Assert.Equal(0, sim.PlayerDeaths);
     }
 
     [Fact]

@@ -15,6 +15,11 @@ public class FallingState : MovementState
     public override int PassivePriority => MovementPriorities.FallingPassive;
     public override MovementResource Uses => MovementResource.Air | MovementResource.Hands;
 
+    // Airborne pose sits slightly lower than the physics polygon (fall.json / apex.json com
+    // offset); kept conservative and inside the visual torso/head silhouette.
+    public override BoundingBox HurtboxBounds(PhysicsBody body, int facing, in MovementVars vars)
+        => FacingBox(body.Position, facing, -5.5f, 5.5f, -10.5f, 10.5f);
+
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState abilities) => true;
     public override bool CheckConditions(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars) => true;
 
@@ -135,6 +140,14 @@ public class CrouchedState : MovementState
     public override MovementResource Requires => MovementResource.Legs;
     public override MovementResource Uses => MovementResource.Legs | MovementResource.Support;
     public override bool GroundedForActions => true;
+
+    // Compact low crouch with slight forward lean (crouchwalk.json), tucked conservatively
+    // inside the lowered crouched body (top ~19.7 px above floor, clear of high dives).
+    public override BoundingBox HurtboxBounds(PhysicsBody body, int facing, in MovementVars vars)
+    {
+        float legDrop = MathF.Max(0f, MovementConfig.Current.CrouchHoverOffset);
+        return FacingBox(body.Position, facing, -4.8f, 6.2f, -12.5f, body.Bounds.Bottom - body.Position.Y - 0.7f + legDrop);
+    }
 
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState abilities)
     {

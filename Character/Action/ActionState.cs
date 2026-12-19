@@ -142,6 +142,34 @@ public abstract class ActionState
     // of, not in competition with, the movement-driven force. Default no-op.
     public virtual void ApplyActionForces(EnvironmentContext ctx, in ActionVars vars) { }
 
+    // Consume the 1-frame CombatSystem connect inboxes (recoil, pogo, hit-confirm).
+    // Called every frame even while hitstopFrozen so a simultaneous trade/armor freeze
+    // never drops last frame's connect recoil before CombatSystem clears its inboxes.
+    public virtual void ApplyConnectFeedback(EnvironmentContext ctx, ref ActionVars vars) { }
+
+    // Route attacker-side velocity feedback (recoil/pogo) into HeldVelocity while the
+    // body is parked in hitstop, or directly onto Body.Velocity otherwise.
+    protected static void ApplyVelocityFeedback(EnvironmentContext ctx, Vector2 delta)
+    {
+        if (delta == Vector2.Zero) return;
+        var c = ctx.Combat;
+        if (c != null && c.HoldingBody) c.HeldVelocity += delta;
+        else ctx.Body.Velocity += delta;
+    }
+
+    protected static Vector2 LiveVelocity(EnvironmentContext ctx)
+    {
+        var c = ctx.Combat;
+        return (c != null && c.HoldingBody) ? c.HeldVelocity : ctx.Body.Velocity;
+    }
+
+    protected static void SetLiveVelocity(EnvironmentContext ctx, Vector2 v)
+    {
+        var c = ctx.Combat;
+        if (c != null && c.HoldingBody) c.HeldVelocity = v;
+        else ctx.Body.Velocity = v;
+    }
+
     // How far through this activation we are, normalized [0,1], for the animation layer ONLY
     // (render-only — never read by the sim). The overlay clip is remapped onto it, so the
     // authored pose sweeps once over the action regardless of how long the action actually

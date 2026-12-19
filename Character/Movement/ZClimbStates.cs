@@ -26,6 +26,10 @@ public class ZTrunkSlideState : MovementState
     public override MovementCapability RequiredCapabilities => MovementCapability.WallCling;
     public override AnimTag AnimationTag => AnimTag.ZTrunkSlide;
 
+    // Clinging along a z-layer trunk, conservatively inside the body (trunkslide.json).
+    public override BoundingBox HurtboxBounds(PhysicsBody body, int facing, in MovementVars vars)
+        => FacingBox(body.Position, facing, -5.0f, 6.5f, -8.5f, 11.5f);
+
     // px: the trunk's center must lie at least this far in the held direction for the
     // press to count as "toward" it. Centered, a sideways press lets go (and never snags).
     private const float TowardMargin = 2f;
@@ -152,6 +156,9 @@ public class ZTrunkJumpState : MovementState
     public override MovementResource Uses => MovementResource.Air | MovementResource.Hands;
     public override MovementCapability RequiredCapabilities => MovementCapability.Jump;
     public override AnimTag AnimationTag => _vertical ? AnimTag.WallJumpInward : AnimTag.WallJump;
+
+    public override BoundingBox HurtboxBounds(PhysicsBody body, int facing, in MovementVars vars)
+        => FacingBox(body.Position, facing, -5.0f, 6.0f, -8.0f, 11.5f);
 
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState abilities)
     {

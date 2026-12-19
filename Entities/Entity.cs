@@ -286,6 +286,7 @@ public class Entity : IHittable
         d.Team         = Team;
         d.Polygon      = Body.Polygon;   // immutable shape
         d.Impact       = Body.Impact;    // immutable config
+        d.Sprite       = Sprite;         // visual handle for Generic rehydration
         d.HitGeneration  = HitGeneration;
         d.LastHitImpulse = LastHitImpulse;
         d.LastHitDir     = LastHitDir;

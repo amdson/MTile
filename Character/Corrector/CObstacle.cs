@@ -58,8 +58,8 @@ public sealed class CObstacleTemplate
     {
         int ts = Chunk.TileSize;
         float half = ts * 0.5f;
-        int cMin = (int)MathF.Floor((pos.X - Reach) / ts), cMax = (int)MathF.Floor((pos.X + Reach) / ts);
-        int rMin = (int)MathF.Floor((pos.Y - Reach) / ts), rMax = (int)MathF.Floor((pos.Y + Reach) / ts);
+        int cMin = (int)MathF.Floor((pos.X - Reach) / ts), cMax = (int)MathF.Ceiling((pos.X + Reach) / ts) - 1;
+        int rMin = (int)MathF.Floor((pos.Y - Reach) / ts), rMax = (int)MathF.Ceiling((pos.Y + Reach) / ts) - 1;
         float maxPen = 0f;
         for (int gtx = cMin; gtx <= cMax; gtx++)
         for (int gty = rMin; gty <= rMax; gty++)

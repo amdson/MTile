@@ -72,7 +72,7 @@ public class BlockPaintAction : ActionState
     // charge already locks the hold into charging (ChargeLocksPaint).
     internal const float ChargeDelay = 0.1f;
 
-    public override int ActivePriority  => 8;
+    public override int ActivePriority  => 10;
     public override int PassivePriority => 10;
     // Freely interruptible hold — entrants fire over it as if from neutral (an
     // attack can always cancel a build), reading the countdown straight through.
@@ -416,7 +416,7 @@ public class BlockPaintAction : ActionState
 // a bug (a tile that appears one frame after you clicked, one cell off where you aimed).
 public class BlockPlaceAction : ActionState
 {
-    public override int ActivePriority  => 8;
+    public override int ActivePriority  => 10;
     public override int PassivePriority => 10;
     // Same as BlockPaintAction: an interruptible hold, transparent to entrants.
     public override bool NeutralForEntry => true;

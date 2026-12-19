@@ -5,7 +5,6 @@
   "AirDrag": 300,
   "QuadraticAirDrag": 0.0005,
   "JumpVelocity": -87.5,
-  "MaxAssistRiseSpeed": 173,
   "JumpPushForce": 7500,
   "JumpTopSpeed": 145,
   "JumpHoldForce": -1312.5,

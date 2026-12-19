@@ -285,7 +285,12 @@ public class InputParser
                 }
                 else if (holdIsClick && currentFrame > _lastClickEmitted)
                 {
-                    buffer.Issue(new ActionIntent { Type = IntentType.Click, IssuedFrame = currentFrame });
+                    buffer.Issue(new ActionIntent
+                    {
+                        Type            = IntentType.Click,
+                        IssuedFrame     = currentFrame,
+                        OpenedWithShift = _activePressShift,
+                    });
                     _lastClickEmitted = currentFrame;
                 }
                 else if (holdIsStab && currentFrame > _lastStabEmitted)

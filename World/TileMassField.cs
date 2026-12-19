@@ -68,6 +68,17 @@ public sealed class TileMassField
     private readonly Dictionary<(int gtx, int gty), MassBucket> _mass = new();
     private readonly List<(int gtx, int gty)> _scratchPrune = new();
 
+    // Scratch buffers for Deposit's iterative wave-front cascade. Cleared inside Deposit,
+    // never persisted across calls, so they carry no rollback state.
+    private struct WaveIncoming
+    {
+        public float    FromN, FromS, FromE, FromW;
+        public EntityId Wave;
+    }
+    private Dictionary<(int gtx, int gty), WaveIncoming> _waveCur  = new();
+    private Dictionary<(int gtx, int gty), WaveIncoming> _waveNext = new();
+    private readonly List<(int gtx, int gty)> _waveOrder = new();
+
 
     // Drop `amount` of mass at (gtx, gty). Returns the number of tiles committed by
     // this deposit and everything it cascaded into. `wave` tags the mass with its
@@ -80,105 +91,143 @@ public sealed class TileMassField
     // any face. An existing spike counts as occupied, so a held stroke forwards past the
     // spikes it has laid and spreads along the surface. Like `type` and `owner`, `team`
     // is not stored on the bucket.
+    //
+    // Iterative breadth-first wave-front cascade (levels 0..MaxSpillDepth):
+    //   • Every cell updates `_mass` BEFORE the next depth reads it, eliminating the
+    //     re-entrant read-modify-write that created or clobbered mass.
+    //   • Because the 2D grid is bipartite, all cells in wave `d` share chessboard parity
+    //     `(x + y) & 1`, so no two cells in the same wave are 4-neighbours — commits
+    //     within a wave cannot affect each other's support.
+    //   • Incoming shares accumulate per cardinal face and sum as `(N + S) + (E + W)`,
+    //     making horizontal reflection bit-for-bit symmetric (IEEE-754 `+` commutes).
     public int Deposit(ChunkMap chunks, int gtx, int gty, float amount, TileType type,
                        EntityId wave = default, byte owner = BlockOwnership.None, int team = 0)
-        => DepositAt(chunks, gtx, gty, amount, type, wave, owner, team, 0);
-
-    private int DepositAt(ChunkMap chunks, int gtx, int gty, float amount, TileType type,
-                          EntityId wave, byte owner, int team, int depth)
     {
-        if (amount < EpsAmount || depth > MaxSpillDepth) return 0;
+        if (amount < EpsAmount) return 0;
         // Mass of a material no player can build with (natural Wood, the bedrock walls)
         // places nothing, whoever deposits it: a wood clod that lands must not grow trunks.
         if (!TileTypes.IsPlaceable(type)) return 0;
 
-        var key = (gtx, gty);
-        _mass.TryGetValue(key, out var bucket);
-        // Crystal-wave residue yields (todo.txt #7): leftover mass a crystal wave pooled
-        // here must not claim someone's later stroke and turn it into crystals. Any
-        // other deposit simply replaces it (it is cheap mass that was going to decay).
-        if (bucket.Amount >= EpsAmount && !bucket.Wave.IsNone && bucket.Wave != wave
-            && chunks.Crystals.IsWave(bucket.Wave))
-            bucket = default;
-        // First REAL wave owns the bucket. An untagged bucket (manual paint —
-        // notably the live stroke that precedes an eruption at the same cells)
-        // is claimed by the first tagged deposit: otherwise the eruption's mass
-        // merges in as None, commits ungated, and the backward race survives
-        // exactly where the wave launches. Two real waves stay first-wins.
-        if (bucket.Amount >= EpsAmount && !bucket.Wave.IsNone) wave = bucket.Wave;
+        _waveCur.Clear();
+        _waveCur[(gtx, gty)] = new WaveIncoming { FromN = amount, Wave = wave };
 
-        // Walls block avalanches (todo #4): a wave's spill never ENTERS solid the wave
-        // didn't make — pre-existing terrain, anyone's barricade, another wave. The
-        // share is absorbed by the face. Without this a lump deposit beside a wall
-        // forwards whole units through the occupied cell and grows tiles on the far
-        // side of a 1-thick barricade. Hops only (depth > 0): the root deposit is the
-        // ball's own cell, which MassBall already keeps off foreign solid once armed.
-        // Its own fresh cells still forward — that is how a wave thickens — and
-        // untagged building keeps the forward-through-occupied behaviour above.
-        if (depth > 0 && !wave.IsNone && chunks.IsForeignToWave(wave, gtx, gty)) return 0;
-
-        float cur = bucket.Amount + amount;
-        // A crystal wave (todo.txt #7) runs this exact cascade, but its commits are
-        // crystal requests (ChunkMap.TryRequestCrystal) rather than tiles: same
-        // free-cell + support test shape, so the wave covers the cells an ordinary
-        // avalanche would have built, and it can't enter solid (the hop test above
-        // already refuses it, since a crystal wave never marks a cell as its own).
-        bool crystal = !wave.IsNone && chunks.Crystals.IsWave(wave);
-
-        // Drain in whole units rather than handling one crossing per call. A painter
-        // trickles in less than a unit per frame so this loops at most once, but a lump
-        // deposit (a mass ball's per-frame leak, a block burst's injection) carries many
-        // units and has to pay them all out — otherwise a 5-unit drop advances the
-        // cascade by one unit and silently banks the rest.
         int committed = 0;
-        while (cur >= Threshold)
+        for (int depth = 0; depth <= MaxSpillDepth && _waveCur.Count > 0; depth++)
         {
-            bool took;
-            if (crystal) took = chunks.TryRequestCrystal(gtx, gty, wave);
-            else if (type == TileType.Spike) took = chunks.TryRequestSpike(gtx, gty, team, rooting: true);
-            else
+            _waveOrder.Clear();
+            foreach (var k in _waveCur.Keys) _waveOrder.Add(k);
+            _waveOrder.Sort(static (a, b) =>
             {
-                // The cell must be free on the layer the material goes on (leaves +1, the
-                // rest mid): dirt lands over a trunk or behind a leaf. On the mid plane a
-                // spike tile is open air to a block: the request replaces it.
-                var z = TileTypes.DefaultZLayer(type);
-                var state = chunks.GetCellState(gtx, gty, z);
-                bool free = (z == TileZLayer.Mid ? state.IsOpen() : state == TileState.Empty)
-                         && !chunks.Graph.TryGet(gtx, gty, z, out _);
-                took = free && chunks.TryRequestTile(gtx, gty, type, wave, owner) != null;
-            }
-            if (took)
+                int cy = a.gty.CompareTo(b.gty);
+                return cy != 0 ? cy : a.gtx.CompareTo(b.gtx);
+            });
+
+            _waveNext.Clear();
+            for (int i = 0; i < _waveOrder.Count; i++)
             {
-                // Committed here. Anything left over keeps flowing outward.
-                cur -= Threshold;
-                committed++;
-                committed += Spill(chunks, gtx, gty, cur, type, wave, owner, team, depth);
-                cur = 0f;
-                break;
+                var key = _waveOrder[i];
+                var inc = _waveCur[key];
+                float incoming = (inc.FromN + inc.FromS) + (inc.FromE + inc.FromW);
+                if (incoming < EpsAmount) continue;
+
+                int cx = key.gtx, cy = key.gty;
+                var cellWave = inc.Wave;
+
+                _mass.TryGetValue(key, out var bucket);
+                // Crystal-wave residue yields (todo.txt #7): leftover mass a crystal wave pooled
+                // here must not claim someone's later stroke and turn it into crystals. Any
+                // other deposit simply replaces it (it is cheap mass that was going to decay).
+                if (bucket.Amount >= EpsAmount && !bucket.Wave.IsNone && bucket.Wave != cellWave
+                    && chunks.Crystals.IsWave(bucket.Wave))
+                    bucket = default;
+                // First REAL wave owns the bucket. An untagged bucket (manual paint —
+                // notably the live stroke that precedes an eruption at the same cells)
+                // is claimed by the first tagged deposit: otherwise the eruption's mass
+                // merges in as None, commits ungated, and the backward race survives
+                // exactly where the wave launches. Two real waves stay first-wins.
+                if (bucket.Amount >= EpsAmount && !bucket.Wave.IsNone) cellWave = bucket.Wave;
+
+                // Walls block avalanches (todo #4): a wave's spill never ENTERS solid the wave
+                // didn't make — pre-existing terrain, anyone's barricade, another wave. The
+                // share is absorbed by the face. Hops only (depth > 0): the root deposit is the
+                // ball's own cell, which MassBall already keeps off foreign solid once armed.
+                if (depth > 0 && !cellWave.IsNone && chunks.IsForeignToWave(cellWave, cx, cy)) continue;
+
+                float cur = bucket.Amount + incoming;
+                bool crystal = !cellWave.IsNone && chunks.Crystals.IsWave(cellWave);
+                float spillTotal = 0f;
+
+                while (cur >= Threshold)
+                {
+                    bool took;
+                    if (crystal) took = chunks.TryRequestCrystal(cx, cy, cellWave);
+                    else if (type == TileType.Spike) took = chunks.TryRequestSpike(cx, cy, team, rooting: true);
+                    else
+                    {
+                        var z = TileTypes.DefaultZLayer(type);
+                        var state = chunks.GetCellState(cx, cy, z);
+                        bool free = (z == TileZLayer.Mid ? state.IsOpen() : state == TileState.Empty)
+                                 && !chunks.Graph.TryGet(cx, cy, z, out _);
+                        took = free && chunks.TryRequestTile(cx, cy, type, cellWave, owner) != null;
+                    }
+                    if (took)
+                    {
+                        // Committed here. Anything left over keeps flowing outward.
+                        cur -= Threshold;
+                        committed++;
+                        spillTotal += cur;
+                        cur = 0f;
+                        break;
+                    }
+
+                    // Occupied, or free but unsupported: hand one unit to the neighbours and
+                    // keep looping on what's left.
+                    cur -= Threshold;
+                    spillTotal += Threshold;
+                }
+
+                if (cur > 0f) _mass[key] = new MassBucket { Amount = cur, Wave = cellWave };
+                else          _mass.Remove(key);
+
+                if (spillTotal >= EpsAmount && depth < MaxSpillDepth)
+                {
+                    float share = spillTotal * SpillShare;
+                    AddWaveShare(_waveNext, cx,     cy - 1, share, 0, cellWave); // enters from South
+                    AddWaveShare(_waveNext, cx,     cy + 1, share, 1, cellWave); // enters from North
+                    AddWaveShare(_waveNext, cx + 1, cy,     share, 2, cellWave); // enters from West
+                    AddWaveShare(_waveNext, cx - 1, cy,     share, 3, cellWave); // enters from East
+                }
             }
 
-            // Occupied, or free but unsupported: hand one unit to the neighbours and
-            // keep looping on what's left.
-            cur -= Threshold;
-            committed += Spill(chunks, gtx, gty, Threshold, type, wave, owner, team, depth);
+            (_waveCur, _waveNext) = (_waveNext, _waveCur);
         }
 
-        if (cur > 0f) _mass[key] = new MassBucket { Amount = cur, Wave = wave };
-        else          _mass.Remove(key);
+        _waveCur.Clear();
+        _waveNext.Clear();
+        _waveOrder.Clear();
         return committed;
     }
 
-    private int Spill(ChunkMap chunks, int gtx, int gty, float amount, TileType type,
-                      EntityId wave, byte owner, int team, int depth)
+    private static void AddWaveShare(Dictionary<(int gtx, int gty), WaveIncoming> dst,
+                                     int gtx, int gty, float share, int fromFace, EntityId wave)
     {
-        if (amount < EpsAmount) return 0;
-        float share = amount * SpillShare;
-        int n = 0;
-        n += DepositAt(chunks, gtx,     gty - 1, share, type, wave, owner, team, depth + 1);
-        n += DepositAt(chunks, gtx + 1, gty,     share, type, wave, owner, team, depth + 1);
-        n += DepositAt(chunks, gtx,     gty + 1, share, type, wave, owner, team, depth + 1);
-        n += DepositAt(chunks, gtx - 1, gty,     share, type, wave, owner, team, depth + 1);
-        return n;
+        var key = (gtx, gty);
+        dst.TryGetValue(key, out var e);
+        switch (fromFace)
+        {
+            case 0: e.FromS += share; break;
+            case 1: e.FromN += share; break;
+            case 2: e.FromW += share; break;
+            default: e.FromE += share; break;
+        }
+        if (!wave.IsNone)
+        {
+            if (e.Wave.IsNone
+                || wave.Index < e.Wave.Index
+                || (wave.Index == e.Wave.Index && wave.Generation < e.Wave.Generation))
+                e.Wave = wave;
+        }
+        dst[key] = e;
     }
 
     // Exponential bleed + prune. Called once per frame from ChunkMap.TickSprouts.

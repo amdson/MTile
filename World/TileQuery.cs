@@ -51,10 +51,15 @@ public static class TileQuery
         {
             _chunks = chunks;
             _left = left; _top = top; _right = right; _bottom = bottom;
+            // Half-open [left, right) × [top, bottom) bounds: mirror-symmetric across
+            // x ↦ -x (a tile whose left edge equals `right` is excluded just as a tile
+            // whose right edge equals `left` is excluded).
             _cx    = (int)MathF.Floor(left   / ChunkPixelSize);
-            _cxMax = (int)MathF.Floor(right  / ChunkPixelSize);
+            _cxMax = (int)MathF.Ceiling(right  / ChunkPixelSize) - 1;
             _cyMin = (int)MathF.Floor(top    / ChunkPixelSize);
-            _cyMax = (int)MathF.Floor(bottom / ChunkPixelSize);
+            _cyMax = (int)MathF.Ceiling(bottom / ChunkPixelSize) - 1;
+            if (_cx > _cxMax || _cyMin > _cyMax)
+                _cx = _cxMax + 1;
             _cy    = _cyMin - 1;
             _chunk = null;
             _tx = 0; _ty = 0; _txMax = -1; _tyMin = 0; _tyMax = -1;
@@ -98,9 +103,9 @@ public static class TileQuery
                 float ox = _cx * ChunkPixelSize;
                 float oy = _cy * ChunkPixelSize;
                 int txMin = Math.Max(0,              (int)MathF.Floor((_left   - ox) / Chunk.TileSize));
-                int txMax = Math.Min(Chunk.Size - 1, (int)MathF.Floor((_right  - ox) / Chunk.TileSize));
+                int txMax = Math.Min(Chunk.Size - 1, (int)MathF.Ceiling((_right  - ox) / Chunk.TileSize) - 1);
                 int tyMin = Math.Max(0,              (int)MathF.Floor((_top    - oy) / Chunk.TileSize));
-                int tyMax = Math.Min(Chunk.Size - 1, (int)MathF.Floor((_bottom - oy) / Chunk.TileSize));
+                int tyMax = Math.Min(Chunk.Size - 1, (int)MathF.Ceiling((_bottom - oy) / Chunk.TileSize) - 1);
                 if (txMin > txMax || tyMin > tyMax) continue;
 
                 _chunk = chunk;
@@ -130,9 +135,9 @@ public static class TileQuery
         ChunkMap chunks, float left, float top, float right, float bottom)
     {
         int cxMin = (int)MathF.Floor(left   / ChunkPixelSize);
-        int cxMax = (int)MathF.Floor(right  / ChunkPixelSize);
+        int cxMax = (int)MathF.Ceiling(right  / ChunkPixelSize) - 1;
         int cyMin = (int)MathF.Floor(top    / ChunkPixelSize);
-        int cyMax = (int)MathF.Floor(bottom / ChunkPixelSize);
+        int cyMax = (int)MathF.Ceiling(bottom / ChunkPixelSize) - 1;
 
         for (int cx = cxMin; cx <= cxMax; cx++)
         for (int cy = cyMin; cy <= cyMax; cy++)
@@ -143,9 +148,9 @@ public static class TileQuery
             float oy = cy * ChunkPixelSize;
 
             int txMin = Math.Max(0,              (int)MathF.Floor((left   - ox) / Chunk.TileSize));
-            int txMax = Math.Min(Chunk.Size - 1, (int)MathF.Floor((right  - ox) / Chunk.TileSize));
+            int txMax = Math.Min(Chunk.Size - 1, (int)MathF.Ceiling((right  - ox) / Chunk.TileSize) - 1);
             int tyMin = Math.Max(0,              (int)MathF.Floor((top    - oy) / Chunk.TileSize));
-            int tyMax = Math.Min(Chunk.Size - 1, (int)MathF.Floor((bottom - oy) / Chunk.TileSize));
+            int tyMax = Math.Min(Chunk.Size - 1, (int)MathF.Ceiling((bottom - oy) / Chunk.TileSize) - 1);
 
             if (txMin > txMax || tyMin > tyMax) continue;
 

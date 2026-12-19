@@ -25,6 +25,7 @@ public struct ActionIntent
     public int        IssuedFrame;
     public Vector2    Direction;     // gesture-specific; unused for PressEdge / Click
     public bool       Consumed;      // set by Consume(); pruned next frame
+    public bool       OpenedWithShift; // true when LMB went down while Shift was held (shared only with GuardRetaliate / DashSlash)
 }
 
 // Frame-scoped ring of recent intents. Lifecycle:
@@ -79,17 +80,20 @@ public class IntentBuffer
     public IReadOnlyList<ActionIntent> All => _intents;
 
     public void Issue(in ActionIntent intent) => _intents.Add(intent);
+    public void Clear() => _intents.Clear();
 
     // First non-consumed, non-expired intent of `type`. Pure peek — no side effect.
     // maxAgeFrames sets the acceptance window (default DefaultLookbackFrames; jump
     // states pass JumpBufferFrames).
-    public bool Peek(IntentType type, int currentFrame, out ActionIntent intent, int maxAgeFrames = DefaultLookbackFrames)
+    public bool Peek(IntentType type, int currentFrame, out ActionIntent intent,
+                     int maxAgeFrames = DefaultLookbackFrames, bool allowShiftOpened = true)
     {
         for (int i = 0; i < _intents.Count; i++)
         {
             var it = _intents[i];
             if (it.Consumed) continue;
             if (it.Type != type) continue;
+            if (!allowShiftOpened && it.OpenedWithShift) continue;
             if (currentFrame - it.IssuedFrame > maxAgeFrames) continue;
             intent = it;
             return true;
@@ -99,13 +103,15 @@ public class IntentBuffer
     }
 
     // Mark the first matching intent as Consumed. Pruned on the next Prune call.
-    public bool Consume(IntentType type, int currentFrame, int maxAgeFrames = DefaultLookbackFrames)
+    public bool Consume(IntentType type, int currentFrame,
+                        int maxAgeFrames = DefaultLookbackFrames, bool allowShiftOpened = true)
     {
         for (int i = 0; i < _intents.Count; i++)
         {
             var it = _intents[i];
             if (it.Consumed) continue;
             if (it.Type != type) continue;
+            if (!allowShiftOpened && it.OpenedWithShift) continue;
             if (currentFrame - it.IssuedFrame > maxAgeFrames) continue;
             it.Consumed = true;
             _intents[i] = it;

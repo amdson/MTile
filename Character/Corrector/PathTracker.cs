@@ -65,7 +65,7 @@ public static class PathTracker
     // it will need.
     public  const int   Horizon            = 5;
     public  const int   BeadPasses         = 3;      // project → rows → solve, alternated
-    private const int   ExactSweepCount    = 3;      // exact coordinate sweeps after the gradient solve
+    private const int   ExactSweepCount    = 6;      // exact coordinate sweeps after the gradient solve
     public  const float HingeWeight        = 1e6f;   // the solver's stiffness constant
     public  const float ProgressHingeScale = 0.02f;
     // Soft hover-centering inside the ±Band dead-zone (50× softer than hard
@@ -243,6 +243,9 @@ public static class PathTracker
                     float sT = beadS[T];
                     var q = beadQ[T]; var t = beadT[T];
                     var n = new Vector2(-t.Y, t.X);
+                    // Canonicalize band normal downward so walking right (t=+x) and walking
+                    // left (t=-x) emit the band row pair in identical vertical order (CR-1).
+                    if (n.Y < 0f) n = -n;
                     // e: the FREE rollout's offset from the bead along n
                     // (rows measure Δp from the free rollout).
                     float e = Vector2.Dot(pT - q, n) - Vector2.Dot(delta, n);

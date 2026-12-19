@@ -189,7 +189,13 @@ public abstract class ClimbManeuverBase : MovementState
         }
 
         float dist = _dir * (rise.Pos.X - ctx.Body.Bounds.Side(_dir));
-        if (dist > cfg.CorrectorClimbTriggerDistance) return false;
+        // Scale the trigger reach by entry speed so slow walk-ups wait until close enough
+        // to complete the arc cleanly within MaxLipManeuverTime (RB-2), while fast sprints
+        // still trigger up to the full CorrectorClimbTriggerDistance.
+        float climbSpeed = MathF.Max(_dir * ctx.Body.Velocity.X, cfg.MaxWalkSpeed);
+        float maxTriggerDist = MathF.Min(cfg.CorrectorClimbTriggerDistance,
+            climbSpeed * cfg.MaxLipManeuverTime * 0.45f);
+        if (dist > maxTriggerDist) return false;
 
         corner  = rise.Pos;
         targetY = corridor.ClimbTargetY(rise.Column);
@@ -205,20 +211,13 @@ public abstract class ClimbManeuverBase : MovementState
     {
         if (ctx.Intent.CurrentHorizontal != _dir) return false;                    // release cancels
         if (vars.TimeInState >= MovementConfig.Current.MaxLipManeuverTime) return false; // stuck → bail
-        // Delivered: past the lip and in StandingState's hands — the ground probe
-        // sees the step and the body is not rising faster than a support could
-        // push (StandingState's own entry rule) — so normal arbitration claims it
-        // the next frame. Past the lip with the step under the probe already means
-        // "on top"; a height test on top of that kept a body that had settled onto
-        // the step (below the hover line — nothing holds hover in a climb) stuck
-        // to the timeout. A climb that crests high stays in the climb until it is
-        // standable: completing in mid-air left Falling hovering it there.
+        // Delivered: past the lip and in StandingState's hands (ctx.Legs — Standing's
+        // exact Requires gate, RB-2) so normal arbitration hands straight to StandingState
+        // rather than exiting mid-air into FallingState.
         bool past = _dir == 1
             ? ctx.Body.Position.X > vars.MantleCorner.X + PlayerCharacter.Radius * 0.5f
             : ctx.Body.Position.X < vars.MantleCorner.X - PlayerCharacter.Radius * 0.5f;
-        bool standable = ctx.TryGetGround(out _)
-                         && -ctx.Body.Velocity.Y <= MovementConfig.Current.SpringMaxRiseSpeed;
-        return !(past && standable);
+        return !(past && ctx.Legs);
     }
 
     public override void Enter(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)

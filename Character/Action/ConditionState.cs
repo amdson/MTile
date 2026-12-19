@@ -76,6 +76,11 @@ public class ConditionState
     public static void SetForSeconds(ref bool flag, ref int expire, float seconds, int currentFrame, float dt)
         => SetFor(ref flag, ref expire, SimFrames.FromSeconds(seconds, dt), currentFrame);
 
+    private static readonly ConditionState CleanInstance = new();
+
+    // Clear all combo / recovery flags on respawn so a new life starts neutral.
+    public void Reset() => CopyFrom(CleanInstance);
+
     // Snapshot/restore (roadmap goal 4 §E). All fields are value types, so a clone is
     // a flat field-copy into a fresh instance — no aliasing back into the live state.
     public ConditionState Clone() => (ConditionState)MemberwiseClone();

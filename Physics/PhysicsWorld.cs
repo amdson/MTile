@@ -9,12 +9,20 @@ public static class PhysicsWorld
     public const float Epsilon = 0.5f;
 
     [ThreadStatic] private static List<SolidShapeRef> _shapesScratch;
-    private static List<SolidShapeRef> ShapesScratch => _shapesScratch ??= new List<SolidShapeRef>(32);
+    [ThreadStatic] private static List<SolidShapeRef> _probeShapesScratch;
+    private static List<SolidShapeRef> ShapesScratch      => _shapesScratch      ??= new List<SolidShapeRef>(32);
+    private static List<SolidShapeRef> ProbeShapesScratch => _probeShapesScratch ??= new List<SolidShapeRef>(32);
 
     private static Vector2 ResolveChunkCollisions(PhysicsBody body, ChunkMap chunks, Vector2 nextPos, Vector2 savedForce, float dt)
     {
         const int maxIterations = 12;
         var shapes = ShapesScratch;
+        var startPos = nextPos;
+        bool sawExternal = false;
+        bool sawSprout   = false;
+        bool ignoreExternal = false;
+        float firstDepth = 0f;
+        int itersUsed = 0;
 
         for (int iter = 0; iter < maxIterations; iter++)
         {
@@ -32,9 +40,15 @@ public static class PhysicsWorld
             for (int i = 0; i < shapes.Count; i++)
             {
                 var shape = shapes[i];
+                if (ignoreExternal && shape.Source == SolidShapeSource.External) continue;
                 var hit = Collision.Check(body.Polygon, nextPos, 0f, shape.Polygon, shape.Position, 0f);
                 if (!hit.Intersects) continue;
-                if (!found || hit.Depth > bestDepth)
+                if (shape.Source == SolidShapeSource.External) sawExternal = true;
+                else if (shape.Source == SolidShapeSource.Sprout) sawSprout = true;
+                if (!found || hit.Depth > bestDepth + 1e-5f
+                    || (MathF.Abs(hit.Depth - bestDepth) <= 1e-5f
+                        && MathF.Max(MathF.Abs(hit.MTV.X), MathF.Abs(hit.MTV.Y))
+                         > MathF.Max(MathF.Abs(bestMtv.X), MathF.Abs(bestMtv.Y)) + 1e-5f))
                 {
                     found = true;
                     bestDepth = hit.Depth;
@@ -44,9 +58,57 @@ public static class PhysicsWorld
                 }
             }
 
-            if (!found) return nextPos;   // fully resolved — no residual overlap to crush out of
+            if (!found)
+            {
+                // Multi-tile static ejection sanity check (PH-4): greedy single-tile MTV
+                // can walk straight through a thick slab when an embedded body sits past a
+                // tile midpoint. If we took >= 2 steps on purely static committed tiles and
+                // travelled significantly further than the initial overlap, prefer the true
+                // nearest free space from `startPos` so shallow embeddings exit the near face.
+                if (itersUsed >= 2 && !sawExternal && !sawSprout)
+                {
+                    float moved = Vector2.Distance(startPos, nextPos);
+                    if (moved > firstDepth + 2f * Epsilon + 1f
+                        && TryFindNearestFreePosition(body, chunks, startPos, savedForce, moved - 0.5f, out var closer))
+                    {
+                        var esc = closer - startPos;
+                        if (esc.LengthSquared() > 1e-6f)
+                        {
+                            var n = Vector2.Normalize(esc);
+                            float vn = Vector2.Dot(body.Velocity, n);
+                            if (vn < 0f) body.Velocity -= vn * n;
+                            UpdateSurfaceConstraint(body, closer, n, Vector2.Zero);
+                        }
+                        return closer;
+                    }
+                }
+                return nextPos;   // fully resolved — no residual overlap to crush out of
+            }
+
+            if (itersUsed == 0) firstDepth = bestDepth;
+            itersUsed++;
 
             var normal = Vector2.Normalize(bestMtv);
+
+            // Moving external platform vs static committed tile pinch guard (PH-5 / MV-7):
+            // static terrain is impassable — never let a moving platform push a body into
+            // or across a committed ceiling/wall. When pushing out of an external shape
+            // drives into a static tile with an opposing normal, drop external push-out
+            // and keep the body cleanly on the static side of the wall/ceiling.
+            if (bestSrc == SolidShapeSource.External && !ignoreExternal
+                && OverlapsOpposingStaticTile(body, chunks, nextPos + bestMtv + normal * Epsilon, normal))
+            {
+                ignoreExternal = true;
+                body.LastCrushMovingSurface = true;
+                ClearSurfaceConstraint(body, normal);
+                float vnTowardStatic = Vector2.Dot(body.Velocity, normal);
+                if (vnTowardStatic > 0f) body.Velocity -= vnTowardStatic * normal;
+                // Re-resolve from startPos against non-external shapes only so any prior
+                // partial push into the static tile is cleanly undone.
+                nextPos = startPos;
+                continue;
+            }
+
             nextPos += bestMtv + normal * Epsilon;
             NotePinContact(body, chunks, normal, bestShapeVel, bestSrc, bestGx, bestGy);
 
@@ -98,19 +160,204 @@ public static class PhysicsWorld
         }
 
         // Budget exhausted and the body is STILL overlapping — the loop only falls
-        // through here, the resolved path returns above. This is the wedge case: two or
-        // more surfaces whose push-out directions disagree, so every iteration ejects
-        // from the deepest one straight into another. Left alone the body settles into a
-        // stable embedded rest state (measurably deeper than it started) with no damage
-        // and no signal that anything went wrong.
+        // through here, the resolved path returns above.
         //
-        // Sprouts are the escape hatch: a block that grew into the body is the thing
-        // that has no right to be there, so it loses. Destroying it re-opens the pocket
-        // in the SAME step, before the sweep runs. Committed tiles are deliberately left
-        // alone — letting a wedge chew through permanent terrain would turn "get crushed"
-        // into "dig anywhere by standing in the right corner".
+        // Sprouts are the first escape hatch: a block that grew into the body loses and
+        // bills SproutCrushCount. Committed tiles are never destroyed here.
+        int crushedBefore = body.SproutCrushCount;
         CrushOverlappingSprouts(body, chunks, nextPos);
-        return nextPos;
+        if (body.SproutCrushCount > crushedBefore) return nextPos;
+
+        // Committed-tile wedge escape (PH-3, FZ-2): greedy single-tile MTV oscillated
+        // between opposing tiles (e.g. a block committed above a standing head with open
+        // air to the side, or a body embedded inside a rock slab). Find the nearest
+        // collision-free pocket around `startPos` rather than leaving the body entombed.
+        const float MaxEscapeRadius = 56f;
+        if (TryFindNearestFreePosition(body, chunks, startPos, savedForce, MaxEscapeRadius, out var escaped))
+        {
+            var esc = escaped - startPos;
+            if (esc.LengthSquared() > 1e-6f)
+            {
+                var n = Vector2.Normalize(esc);
+                float vn = Vector2.Dot(body.Velocity, n);
+                if (vn < 0f) body.Velocity -= vn * n;
+                UpdateSurfaceConstraint(body, escaped, n, Vector2.Zero);
+            }
+            return escaped;
+        }
+
+        return startPos;
+    }
+
+    // True when `body` at `pos` overlaps any non-External static tile whose MTV pushes
+    // back against `pushDir` (opposing normal). Used to prevent moving external platforms
+    // from carrying a body into or through committed terrain (PH-5 / MV-7).
+    private static bool OverlapsOpposingStaticTile(PhysicsBody body, ChunkMap chunks, Vector2 pos, Vector2 pushDir)
+    {
+        var shapes = ProbeShapesScratch;
+        WorldQuery.FillSolidShapesInRect(chunks, body.Polygon.GetBoundingBox(pos), shapes);
+        for (int i = 0; i < shapes.Count; i++)
+        {
+            var s = shapes[i];
+            if (s.Source != SolidShapeSource.Tile) continue;
+            var hit = Collision.Check(body.Polygon, pos, 0f, s.Polygon, s.Position, 0f);
+            if (!hit.Intersects) continue;
+            if (Vector2.Dot(Vector2.Normalize(hit.MTV), pushDir) < -0.5f) return true;
+        }
+        return false;
+    }
+
+    private static bool HasAnyOverlap(PhysicsBody body, ChunkMap chunks, Vector2 pos, bool includeExternal = true)
+    {
+        var shapes = ProbeShapesScratch;
+        WorldQuery.FillSolidShapesInRect(chunks, body.Polygon.GetBoundingBox(pos), shapes);
+        for (int i = 0; i < shapes.Count; i++)
+        {
+            var s = shapes[i];
+            if (!includeExternal && s.Source == SolidShapeSource.External) continue;
+            if (Collision.Check(body.Polygon, pos, 0f, s.Polygon, s.Position, 0f).Intersects)
+                return true;
+        }
+        return false;
+    }
+
+    // Expanding-ring nearest-free-space search around `origin` (PH-3, PH-4, FZ-2).
+    // Only invoked when greedy single-tile MTV fails or walks past adjacent tiles, so
+    // normal gameplay pays zero cost. Coarse 2 px expanding square rings find the nearest
+    // free pocket (stopping once the current ring exceeds the best distance), then binary
+    // refinement along the escape ray pulls the body snugly onto the surface + Epsilon.
+    // Tie-breaks are mirror-symmetric: prefer strictly closer, then higher (smaller Y),
+    // then along horizontal velocity/force if non-zero.
+    private static bool TryFindNearestFreePosition(
+        PhysicsBody body, ChunkMap chunks, Vector2 origin, Vector2 savedForce,
+        float maxRadius, out Vector2 bestPos)
+    {
+        bestPos = origin;
+        if (maxRadius <= 0f) return false;
+
+        const float Step = 2f;
+        int maxRing = (int)MathF.Ceiling(maxRadius / Step);
+        float bestD2 = maxRadius * maxRadius;
+        bool found = false;
+        Vector2 bestCoarse = origin;
+        float prefX = MathF.Abs(body.Velocity.X) > 1e-3f ? body.Velocity.X : savedForce.X;
+
+        // First probe exact cardinal rays at fine 0.5 px intervals up to maxRadius — handles
+        // straight-up slab escapes and horizontal head-block escapes with minimal probes and
+        // gives an immediate tight upper bound `bestD2` that prunes the 2D ring scan.
+        const float RayStep = 0.5f;
+        int raySteps = (int)MathF.Ceiling(maxRadius / RayStep);
+        Span<Vector2> dirs = stackalloc Vector2[4]
+        {
+            new Vector2(0f, -1f),
+            new Vector2(-1f, 0f),
+            new Vector2(1f, 0f),
+            new Vector2(0f, 1f),
+        };
+        for (int d = 0; d < 4; d++)
+        {
+            var dir = dirs[d];
+            for (int k = 1; k <= raySteps; k++)
+            {
+                float dist = k * RayStep;
+                float d2 = dist * dist;
+                if (d2 > bestD2 + 1e-4f) break;
+                var q = origin + dir * dist;
+                if (HasAnyOverlap(body, chunks, q)) continue;
+                if (IsBetterEscape(q, origin, d2, bestCoarse, bestD2, found, prefX))
+                {
+                    found = true;
+                    bestD2 = d2;
+                    bestCoarse = q;
+                }
+                break;
+            }
+        }
+
+        // Expanding 2D rings to catch diagonal free pockets (corners / L-shapes).
+        int ringLimit = found ? Math.Min(maxRing, (int)MathF.Ceiling(MathF.Sqrt(bestD2) / Step)) : maxRing;
+        for (int r = 1; r <= ringLimit; r++)
+        {
+            float minPossible = r * Step;
+            if (found && minPossible * minPossible > bestD2 + 1e-4f) break;
+
+            for (int ix = -r; ix <= r; ix++)
+            {
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    int iy = side * r;
+                    TestCandidate(ix, iy);
+                }
+            }
+            for (int iy = -r + 1; iy <= r - 1; iy++)
+            {
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    int ix = side * r;
+                    TestCandidate(ix, iy);
+                }
+            }
+
+            if (found)
+                ringLimit = Math.Min(ringLimit, (int)MathF.Ceiling(MathF.Sqrt(bestD2) / Step));
+
+            void TestCandidate(int ix, int iy)
+            {
+                float dx = ix * Step, dy = iy * Step;
+                float d2 = dx * dx + dy * dy;
+                if (d2 > bestD2 + 1e-4f) return;
+                var q = new Vector2(origin.X + dx, origin.Y + dy);
+                if (HasAnyOverlap(body, chunks, q)) return;
+                if (IsBetterEscape(q, origin, d2, bestCoarse, bestD2, found, prefX))
+                {
+                    found = true;
+                    bestD2 = d2;
+                    bestCoarse = q;
+                }
+            }
+        }
+
+        if (!found) return false;
+
+        // Refine along origin → bestCoarse to land snugly at surface clearance + Epsilon
+        // without overshooting by a coarse grid step.
+        float lo = 0f, hi = 1f;
+        for (int it = 0; it < 6; it++)
+        {
+            float mid = 0.5f * (lo + hi);
+            var q = Vector2.Lerp(origin, bestCoarse, mid);
+            if (HasAnyOverlap(body, chunks, q)) lo = mid;
+            else hi = mid;
+        }
+        var refined = Vector2.Lerp(origin, bestCoarse, hi);
+        var escDir = refined - origin;
+        if (escDir.LengthSquared() > 1e-6f)
+        {
+            var backed = refined + Vector2.Normalize(escDir) * Epsilon;
+            if (!HasAnyOverlap(body, chunks, backed)) refined = backed;
+        }
+        bestPos = refined;
+        return true;
+    }
+
+    private static bool IsBetterEscape(Vector2 cand, Vector2 origin, float candD2,
+                                       Vector2 cur, float curD2, bool hasCur, float prefX)
+    {
+        if (!hasCur) return true;
+        if (candD2 < curD2 - 1e-3f) return true;
+        if (candD2 > curD2 + 1e-3f) return false;
+        // Tied distance: prefer escaping UPWARD (smaller Y).
+        if (cand.Y < cur.Y - 1e-3f) return true;
+        if (cand.Y > cur.Y + 1e-3f) return false;
+        // Horizontal mirror tie: follow velocity/force direction if non-zero.
+        if (MathF.Abs(prefX) > 1e-3f)
+        {
+            float cDot = (cand.X - origin.X) * prefX;
+            float bDot = (cur.X  - origin.X) * prefX;
+            if (cDot > bDot + 1e-3f) return true;
+            if (cDot < bDot - 1e-3f) return false;
+        }
+        return false;
     }
 
     // Destroy every growing sprout whose face volume overlaps the body at `pos`, and
@@ -437,7 +684,41 @@ public static class PhysicsWorld
             {
                 var shape = shapes[i];
                 var swept = Collision.Swept(body.Polygon, pos, 0f, displacement, shape.Polygon, shape.Position, 0f);
-                if (!swept.Hit || swept.T > minT) continue;
+                if (!swept.Hit) continue;
+                // Skip a moving external platform that is already overlapping because a
+                // static wall/ceiling prevented pushing out of it (PH-5): let gravity and
+                // static tiles govern the body while the platform passes through.
+                if (shape.Source == SolidShapeSource.External && swept.T == 0f && swept.Normal == Vector2.Zero)
+                {
+                    var ov = Collision.Check(body.Polygon, pos, 0f, shape.Polygon, shape.Position, 0f);
+                    if (ov.Intersects && OverlapsOpposingStaticTile(body, chunks, pos + ov.MTV + Vector2.Normalize(ov.MTV) * Epsilon, Vector2.Normalize(ov.MTV)))
+                        continue;
+                }
+
+                const float TieEps = 1e-5f;
+                bool better;
+                if (!anyHit || swept.T < minT - TieEps)
+                    better = true;
+                else if (swept.T <= minT + TieEps)
+                {
+                    // Existing overlap (Normal == Zero at T == 0) always takes priority over
+                    // grazing touches; otherwise prefer the normal most directly opposing
+                    // displacement (mirror-symmetric at flat floor seams, PH-2 / EN-6).
+                    if (swept.Normal == Vector2.Zero && hitNormal != Vector2.Zero)
+                        better = true;
+                    else if (hitNormal == Vector2.Zero && swept.Normal != Vector2.Zero)
+                        better = false;
+                    else
+                    {
+                        float newOpp = -Vector2.Dot(swept.Normal, displacement);
+                        float curOpp = -Vector2.Dot(hitNormal, displacement);
+                        better = newOpp > curOpp + TieEps;
+                    }
+                }
+                else
+                    better = false;
+
+                if (!better) continue;
 
                 minT = swept.T;
                 hitNormal = swept.Normal;
@@ -469,10 +750,14 @@ public static class PhysicsWorld
 
             if (!anyHit) break;
 
-            // Already overlapping at start of step: fall back to discrete push-out at target position.
+            // Already overlapping at start of step: resolve at `pos` without advancing into
+            // solid terrain along `displacement` (FZ-2: a deeply buried body must never
+            // free-fall through intact rock). If still buried, kill velocity.
             if (hitNormal == Vector2.Zero)
             {
-                pos = ResolveChunkCollisions(body, chunks, pos + displacement, savedForce, dt);
+                pos = ResolveChunkCollisions(body, chunks, pos, savedForce, dt);
+                if (HasAnyOverlap(body, chunks, pos, includeExternal: false))
+                    body.Velocity = Vector2.Zero;
                 displacement = Vector2.Zero;
                 break;
             }
@@ -551,6 +836,7 @@ public static class PhysicsWorld
                             // decided what broke.
                             float spent = ImpactSpringField.EnergyForHp(impact.HpConsumed);
                             float remainingKe = MathF.Max(0f, ke - spent);
+                            if (remainingKe <= ke * 1e-5f) remainingKe = 0f;
                             float vnAfter = MathF.Sqrt(2f * remainingKe / mass);
                             if (vnAfter < vnAbs)
                             {
@@ -787,17 +1073,35 @@ public static class PhysicsWorld
                 if (cells[j].gtx == shape.Gtx && cells[j].gty == shape.Gty) { dup = true; break; }
             if (!dup) cells.Add((shape.Gtx, shape.Gty));
         }
+        // Pick the impact seed closest to the body center (mirror-symmetric across
+        // x ↦ -x when two adjacent tiles tie at the exact same contact TOI).
+        if (cells.Count > 1)
+        {
+            int best = 0;
+            float bestD2 = float.MaxValue;
+            float half = Chunk.TileSize * 0.5f;
+            for (int i = 0; i < cells.Count; i++)
+            {
+                float cx = cells[i].gtx * Chunk.TileSize + half;
+                float cy = cells[i].gty * Chunk.TileSize + half;
+                float dx = cx - pos.X, dy = cy - pos.Y;
+                float d2 = dx * dx + dy * dy;
+                if (d2 < bestD2) { bestD2 = d2; best = i; }
+            }
+            if (best != 0) (cells[0], cells[best]) = (cells[best], cells[0]);
+        }
     }
 
     private static BoundingBox GetSweptBounds(Polygon polygon, Vector2 pos, Vector2 displacement)
     {
+        const float Pad = 0.05f;
         var b0 = polygon.GetBoundingBox(pos);
         var b1 = polygon.GetBoundingBox(pos + displacement);
         return new BoundingBox(
-            MathF.Min(b0.Left,   b1.Left),
-            MathF.Min(b0.Top,    b1.Top),
-            MathF.Max(b0.Right,  b1.Right),
-            MathF.Max(b0.Bottom, b1.Bottom));
+            MathF.Min(b0.Left,   b1.Left)   - Pad,
+            MathF.Min(b0.Top,    b1.Top)    - Pad,
+            MathF.Max(b0.Right,  b1.Right)  + Pad,
+            MathF.Max(b0.Bottom, b1.Bottom) + Pad);
     }
 
     private static void ClearSurfaceConstraint(PhysicsBody body, Vector2 normal)

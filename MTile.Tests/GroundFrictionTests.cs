@@ -152,13 +152,20 @@ public class GroundFrictionTests(ITestOutputHelper output)
     public void MovementConfig_LoadFromStaleJson_KeepsGroundFrictionDefault()
     {
         var tmpPath = System.IO.Path.GetTempFileName();
-        System.IO.File.WriteAllText(tmpPath,
-            "{ \"WalkAccel\": 3000, \"BrakingForce\": 3000 }");
-        MovementConfig.Load(tmpPath);
-        output.WriteLine($"GroundFriction after Load = {MovementConfig.Current.GroundFriction}");
-        Assert.True(MovementConfig.Current.GroundFriction > 0f,
-            $"GroundFriction should default to nonzero when JSON omits it. Got {MovementConfig.Current.GroundFriction}");
-        System.IO.File.Delete(tmpPath);
+        try
+        {
+            System.IO.File.WriteAllText(tmpPath,
+                "{ \"WalkAccel\": 3000, \"BrakingForce\": 3000 }");
+            MovementConfig.Load(tmpPath);
+            output.WriteLine($"GroundFriction after Load = {MovementConfig.Current.GroundFriction}");
+            Assert.True(MovementConfig.Current.GroundFriction > 0f,
+                $"GroundFriction should default to nonzero when JSON omits it. Got {MovementConfig.Current.GroundFriction}");
+        }
+        finally
+        {
+            MTile.Tests.Sim.ZzzRosterEval.RestoreDefaultConfigs();
+            if (System.IO.File.Exists(tmpPath)) System.IO.File.Delete(tmpPath);
+        }
     }
 
     // Full PlayerCharacter on flat tile ground. Body starts with horizontal velocity,

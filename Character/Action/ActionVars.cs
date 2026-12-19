@@ -22,6 +22,7 @@ namespace MTile;
 public struct ActionVars
 {
     public float   TimeInState;       // Recovery, Slash*, Stab, Pulse, EnergyBall, Grenade, BlockPaint
+    public int     FrameInState;      // 1-based unfrozen action frame count (incremented in Update; drives exact FrameData windows)
     public bool    Charging;          // Recovery — LMB wind-up hold live (the merged ReadyAction role)
     public float   ChargeTime;        // LobbedArea
     public bool    IsGrounded;        // Ready, Stab, Pulse

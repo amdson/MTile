@@ -51,7 +51,9 @@ public class SweepCombatRollbackTests(ITestOutputHelper output)
             refPrint.Add($"{rig.Sim.Checksum()} | {SweepDump.Player(rig.P0)} || {SweepDump.Player(rig.P1)}");
         }
         int bad = 0;
-        for (int k = 0; k < Frames - 1; k++)
+        // Restore newest-first (descending): ChunkMap's terrain journal only rewinds,
+        // so ascending restores would step into a future the journal already discarded.
+        for (int k = Frames - 2; k >= 0; k--)
         {
             rig.Sim.Restore(snaps[k]);
             for (int f = k; f < Math.Min(Frames, k + Replay); f++)

@@ -140,9 +140,10 @@ public struct EntityData
     public Vector2 HeldVelocity;
     public int     StuckHitId;
 
-    // Immutable construction inputs (rebuild a Generic entity's body on rehydrate).
+    // Immutable construction inputs (rebuild a Generic entity's body + visual on rehydrate).
     public Polygon      Polygon;
     public ImpactDamage Impact;
+    public Sprite       Sprite;
 
     // Projectile base
     public float Age;

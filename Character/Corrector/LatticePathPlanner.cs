@@ -231,7 +231,7 @@ public sealed class LatticePathPlanner
         if (_admittedCount == 0) return 0;
 
         _seed = seed; _horizon2 = L * L;
-        BuildWindow(seed, L);
+        BuildWindow(seed, u, L);
         if (_w <= 0 || _h <= 0) return 0;
 
         // Obstacles inflated by Clearance (see the const): the path is
@@ -241,7 +241,11 @@ public sealed class LatticePathPlanner
         StampObstacles(chunks, body, perTile, _margin);
         SweepFloorBelow();
 
-        int seedX = (int)MathF.Floor(seed.X / _cell), seedY = (int)MathF.Floor(seed.Y / _cell);
+        // Mirror-symmetric seed cell rounding: on an exact vertical cell boundary
+        // (e.g. seed.X = ±132 px), Floor picks the cell in +x while Ceiling-1 picks
+        // the mirrored cell in -x (F2-5).
+        int seedX = u.X < 0f ? (int)MathF.Ceiling(seed.X / _cell) - 1 : (int)MathF.Floor(seed.X / _cell);
+        int seedY = (int)MathF.Floor(seed.Y / _cell);
         if (seedX < _x0 || seedX >= _x0 + _w || seedY < _y0 || seedY >= _y0 + _h) return 0;
         int seedIdx = (seedY - _y0) * _w + (seedX - _x0);
         if (_blocked[seedIdx])
@@ -410,13 +414,20 @@ public sealed class LatticePathPlanner
         float pCap  = pSeed + L - 2f * _cell;
         float wProg = cfg.LatticeProgressWeight;
         int best = -1; float bestVal = float.NegativeInfinity, bestP = float.NegativeInfinity;
+        int bestY = int.MaxValue;
         for (int i = 0; i < reachCount; i++)
         {
             int idx = _order[i];
             if (float.IsPositiveInfinity(_dp[idx])) continue;
             float pI = _orderKey[i];
+            int gy = idx / _w;
             float val = wProg * (MathF.Min(pI, pCap) - pSeed) - _dp[idx];
-            if (val > bestVal || (val == bestVal && pI > bestP)) { best = idx; bestVal = val; bestP = pI; }
+            if (val > bestVal + 1e-5f
+                || (MathF.Abs(val - bestVal) <= 1e-5f
+                    && (pI > bestP + 1e-5f || (MathF.Abs(pI - bestP) <= 1e-5f && gy < bestY))))
+            {
+                best = idx; bestVal = val; bestP = pI; bestY = gy;
+            }
         }
         if (best < 0) { bonk = true; LastBonk = true; return 0; }
         // Did not find the horizon worth reaching: the goal stopped short of the
@@ -452,11 +463,12 @@ public sealed class LatticePathPlanner
     }
 
     // Nearest free cell within a 2-cell Chebyshev radius of the blocked seed
-    // cell whose center is not behind the seed along u. Ties break on scan
-    // order (deterministic). −1 = none.
+    // cell whose center is not behind the seed along u. Ties break symmetrically
+    // by forward progress along u, then higher cell (smaller gy). −1 = none.
     private int SnapSeed(Vector2 seed, Vector2 u, int seedX, int seedY)
     {
-        int best = -1; float bestD = float.PositiveInfinity;
+        int best = -1; float bestD = float.PositiveInfinity, bestFwd = float.NegativeInfinity;
+        int bestGy = int.MaxValue;
         float behind = -0.25f * _cell;
         for (int dy = -2; dy <= 2; dy++)
         for (int dx = -2; dx <= 2; dx++)
@@ -466,33 +478,38 @@ public sealed class LatticePathPlanner
             int idx = (gy - _y0) * _w + (gx - _x0);
             if (_blocked[idx]) continue;
             var rel = CellCenter(gx, gy) - seed;
-            if (Vector2.Dot(rel, u) < behind) continue;
+            float fwd = Vector2.Dot(rel, u);
+            if (fwd < behind) continue;
             float d = rel.LengthSquared();
-            if (d < bestD) { bestD = d; best = idx; }
+            if (d < bestD - 1e-4f
+                || (MathF.Abs(d - bestD) <= 1e-4f
+                    && (fwd > bestFwd + 1e-4f || (MathF.Abs(fwd - bestFwd) <= 1e-4f && gy < bestGy))))
+            {
+                bestD = d; bestFwd = fwd; bestGy = gy; best = idx;
+            }
         }
         return best;
     }
 
     // Window = the horizon disk's bounding box (nodes outside the disk are
-    // rejected by EdgeFree). Only the half ahead along u is ever reachable —
-    // every edge increases p — but the full box is small (≈ 2L/cell square)
-    // and keeps the window independent of u.
-    private void BuildWindow(Vector2 seed, float L)
+    // rejected by EdgeFree). Mirror-symmetric bounds [Floor(min)-2, Ceil(max)+1].
+    private void BuildWindow(Vector2 seed, Vector2 u, float L)
     {
         Vector2 min = seed - new Vector2(L), max = seed + new Vector2(L);
-        // Two cells of slack on every side: one for the bbox floor, one so the
-        // seed snap has room when the body sits at the window's edge.
         _x0 = (int)MathF.Floor(min.X / _cell) - 2;
         _y0 = (int)MathF.Floor(min.Y / _cell) - 2;
-        _w  = (int)MathF.Floor(max.X / _cell) + 3 - _x0;
-        _h  = (int)MathF.Floor(max.Y / _cell) + 3 - _y0;
+        _w  = (int)MathF.Ceiling(max.X / _cell) + 2 - _x0;
+        _h  = (int)MathF.Ceiling(max.Y / _cell) + 2 - _y0;
 
-        int seedX = (int)MathF.Floor(seed.X / _cell), seedY = (int)MathF.Floor(seed.Y / _cell);
+        int seedX = u.X < 0f ? (int)MathF.Ceiling(seed.X / _cell) - 1 : (int)MathF.Floor(seed.X / _cell);
+        int seedY = (int)MathF.Floor(seed.Y / _cell);
         while (_w * _h > MaxCells)
         {
             if (_w >= _h)
             {
-                if (seedX - _x0 >= _x0 + _w - 1 - seedX) _x0++;   // trim the far-left side
+                int leftDist  = seedX - _x0;
+                int rightDist = _x0 + _w - 1 - seedX;
+                if (leftDist > rightDist || (leftDist == rightDist && u.X >= 0f)) _x0++;
                 _w--;
             }
             else
@@ -518,8 +535,8 @@ public sealed class LatticePathPlanner
 
         float wx0 = _x0 * _cell, wy0 = _y0 * _cell;
         float wx1 = (_x0 + _w) * _cell, wy1 = (_y0 + _h) * _cell;
-        int tMinX = (int)MathF.Floor((wx0 - reach) / ts), tMaxX = (int)MathF.Floor((wx1 + reach) / ts);
-        int tMinY = (int)MathF.Floor((wy0 - reach) / ts), tMaxY = (int)MathF.Floor((wy1 + reach) / ts);
+        int tMinX = (int)MathF.Floor((wx0 - reach) / ts), tMaxX = (int)MathF.Ceiling((wx1 + reach) / ts) - 1;
+        int tMinY = (int)MathF.Floor((wy0 - reach) / ts), tMaxY = (int)MathF.Ceiling((wy1 + reach) / ts) - 1;
 
         // Mask cell (mx, my) ↔ grid cell gx = gtx·perTile + kBase + mx (see
         // EnsureMask for the offset algebra).

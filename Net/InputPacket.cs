@@ -55,6 +55,12 @@ public static class InputCompare
         a.Num4       == b.Num4       &&
         a.Num5       == b.Num5       &&
         a.R          == b.R          &&
-        a.MouseWorldPosition == b.MouseWorldPosition &&
-        a.MouseGesturePosition == b.MouseGesturePosition;
+        VecEqual(a.MouseWorldPosition, b.MouseWorldPosition) &&
+        VecEqual(a.MouseGesturePosition, b.MouseGesturePosition);
+
+    // Reflexive float/Vector2 equality so a NaN coordinate equals itself rather than
+    // triggering endless misprediction rollbacks on redundant re-sends.
+    private static bool FloatEqual(float a, float b) => a == b || (float.IsNaN(a) && float.IsNaN(b));
+    private static bool VecEqual(in Microsoft.Xna.Framework.Vector2 a, in Microsoft.Xna.Framework.Vector2 b)
+        => FloatEqual(a.X, b.X) && FloatEqual(a.Y, b.Y);
 }

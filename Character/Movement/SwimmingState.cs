@@ -24,6 +24,10 @@ public class SwimmingState : MovementState
     public override MovementResource Uses => MovementResource.Air | MovementResource.Hands;
     public override AnimTag AnimationTag => AnimTag.Swimming;
 
+    // Conservative leaning swim hurtbox inside the visual body (swim_stroke.json).
+    public override BoundingBox HurtboxBounds(PhysicsBody body, int facing, in MovementVars vars)
+        => FacingBox(body.Position, facing, -6.5f, 6.0f, -9.5f, 10.0f);
+
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState abilities)
     {
         var f = ctx.Fluid;
@@ -217,6 +221,9 @@ public class WaterJumpState : MovementState
     public override MovementResource Uses => MovementResource.Air | MovementResource.Hands;
     public override MovementCapability RequiredCapabilities => MovementCapability.Jump;
     public override AnimTag AnimationTag => AnimTag.DoubleJump;
+
+    public override BoundingBox HurtboxBounds(PhysicsBody body, int facing, in MovementVars vars)
+        => FacingBox(body.Position, facing, -5.5f, 5.5f, -8.5f, 11.0f);
 
     public override bool Suppresses(MovementState candidate, EnvironmentContext ctx)
         => SwimmingState.SuppressesInWater(candidate, ctx);

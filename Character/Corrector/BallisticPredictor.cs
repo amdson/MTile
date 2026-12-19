@@ -279,12 +279,11 @@ public static class BallisticPredictor
         floorVel = Vector2.Zero;
         int ts = Chunk.TileSize;
         int colMin = (int)MathF.Floor(probe.Left / ts);
-        int colMax = (int)MathF.Floor(probe.Right / ts);
+        int colMax = (int)MathF.Ceiling(probe.Right / ts) - 1;
         int rowMin = (int)MathF.Floor(probe.Top / ts);
-        int rowMax = (int)MathF.Floor(probe.Bottom / ts);
-        // Inclusive floor bounds on all four edges — the exact tile set
-        // TileQuery.SolidTilesInRect enumerates for this rect (edge-flush
-        // tiles included), which is what GroundChecker's fluent probe sees.
+        int rowMax = (int)MathF.Ceiling(probe.Bottom / ts) - 1;
+        // Half-open [left, right) × [top, bottom) bounds matching TileQuery.SolidTiles
+        // so GroundChecker and the predictor always agree on edge-flush tiles.
 
         for (int gtx = colMin; gtx <= colMax; gtx++)
         for (int gty = rowMin; gty <= rowMax; gty++)
@@ -315,6 +314,23 @@ public static class BallisticPredictor
                 float top = c.Y - half;
                 if (top < probe.Top - 1f) continue;
                 if (top < floorY) { floorY = top; floorVel = sp.VolumeVelocity(face); }
+            }
+        }
+
+        // External shape providers (moving platforms, MV-4), mirroring GroundChecker.
+        if (chunks.Providers.Count > 0)
+        {
+            for (int pi = 0; pi < chunks.Providers.Count; pi++)
+            {
+                foreach (var shape in chunks.Providers[pi].ShapesInRect(probe))
+                {
+                    if (shape.WorldTop < probe.Top - 1f) continue;
+                    if (shape.WorldTop < floorY)
+                    {
+                        floorY   = shape.WorldTop;
+                        floorVel = shape.Velocity;
+                    }
+                }
             }
         }
         return floorY != float.MaxValue;

@@ -106,8 +106,8 @@ public static class ClearanceConstraintBuilder
             for (int f = 0; f < F; f++) tickDepth[f] = 0f;
             float tickPenetration = 0f;
 
-            int cMin = (int)MathF.Floor((pos.X - reach) / ts), cMax = (int)MathF.Floor((pos.X + reach) / ts);
-            int rMin = (int)MathF.Floor((pos.Y - reach) / ts), rMax = (int)MathF.Floor((pos.Y + reach) / ts);
+            int cMin = (int)MathF.Floor((pos.X - reach) / ts), cMax = (int)MathF.Ceiling((pos.X + reach) / ts) - 1;
+            int rMin = (int)MathF.Floor((pos.Y - reach) / ts), rMax = (int)MathF.Ceiling((pos.Y + reach) / ts) - 1;
 
             for (int gtx = cMin; gtx <= cMax; gtx++)
             for (int gty = rMin; gty <= rMax; gty++)

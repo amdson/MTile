@@ -27,6 +27,7 @@ public sealed class ApexSense
         public bool    Helpless;
         public bool    Ungrabbable;
         public bool    Grabbed;
+        public bool    Charging;
     }
 
     private readonly Sample[] _ring = new Sample[Ring];
@@ -52,6 +53,7 @@ public sealed class ApexSense
     public bool    TargetDashing;
     public bool    TargetRecovering;
     public bool    TargetRanged;
+    public bool    TargetCharging;
     public int     ActionAge;
     public string  LastMelee = "";
     public int     SinceMelee = 999;
@@ -108,6 +110,7 @@ public sealed class ApexSense
             Helpless    = c.HitstunActive || c.StunActive || c.GrabbedActive,
             Ungrabbable = c.Helpless || c.GrabbedActive,
             Grabbed     = c.GrabbedActive,
+            Charging    = t.CurrentActionName == "RecoveryAction" && t.CurrentActionVars.Charging,
         };
         _seen++;
         if (!Ready) return;
@@ -142,6 +145,7 @@ public sealed class ApexSense
         TargetGuarding  = Action == "GuardAction";
         TargetDashing   = Move == "DashState";
         TargetRanged    = IsRanged(Action);
+        TargetCharging  = s.Charging;
         if (Action == "BlockGrabAction") OpponentUsesClods = true;
 
         if (TargetAttacking) { LastMelee = Action; SinceMelee = 0; }
@@ -376,6 +380,44 @@ public sealed class ApexSense
     // Closing speed of opponent toward us (px/s, positive = approaching).
     public float Closing(BotView v) => -TargetVelSmooth.X * v.Toward;
 
+    // Velocity-compensated horizontal gap (center-to-center px) accounting for the 6-frame
+    // perception lag plus optional extra lookahead frames. Clamped closing speed avoids
+    // launch/respawn velocity spikes distorting spacing decisions.
+    public float PredictedGap(BotView v, float extraFrames = 0f)
+    {
+        float closing = Math.Clamp(Closing(v), -130f, 130f);
+        return MathF.Max(0f, MathF.Abs(v.Dx) - closing * ((ReactionFrames + extraFrames) * Simulation.FixedDt));
+    }
+
+    // Horizontal threat reach (center-to-center px) for an opponent's visible move, dash, or
+    // held charge, calibrated to real hitboxes (BaseArcRadius = 31.5 px, outer = 1.5x, +6 px body):
+    //   GroundSlash1 ~53, GroundSlash2 ~56, CrouchSlash/DashSlash ~60, GroundSlash3 ~67,
+    //   Stab ~76 (with lunge), Grab ~52 (with lunge), Dash burst ~40 + slash.
+    public static float ThreatReach(string action, bool dashing, bool charging)
+    {
+        float r = action switch
+        {
+            "StabAction"      => 80f,
+            "GroundSlash3"    => 72f,
+            "PulseAction"     => 74f,
+            "BurstAction"     => 72f,
+            "CrouchSlash"     => 65f,
+            "DashSlash"       => 66f,
+            "AirWhipKick"     => 64f,
+            "AirHammerAction" => 66f,
+            "GroundSlash2"    => 60f,
+            "AirSlash2"       => 62f,
+            "GroundSlash1"    => 57f,
+            "AirSlash1"       => 54f,
+            "AirTurnSlash"    => 54f,
+            "GrabAction"      => 56f,
+            _                 => 0f,
+        };
+        if (dashing)  r = MathF.Max(r, 94f);
+        if (charging) r = MathF.Max(r, 84f);
+        return r;
+    }
+
     // Set on the island version (ApexBot.CreateIsland): a drop into the void behind us
     // counts as a wall, so spacing and retreats stop backing up at the rim.
     public VoidGuard Void;
@@ -398,6 +440,10 @@ public sealed class ApexSense
     public bool  TargetPinned => EdgePin && (TargetOffStage || TargetBack < PinnedPx);
     // Side (-1/+1) of the nearer rim if one is within ThrowRimPx, else 0.
     public int   ThrowRimSide => !EdgeThrow || MathF.Min(RimLeft, RimRight) > ThrowRimPx ? 0 : RimLeft <= RimRight ? -1 : 1;
+
+    // Ablation flag mirrored from ApexBot.Spacing so ApexRetreat's back-dash & corner-hop
+    // toggle together with WalkDirection's dynamic footsies spacing.
+    public bool SpacingEnabled = true;
 
     public bool WallBehind(BotView v)
         => v.Solid(v.Me + new Vector2(-v.Toward * (Chunk.TileSize * 2f), 0f))

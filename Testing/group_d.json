@@ -35,7 +35,7 @@
   "DebugDrawCorridor":           false,
   "DebugDrawHealthBars":        false,
   "DebugDrawForceFields":       false,
-  "MouseTrail": false,
+  "MouseTrail": true,
   "DebugDrawPrimitiveDemo": false,
   "DebugDrawDensityDemo": false,
   "DebugDrawMetaballDemo": false,

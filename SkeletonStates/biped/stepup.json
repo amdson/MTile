@@ -11,29 +11,53 @@
         "Id": "g1",
         "Kind": "Ground",
         "X": 0,
-        "Y": 40,
+        "Y": 29.823427,
         "W": 0,
-        "H": 0,
-        "Label": "floor"
+        "H": 0
       },
       {
         "Id": "g2",
         "Kind": "Block",
-        "X": 0,
-        "Y": 21.666668,
-        "W": 18.333332,
-        "H": 18.333332
+        "X": 14.110128,
+        "Y": 19.055134,
+        "W": 14.665759,
+        "H": 10.768293,
+        "Label": "step 1"
       },
       {
         "Id": "g3",
         "Kind": "Block",
-        "X": 18.333332,
-        "Y": 21.666668,
-        "W": 18.333332,
-        "H": 18.333332
+        "X": 28.77589,
+        "Y": 8.28684,
+        "W": 14.665764,
+        "H": 21.536587,
+        "Label": "step 2"
+      },
+      {
+        "Id": "g4",
+        "Kind": "Block",
+        "X": 43.44165,
+        "Y": -2.481453,
+        "W": 29.33152,
+        "H": 32.30488,
+        "Label": "step 3"
       }
     ]
   },
+  "Contacts": [
+    {
+      "Point": "support_l",
+      "Start": 0.0,
+      "End": 0.43,
+      "Source": "PlannedSupport"
+    },
+    {
+      "Point": "support_r",
+      "Start": 0.5,
+      "End": 0.93,
+      "Source": "PlannedSupport"
+    }
+  ],
   "Keyframes": [
     {
       "Time": 0,
@@ -44,43 +68,50 @@
         },
         {
           "Bone": "chest",
-          "Rotation": -1.5707964
+          "Rotation": -1.25
         },
         {
           "Bone": "head",
-          "Rotation": 0.16802001
+          "Rotation": 0
         },
         {
           "Bone": "arm_l_upper",
-          "Rotation": 3.8082561
+          "Rotation": -2.741593
         },
         {
           "Bone": "arm_l_lower",
-          "Rotation": -0.98906285
+          "Rotation": 0
         },
         {
           "Bone": "arm_r_upper",
-          "Rotation": 2.5344133
+          "Rotation": 2.7415926
         },
         {
           "Bone": "arm_r_lower",
-          "Rotation": -0.42000332
+          "Rotation": 0
         },
         {
           "Bone": "leg_l_upper",
-          "Rotation": 1.7275605
+          "Rotation": -0.24499726
         },
         {
           "Bone": "leg_l_lower",
-          "Rotation": 0.647863
+          "Rotation": 2.0754447
         },
         {
           "Bone": "leg_r_upper",
-          "Rotation": 0.80850554
+          "Rotation": 1.2665966
         },
         {
           "Bone": "leg_r_lower",
-          "Rotation": 0.7305151
+          "Rotation": 1.9459668
+        }
+      ],
+      "Contacts": [
+        {
+          "Point": "support_l",
+          "Weight": 1,
+          "Source": "PlannedSupport"
         }
       ],
       "Additions": [
@@ -88,22 +119,22 @@
           "Name": "com",
           "Kind": "Point",
           "Px": 0,
-          "Py": -21,
+          "Py": -22.94613,
           "Dx": 0,
           "Dy": 0
         },
         {
           "Name": "body_path",
           "Kind": "Point",
-          "Px": -17.599998,
-          "Py": 1.4000001,
+          "Px": 0,
+          "Py": 0,
           "Dx": 0,
           "Dy": 0
         }
       ]
     },
     {
-      "Time": 0.12871288,
+      "Time": 0.28,
       "Bones": [
         {
           "Bone": "hip",
@@ -111,66 +142,73 @@
         },
         {
           "Bone": "chest",
-          "Rotation": -1.355202
+          "Rotation": -1.25
         },
         {
           "Bone": "head",
-          "Rotation": 0.16802001
+          "Rotation": 0
         },
         {
           "Bone": "arm_l_upper",
-          "Rotation": 3.6588426
+          "Rotation": -3.141593
         },
         {
           "Bone": "arm_l_lower",
-          "Rotation": -0.3137315
+          "Rotation": 0
         },
         {
           "Bone": "arm_r_upper",
-          "Rotation": 2.6984558
+          "Rotation": 3.1415927
         },
         {
           "Bone": "arm_r_lower",
-          "Rotation": -0.71953225
+          "Rotation": 0
         },
         {
           "Bone": "leg_l_upper",
-          "Rotation": 0.3574543
+          "Rotation": 0.6775084
         },
         {
           "Bone": "leg_l_lower",
-          "Rotation": 2.0115628
+          "Rotation": 1.8048276
         },
         {
           "Bone": "leg_r_upper",
-          "Rotation": 0.9560882
+          "Rotation": -0.37509185
         },
         {
           "Bone": "leg_r_lower",
-          "Rotation": 1.1805211
+          "Rotation": 3.5049753
+        }
+      ],
+      "Contacts": [
+        {
+          "Point": "support_l",
+          "Weight": 1,
+          "Source": "PlannedSupport"
         }
       ],
       "Additions": [
         {
           "Name": "com",
           "Kind": "Point",
-          "Px": -2.0000002,
-          "Py": -22.400005,
+          "Px": 0,
+          "Py": -22.94613,
           "Dx": 0,
           "Dy": 0
         },
         {
           "Name": "body_path",
           "Kind": "Point",
-          "Px": -17.599998,
-          "Py": 1.4000001,
+          "Px": 6.884667,
+          "Py": -4.898973,
           "Dx": 0,
           "Dy": 0
         }
       ]
     },
     {
-      "Time": 0.3019802,
+      "Time": 0.43,
       "Bones": [
         {
           "Bone": "hip",
@@ -178,66 +216,67 @@
         },
         {
           "Bone": "chest",
-          "Rotation": -1.5707964
+          "Rotation": -1.25
         },
         {
           "Bone": "head",
-          "Rotation": 0.16802001
+          "Rotation": 0
         },
         {
           "Bone": "arm_l_upper",
-          "Rotation": 3.513373
+          "Rotation": -3.4641886
         },
         {
           "Bone": "arm_l_lower",
-          "Rotation": -0.36536717
+          "Rotation": 0
         },
         {
           "Bone": "arm_r_upper",
-          "Rotation": 2.8581681
+          "Rotation": 3.4641886
         },
         {
           "Bone": "arm_r_lower",
-          "Rotation": -0.4857839
+          "Rotation": 0
         },
         {
           "Bone": "leg_l_upper",
-          "Rotation": -0.02603828
+          "Rotation": 1.4736536
         },
         {
           "Bone": "leg_l_lower",
-          "Rotation": 1.9987901
+          "Rotation": 0.8881865
         },
         {
           "Bone": "leg_r_upper",
-          "Rotation": 1.7864482
+          "Rotation": -0.5963664
         },
         {
           "Bone": "leg_r_lower",
-          "Rotation": 0.2049745
+          "Rotation": 2.6324658
         }
       ],
+      "Contacts": [],
       "Additions": [
         {
           "Name": "com",
           "Kind": "Point",
-          "Px": -0.8662,
-          "Py": -22.332401,
+          "Px": 0,
+          "Py": -22.94613,
           "Dx": 0,
           "Dy": 0
         },
         {
           "Name": "body_path",
           "Kind": "Point",
-          "Px": -11.743597,
-          "Py": -1.7944006,
+          "Px": 12.605015,
+          "Py": -9.275699,
           "Dx": 0,
           "Dy": 0
         }
       ]
     },
     {
-      "Time": 0.40346536,
+      "Time": 0.5,
       "Bones": [
         {
           "Bone": "hip",
@@ -245,66 +284,73 @@
         },
         {
           "Bone": "chest",
-          "Rotation": -1.5707964
+          "Rotation": -1.25
         },
         {
           "Bone": "head",
-          "Rotation": 0.16802001
+          "Rotation": 0
         },
         {
           "Bone": "arm_l_upper",
-          "Rotation": 3.513373
+          "Rotation": 2.741593
         },
         {
           "Bone": "arm_l_lower",
-          "Rotation": -1.127672
+          "Rotation": 0
         },
         {
           "Bone": "arm_r_upper",
-          "Rotation": 2.8581681
+          "Rotation": 3.5415928
         },
         {
           "Bone": "arm_r_lower",
-          "Rotation": -0.87640923
+          "Rotation": 0
         },
         {
           "Bone": "leg_l_upper",
-          "Rotation": -0.03809299
+          "Rotation": 1.2665967
         },
         {
           "Bone": "leg_l_lower",
-          "Rotation": 1.8622413
+          "Rotation": 1.9459667
         },
         {
           "Bone": "leg_r_upper",
-          "Rotation": 1.6804812
+          "Rotation": -0.24499726
         },
         {
           "Bone": "leg_r_lower",
-          "Rotation": 0.43204454
+          "Rotation": 2.0754447
+        }
+      ],
+      "Contacts": [
+        {
+          "Point": "support_r",
+          "Weight": 1,
+          "Source": "PlannedSupport"
         }
       ],
       "Additions": [
         {
           "Name": "com",
           "Kind": "Point",
-          "Px": -0.26619998,
-          "Py": -21.532398,
+          "Px": 0,
+          "Py": -22.94613,
           "Dx": 0,
           "Dy": 0
         },
         {
           "Name": "body_path",
           "Kind": "Point",
-          "Px": -6.470875,
-          "Py": -9.248942,
+          "Px": 14.656992,
+          "Py": -10.785697,
           "Dx": 0,
           "Dy": 0
         }
       ]
     },
     {
-      "Time": 0.5272277,
+      "Time": 0.78,
       "Bones": [
         {
           "Bone": "hip",
@@ -312,66 +358,73 @@
         },
         {
           "Bone": "chest",
-          "Rotation": -1.5707964
+          "Rotation": -1.25
         },
         {
           "Bone": "head",
-          "Rotation": 0.16802001
+          "Rotation": 0
         },
         {
           "Bone": "arm_l_upper",
-          "Rotation": 3.513373
+          "Rotation": 3.1415927
         },
         {
           "Bone": "arm_l_lower",
-          "Rotation": -1.127672
+          "Rotation": 0
         },
         {
           "Bone": "arm_r_upper",
-          "Rotation": 2.8581681
+          "Rotation": -3.1415927
         },
         {
           "Bone": "arm_r_lower",
-          "Rotation": -0.87640923
+          "Rotation": 0
         },
         {
           "Bone": "leg_l_upper",
-          "Rotation": 0.5910009
+          "Rotation": -0.37509558
         },
         {
           "Bone": "leg_l_lower",
-          "Rotation": 1.6490716
+          "Rotation": 3.504977
         },
         {
           "Bone": "leg_r_upper",
-          "Rotation": 1.2271533
+          "Rotation": 0.6775084
         },
         {
           "Bone": "leg_r_lower",
-          "Rotation": 1.5701857
+          "Rotation": 1.8048276
+        }
+      ],
+      "Contacts": [
+        {
+          "Point": "support_r",
+          "Weight": 1,
+          "Source": "PlannedSupport"
         }
       ],
       "Additions": [
         {
           "Name": "com",
           "Kind": "Point",
-          "Px": -0.26619998,
-          "Py": -21.532398,
+          "Px": 0,
+          "Py": -22.94613,
           "Dx": 0,
           "Dy": 0
         },
         {
           "Name": "body_path",
           "Kind": "Point",
-          "Px": -2.9711347,
-          "Py": -12.410003,
+          "Px": 21.54166,
+          "Py": -15.6846695,
           "Dx": 0,
           "Dy": 0
         }
       ]
     },
     {
-      "Time": 0.80445546,
+      "Time": 0.93,
       "Bones": [
         {
           "Bone": "hip",
@@ -379,59 +432,60 @@
         },
         {
           "Bone": "chest",
-          "Rotation": -1.5707964
+          "Rotation": -1.25
         },
         {
           "Bone": "head",
-          "Rotation": 0.16802001
+          "Rotation": 0
         },
         {
           "Bone": "arm_l_upper",
-          "Rotation": 2.7205544
+          "Rotation": 3.4641888
         },
         {
           "Bone": "arm_l_lower",
-          "Rotation": -1.127672
+          "Rotation": 0
         },
         {
           "Bone": "arm_r_upper",
-          "Rotation": 3.3791366
+          "Rotation": -3.4641888
         },
         {
           "Bone": "arm_r_lower",
-          "Rotation": -0.87640923
+          "Rotation": 0
         },
         {
           "Bone": "leg_l_upper",
-          "Rotation": 1.0801042
+          "Rotation": -0.59636647
         },
         {
           "Bone": "leg_l_lower",
-          "Rotation": 1.4806433
+          "Rotation": 2.6324666
         },
         {
           "Bone": "leg_r_upper",
-          "Rotation": 0.47566363
+          "Rotation": 1.4736536
         },
         {
           "Bone": "leg_r_lower",
-          "Rotation": 0.7117817
+          "Rotation": 0.88818645
         }
       ],
+      "Contacts": [],
       "Additions": [
         {
           "Name": "com",
           "Kind": "Point",
-          "Px": -0.26619998,
-          "Py": -21.532398,
+          "Px": 0,
+          "Py": -22.94613,
           "Dx": 0,
           "Dy": 0
         },
         {
           "Name": "body_path",
           "Kind": "Point",
-          "Px": 3.1654916,
-          "Py": -14.158029,
+          "Px": 27.262007,
+          "Py": -20.061394,
           "Dx": 0,
           "Dy": 0
         }
@@ -446,59 +500,66 @@
         },
         {
           "Bone": "chest",
-          "Rotation": -1.5707964
+          "Rotation": -1.25
         },
         {
           "Bone": "head",
-          "Rotation": 0.16802001
+          "Rotation": 0
         },
         {
           "Bone": "arm_l_upper",
-          "Rotation": 2.877338
+          "Rotation": -2.741593
         },
         {
           "Bone": "arm_l_lower",
-          "Rotation": -1.127672
+          "Rotation": 0
         },
         {
           "Bone": "arm_r_upper",
-          "Rotation": 3.4954846
+          "Rotation": 2.7415926
         },
         {
           "Bone": "arm_r_lower",
-          "Rotation": -0.87640923
+          "Rotation": 0
         },
         {
           "Bone": "leg_l_upper",
-          "Rotation": 0.6951607
+          "Rotation": -0.24499726
         },
         {
           "Bone": "leg_l_lower",
-          "Rotation": 0.86617166
+          "Rotation": 2.0754447
         },
         {
           "Bone": "leg_r_upper",
-          "Rotation": 1.0372462
+          "Rotation": 1.2665966
         },
         {
           "Bone": "leg_r_lower",
-          "Rotation": 1.306815
+          "Rotation": 1.9459668
+        }
+      ],
+      "Contacts": [
+        {
+          "Point": "support_l",
+          "Weight": 1,
+          "Source": "PlannedSupport"
         }
       ],
       "Additions": [
         {
           "Name": "com",
           "Kind": "Point",
-          "Px": -0.6662001,
-          "Py": -20.332394,
+          "Px": 0,
+          "Py": -22.94613,
           "Dx": 0,
           "Dy": 0
         },
         {
           "Name": "body_path",
           "Kind": "Point",
-          "Px": 14.165488,
-          "Py": -14.758028,
+          "Px": 29.313984,
+          "Py": -21.571384,
           "Dx": 0,
           "Dy": 0
         }

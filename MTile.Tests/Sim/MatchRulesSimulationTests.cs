@@ -103,7 +103,7 @@ public class MatchRulesSimulationTests
         Assert.Equal(MatchResult.P1Win, g.Result);
         Assert.Equal(end, g.MatchEndFrame);
         Assert.True(g.Player.IsAlive && P(g, 1).IsAlive);   // still respawning
-        Assert.Equal(3, g.PlayerDeaths);
+        Assert.Equal(1, g.PlayerDeaths);                    // primary player only (P1 died once)
     }
 
     [Fact]

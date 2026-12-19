@@ -106,7 +106,7 @@ Climb trigger probe (the only live use of BallisticPredictor's coasts and Maneuv
 ## Tests
 Group `corrector` (`scripts/test-group.py corrector`) runs:
 - unit tests: `LatticePathPlannerTests`, `CorrectionSolverTests`, `ClearanceConstraintTests`, `BallisticPredictorTests`, `ReferencePathTests`, `CorrectorLedgerTests`, `CorrectorAnchorTests`, `CorrectorHoleJumpTests`, `CorrectorExperimentsTests`, `CorrectorOperationsTests`, `CorrectorSnapshotTests`, `CorrectorTrajectoryCaptureTests`
-- lattice and fold scenarios: `FoldLatticeEngineTests`, `FoldScenarioTests`, `LatticeScenarioTests`, `LatticeCorridorEntryTests`, `SolverRestEquilibriumTests`
-- terrain scenarios: `CaveMouthTests`, `BumpyTunnelSpeedTests`, `SpeedInvariantTests`, `VaultJumpAndLipReproTests`, `DiveDrillTests`, `StalactiteFallTests`
+- lattice and fold scenarios: `FoldLatticeEngineTests`, `FoldScenarioTests`, `LatticeScenarioTests`, `LatticeCorridorEntryTests`
+- terrain scenarios: `CaveMouthTests`, `BumpyTunnelSpeedTests`, `SpeedInvariantTests`, `DiveDrillTests`, `StalactiteFallTests`
 
 Only in group `movement` (name matches "Corridor"/"Mantle", not a corrector term): `CorridorProbeTests`, `TwoHighCorridorEntryTests`, `MantleVaultArcSweepTests`. `ZzzLatticeTiming` (LatticePlanner) runs only with `full --slow`. All of these are under `MTile.Tests/Sim/`.

@@ -206,23 +206,36 @@ public class PlayerCharacter : IHittable
     // reads the current frame's value. Not snapshotted — rewritten every Update.
     private float _dt = Simulation.FixedDt;
     public bool IsAlive => Health > 0f;
+    public bool IsSpawnProtected => _hitInvulnRemaining > 0f;
 
-    // Player is one big hurtbox covering its body bounds. Future: split into head/body
-    // for headshots, or shrink during dodge frames. Suppressed during invuln so
-    // CombatSystem doesn't even consider hits during the recovery window.
+    // Defensive hurtbox region for the player's current movement pose. Movement states
+    // may shift or reshape the hurtbox relative to the physics polygon (e.g. extending
+    // down to standing legs, dropping to match the airborne com offset on jumps, or
+    // shifting forward horizontally during a shift-dash) without perturbing terrain
+    // collision. Deterministic and sim-only.
+    public BoundingBox HurtboxBounds()
+    {
+        int facing = _abilities.Facing == 0 ? 1 : _abilities.Facing;
+        return _currentState != null
+            ? _currentState.HurtboxBounds(Body, facing, in _moveVars)
+            : MovementState.DefaultHurtboxBounds(Body);
+    }
+
+    // Suppressed when dead or during spawn invuln so CombatSystem doesn't consider
+    // hits on a corpse or during the recovery window.
     public void PublishHurtboxes(HurtboxWorld world)
     {
-        if (_hitInvulnRemaining > 0f) return;
-        world.Publish(new Hurtbox(Body.Bounds, Faction, Id, helpless: _abilities.Combat.Helpless));
+        if (!IsAlive || _hitInvulnRemaining > 0f) return;
+        world.Publish(new Hurtbox(HurtboxBounds(), Faction, Id, helpless: _abilities.Combat.Helpless));
     }
 
     public Vector2 OnHit(in Hitbox hit, in Hurtbox myHurtbox)
     {
-        // Tech i-frames (Phase 4): a freshly-teched player no-ops incoming hits for
-        // a short window so the tech recovery isn't immediately re-punished.
-        // Early-outs still return the authored impulse so a stab that pogoes off a
-        // parrying/invulnerable player recoils the attacker exactly as before.
-        if (_abilities.Combat.IsInvulnerable(_frame)) return hit.KnockbackImpulse;
+        // Dead, spawn-protected, or tech i-frames: no-op incoming hits. Guards late-step
+        // systems (spikes/crystals) that walk the frame-start hurtbox list after a mid-step
+        // respawn, as well as multi-hit frames after lethal damage.
+        if (!IsAlive || _hitInvulnRemaining > 0f || _abilities.Combat.IsInvulnerable(_frame))
+            return hit.KnockbackImpulse;
 
         // Instant-kill hazards (e.g. explosive bird_cliff DiveBirds): bypass block/knockback
         // and KO the player outright (respawn i-frames already suppress PublishHurtboxes,
@@ -449,24 +462,54 @@ public class PlayerCharacter : IHittable
         }
     }
 
-    // Called by Game1 on Health <= 0 to reset to a clean starting state. Cheaper
-    // than a full re-init of the FSMs — the next Update will re-evaluate state
-    // from the new position and arrive at Falling → Standing naturally.
+    // Called on Health <= 0 (or stage reset) to reset cleanly to a fresh life.
+    // Clears all per-life combat disadvantage, active actions/holds, buffered intents,
+    // movement contacts, and launch state so nothing from the previous life leaks across a KO.
     public void Respawn(Vector2 position)
     {
-        Body.Position = position;
-        Body.Velocity = Vector2.Zero;
-        Health        = MaxHealth;
+        Body.Position               = position;
+        Body.Velocity               = Vector2.Zero;
+        Body.AppliedForce           = Vector2.Zero;
+        Body.Launch                 = default;
+        Body.Frozen                 = false;
+        Body.HeldBounce             = 0f;
+        Body.LastImpulseMagnitude   = 0f;
+        Body.LastCrushImpulse       = 0f;
+        Body.LastCrushMovingSurface = false;
+        Body.SproutCrushCount       = 0;
+        Body.WavePinned             = false;
+        Body.Constraints.Clear();
+
+        Health              = MaxHealth;
         _hitInvulnRemaining = HitInvulnDuration;
-        // A KO ends the life, so the running damage tally starts over with it — and
-        // the regen delay clears too, or a fresh spawn would be locked out of regen
-        // by the hit that killed the last one.
-        _abilities.Combat.DamageTaken = 0f;
-        _lastDamageFrame = int.MinValue / 2;
-        _lastLavaFrame   = -1000;
-        _abilities.Combat.HoldingBody  = false;
-        _abilities.Combat.HeldVelocity = Vector2.Zero;
-        _abilities.Combat.GuardRecoilJumpLocked = false;
+        _lastDamageFrame    = int.MinValue / 2;
+        _lastCrushFrame     = int.MinValue / 2;
+        _lastWavePinFrame   = int.MinValue / 2;
+        _lastLavaFrame      = -1000;
+
+        _abilities.Combat.ResetForNewLife();
+        _abilities.Condition.Reset();
+        _abilities.TimeInState              = 0f;
+        _abilities.HasDoubleJumped          = false;
+        _abilities.HasDashed                = false;
+        _abilities.WaterDoubleJumpReadyFrame = 0;
+        _abilities.WaterDashReadyFrame      = 0;
+        _abilities.ZTrunkJumpReadyFrame     = 0;
+        _abilities.ZTrunkSlideFrame         = int.MinValue / 2;
+        _abilities.IsLedgeGrabbing          = false;
+        _abilities.GrabWallDir              = 0;
+        _abilities.DropChainDir             = 0;
+        _abilities.FailedLipDir             = 0;
+        _abilities.PassiveAirFrames         = int.MaxValue;
+
+        _currentAction = _nullAction;
+        _actionVars    = default;
+        _currentState  = _fallingState;
+        _moveVars      = default;
+        foreach (var st in _stateRegistry) st.ResetTransient(Body);
+
+        _intents.Clear();
+        _seedCrouchLatched = false;
     }
 
     // Hitstop body hold, run by the sim right before the physics step (after
@@ -1271,9 +1314,11 @@ public class PlayerCharacter : IHittable
         // Action gets to augment the body's force AFTER movement has written it but
         // BEFORE Action.Update — action lunges, slams, recoil and pogo stack directly
         // on top of the solver's output rather than being fought by Drive/LegServo.
-        // Hitstop freezes this hook (no recoil/lunge assist while frozen) and the
-        // action's own Update below (no hitbox progression).
+        // Hitstop freezes movement lunges/slams and Action.Update (no hitbox progression),
+        // while 1-frame connect feedback (recoil/pogo/hit-confirm) always drains before
+        // CombatSystem clears its inboxes, routing velocity into HeldVelocity when frozen.
         if (!hitstopFrozen) _currentAction.ApplyActionForces(ctx, in _actionVars);
+        _currentAction.ApplyConnectFeedback(ctx, ref _actionVars);
 
         // Apply the pre-computed ambient bucket onto AppliedForce (since movement states
         // overwrite AppliedForce with their own baseline + solver tick 0). With

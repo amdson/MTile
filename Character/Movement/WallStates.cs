@@ -38,6 +38,10 @@ public class WallSlidingState : MovementState
     // cancelled by clinging to it.
     public override MovementCapability RequiredCapabilities => MovementCapability.WallCling;
 
+    // Pressed toward the wall, conservatively sized inside the visual body (wallslide.json).
+    public override BoundingBox HurtboxBounds(PhysicsBody body, int facing, in MovementVars vars)
+        => FacingBox(body.Position, _wallDir, -5.0f, 6.5f, -8.5f, 11.5f);
+
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState abilities)
     {
         if (ctx.Fluid.Submersion >= SwimmingState.EntrySubmersion || ctx.Fluid.HeadSubmerged) return false;
@@ -61,6 +65,9 @@ public class WallSlidingState : MovementState
     // rest height (≈ 2·Radius above the floor).
     private static bool IsActuallyGrounded(EnvironmentContext ctx)
     {
+        // Match StandingState's Legs probe so a wall-slide reaching leg reach hands
+        // cleanly into StandingState instead of hovering above the exit gate (CR-3).
+        if (ctx.Legs) return true;
         if (!ctx.TryGetGround(out var ground)) return false;
         float dist = ground.Position.Y - ctx.Body.Position.Y;
         return dist <= 2f * PlayerCharacter.Radius + 2f;
@@ -87,19 +94,16 @@ public class WallSlidingState : MovementState
         _ground = null;
     }
 
-    // Idempotent wall/ground acquisition — see StandingState.EnsureGround. Ground is
-    // optional (a wall-slide with no floor in range keeps _ground null).
+    // Idempotent wall acquisition. Deliberately does NOT hold a floating ground FSD:
+    // the old MinDistance=24 FSD parked the body at 24.5..26.6 px above the floor — above
+    // StandingState's LegReach and above IsActuallyGrounded's exit gate — leaving the
+    // player perched motionless in a pit forever (CR-3).
     private void EnsureContacts(EnvironmentContext ctx)
     {
         if (_wall == null && ctx.TryGetWall(_wallDir, out var contact))
         {
             _wall = contact;
             Hold(ctx.Body, _wall, _wallOwner);
-        }
-        if (_ground == null && ctx.TryGetGround(out var ground))
-        {
-            _ground = ground;
-            Hold(ctx.Body, _ground, _groundOwner);
         }
     }
 
@@ -159,6 +163,10 @@ public class WallJumpingState : MovementState
     public override MovementCapability RequiredCapabilities => MovementCapability.Jump;
     public override AnimTag AnimationTag => _inward ? AnimTag.WallJumpInward : AnimTag.WallJump;
 
+    // Conservative wall-kick hurtbox inside the visual torso (walljumpkick.json).
+    public override BoundingBox HurtboxBounds(PhysicsBody body, int facing, in MovementVars vars)
+        => FacingBox(body.Position, facing, -5.0f, 6.0f, -8.0f, 11.5f);
+
     // Read by LedgeGrabState.IsInwardWallJump (the hang's and the pull's Suppresses)
     // to tell an away-press bail-out (allowed) from an inward press (suppressed —
     // LedgeJump launches off the corner instead).
@@ -183,7 +191,17 @@ public class WallJumpingState : MovementState
         if (JumpingState.HasGroundSource(ctx)
             && ctx.PreviousState(0) is not (WaterWallSlideState or SwimmingState))
             return false;
-        return ctx.TryGetWall(_wallDir, out _);
+        if (!ctx.TryGetWall(_wallDir, out _)) return false;
+        // Narrow shaft (both walls in reach, MV-1): break the +1/-1 registration tie
+        // symmetrically by held horizontal direction (kick off the wall pressed into),
+        // falling back to Facing if both arrows are held.
+        if (ctx.TryGetWall(-_wallDir, out _))
+        {
+            int want = ctx.Intent.CurrentHorizontal;
+            if (want != 0) return want == _wallDir;
+            if (abilities.Facing != 0) return abilities.Facing == _wallDir;
+        }
+        return true;
     }
 
     public override bool CheckConditions(EnvironmentContext ctx, PlayerAbilityState abilities, ref MovementVars vars)

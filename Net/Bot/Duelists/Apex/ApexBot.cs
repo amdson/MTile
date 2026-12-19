@@ -34,6 +34,11 @@ public class ApexBot : IRemoteInputSource, IAttackPacedBot
     // launching stab and the clod's core launch are ring-outs. They shake it off only by
     // coming forward for about a second.
     public bool  Press = true;
+    public bool  Spacing
+    {
+        get => Sense.SpacingEnabled;
+        set => Sense.SpacingEnabled = value;
+    }
     public int   PressPatience = 45;
     public float PressRange = 4f * Chunk.TileSize;     // nearer than this is already a fight
     public float PressGap   = 8f * Chunk.TileSize;   // inside the 8.5-tile footsies band, so Locomote closes the rest
@@ -149,6 +154,7 @@ public class ApexBot : IRemoteInputSource, IAttackPacedBot
             case "edge": EdgePlay = on; break;
             case "plants": Plants = on; break;
             case "press":  Press = on; break;
+            case "spacing": Spacing = on; break;
             case "behind": Sense.CraterBehind = on; break;
             case "throw":  Sense.EdgeThrow = on; break;
             case "pin":    Sense.EdgePin = on; break;
@@ -470,7 +476,7 @@ public class ApexBot : IRemoteInputSource, IAttackPacedBot
         return null;
     }
 
-    // Hybrid fort-holding + CrouchSlash-tip footsies locomotion.
+    // Hybrid fort-holding + dynamic velocity-aware footsies spacing.
     protected virtual int WalkDirection(BotView v)
     {
         float adx = MathF.Abs(v.Dx);
@@ -481,15 +487,71 @@ public class ApexBot : IRemoteInputSource, IAttackPacedBot
             // Edge-guard: walk to the rim they have to come back over (VoidGuard stops us there).
             dir = adx > 2f * Chunk.TileSize ? v.Toward : 0;
         }
-        else if (adx <= 8.5f * Chunk.TileSize && MathF.Abs(v.Dy) <= 3.5f * Chunk.TileSize)
+        else if (Spacing && adx <= 9.5f * Chunk.TileSize && MathF.Abs(v.Dy) <= 3.5f * Chunk.TileSize)
         {
-            // Close / footsies band: hold CrouchSlash tip distance (~58 px), step IN to
-            // lunge-grab range (~42 px) against a guarding or recovering opponent, and
-            // never walk into a live opposing swing!
+            // Dynamic footsies spacing:
+            //   * Account for 6-frame perception lag + reaction/startup via velocity-predicted gap.
+            //   * Respect each opposing move's actual threat reach (jab 57, crouch 65, stab 80, dash 94).
+            //   * Step cleanly outside counter-poke reach right after swinging or while on cooldown.
+            //   * In neutral, weave smoothly across the jab/crouch-tip boundary (~55..69 px) to bait
+            //     whiffs, then snap in to ~44..48 px on any whiff/guard/hitstun opening.
+            float predGap = Sense.PredictedGap(v, 3f);
+            float closing = Math.Clamp(Sense.Closing(v), -130f, 130f);
+            bool wallBehind = Sense.WallBehind(v) || Sense.MyBack < 4f * Chunk.TileSize;
+            bool opening = Sense.TargetHelpless || Sense.TargetRecovering || Sense.TargetGuarding;
+
+            float threat = !Sense.TargetHelpless
+                ? ApexSense.ThreatReach(Sense.Action, Sense.TargetDashing, Sense.TargetCharging)
+                : 0f;
+
+            if (threat > 0f && predGap < threat + 8f)
+            {
+                // Opponent is actively swinging, dashing, or holding a charge in range:
+                // step out just past their hitbox so they whiff into our punish.
+                dir = wallBehind ? 0 : -v.Toward;
+            }
+            else if (opening)
+            {
+                // Punish window: step crisply into grab / crouch-slash / stab sweet spot.
+                float desired = Sense.TargetGuarding ? 42f : 48f;
+                if (predGap > desired + 4f)      dir = v.Toward;
+                else if (predGap < desired - 6f) dir = wallBehind ? 0 : -v.Toward;
+                else                             dir = 0;
+            }
+            else
+            {
+                bool postSwing = _sinceAttack < 18 || !ApexSense.CanAttack(v, early: 1);
+                // Neutral footsies pocket: outside opponent's GroundSlash1 (~53 px), right at
+                // CrouchSlash tip (~58..60 px) / Stab (~74 px).
+                float desired = postSwing ? 68f : 60f;
+                if (Pressing && Sense.TargetBack < ApexSense.PinnedPx)
+                    desired = MathF.Max(desired, PressSpacing);
+
+                // Velocity compensation: kite aggressive rushdown slightly wider; take ground vs retreat.
+                if (closing > 25f)       desired += MathF.Min(10f, (closing - 25f) * 0.12f);
+                else if (closing < -20f) desired -= MathF.Min(7f, (-closing - 20f) * 0.10f);
+
+                // Deterministic micro-weave / whiff-bait in quiet neutral when we have room behind us:
+                // dip briefly toward ~54 px to tempt a swing, then ease back toward ~68 px.
+                if (!postSwing && !wallBehind && adx <= 8.5f * Chunk.TileSize)
+                {
+                    int cycle = (v.Frame + (_selfIndex == 0 ? 0 : 19)) % 40;
+                    if (cycle < 12)      desired -= 6f;   // feint step-in
+                    else if (cycle < 28) desired += 6f;   // pull back to bait whiff
+                }
+
+                // Never hold outside our own engage band if backed near a wall/rim.
+                if (wallBehind && desired > 56f) desired = 56f;
+
+                if (predGap > desired + 4f)      dir = v.Toward;
+                else if (predGap < desired - 4f) dir = wallBehind ? 0 : -v.Toward;
+                else                             dir = 0;
+            }
+        }
+        else if (!Spacing && adx <= 8.5f * Chunk.TileSize && MathF.Abs(v.Dy) <= 3.5f * Chunk.TileSize)
+        {
+            // Legacy static close / footsies band (kept behind Spacing=false for A/B ablation).
             float desired = (Sense.TargetHelpless || Sense.TargetRecovering || Sense.TargetGuarding) ? 42f : 58f;
-            // Pressing someone whose back is to the rim: the rim is in THEIR throw range
-            // too, so hold stab/clod spacing, outside a grab lunge, and step in only on
-            // the openings above.
             if (desired > 50f && Pressing && Sense.TargetBack < ApexSense.PinnedPx) desired = PressSpacing;
             if (Sense.TargetAttacking && adx < 68f)
                 dir = Sense.WallBehind(v) ? 0 : -v.Toward;

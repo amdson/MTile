@@ -26,6 +26,16 @@ public class JumpingState : MovementState
     // Drive and Tuck stay the legs' wherever the Legs probe passes.
     public override MovementResource Uses => MovementResource.Legs | MovementResource.Hands;
 
+    // Jump pose sits lower than the physics polygon (jump.json com offset): shift the
+    // hurtbox down without distorting its proportions, keeping it conservatively inside the body.
+    public override BoundingBox HurtboxBounds(PhysicsBody body, int facing, in MovementVars vars)
+    {
+        float u = Math.Clamp(vars.TimeInState / 0.16f, 0f, 1f);
+        float topY = MathHelper.Lerp(-6.5f, -8.0f, u);
+        float botY = MathHelper.Lerp(12.5f, 12.0f, u);
+        return FacingBox(body.Position, facing, -5.5f, 5.5f, topY, botY);
+    }
+
     // The jump is one solver channel (Plans/MOVEMENT_RESOURCE_MODEL.md §11),
     // created here and nowhere else:
     //   - created when jump is pressed with the feet planted (the Legs probe)
@@ -138,6 +148,10 @@ public class RunningJumpState : JumpingState
     public override int ActivePriority => MovementPriorities.RunningJumpActive;
     public override int PassivePriority => MovementPriorities.RunningJumpPassive;
 
+    // Running leap: keep a conservative torso-centered box shifted slightly down (leap.json).
+    public override BoundingBox HurtboxBounds(PhysicsBody body, int facing, in MovementVars vars)
+        => FacingBox(body.Position, facing, -6.0f, 6.0f, -7.5f, 11.5f);
+
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState abilities)
     {
         if (!ctx.Intents.Peek(IntentType.Jump, ctx.CurrentFrame, out _, ctx.JumpBufferFrames)) return false;
@@ -159,6 +173,10 @@ public class DoubleJumpingState : MovementState
     public override MovementResource Uses => MovementResource.Air | MovementResource.Hands;
     public override MovementCapability RequiredCapabilities => MovementCapability.Jump;
     public override AnimTag AnimationTag => AnimTag.DoubleJump;
+
+    // Tight vertical tuck on double-jump (doublejump.json).
+    public override BoundingBox HurtboxBounds(PhysicsBody body, int facing, in MovementVars vars)
+        => FacingBox(body.Position, facing, -5.0f, 5.0f, -8.0f, 11.5f);
 
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState abilities)
     {
@@ -253,6 +271,12 @@ public class CoveredJumpState : MovementState
 
     public override int ActivePriority  => MovementPriorities.CoveredJumpActive;
     public override int PassivePriority => MovementPriorities.CoveredJumpPassive;
+
+    // Low crouch profile while sliding out under an overhang; airborne jump once clear.
+    public override BoundingBox HurtboxBounds(PhysicsBody body, int facing, in MovementVars vars)
+        => vars.CoveredPhase == CoveredJumpPhase.SlidingOut
+            ? FacingBox(body.Position, facing, -4.8f, 6.2f, -12.5f, body.Bounds.Bottom - body.Position.Y - 0.7f)
+            : FacingBox(body.Position, facing, -5.5f, 5.5f, -8.0f, 12.0f);
     // Like the rest of the jump family, the hitstun/stun lock-out applies — a stunned
     // player under an overhang can't covered-jump out. (Previously missing: the inline
     // BlocksJump gate the other jumps carried was never added here.)

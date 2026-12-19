@@ -203,7 +203,7 @@ public class FracturedIslandStageTests
 
         Assert.Equal(1, kos);
         Assert.Equal(who, koIndex);
-        Assert.Equal(1, g.PlayerDeaths);
+        Assert.Equal(who == 0 ? 1 : 0, g.PlayerDeaths);
         Assert.True(frames > 30);
         Assert.True(p.IsAlive);
         Assert.Equal(p.MaxHealth, p.Health);

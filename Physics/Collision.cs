@@ -56,6 +56,11 @@ public static class Collision
         return new CollisionResult(true, mtvAxis * minDepth, minDepth);
     }
 
+    private const float TieEps = 1e-5f;
+
+    private static float Cardinality(Vector2 axis)
+        => MathF.Max(MathF.Abs(axis.X), MathF.Abs(axis.Y));
+
     private static bool TryGetOverlapLocal(
         Polygon a, Vector2 posA, Polygon b, Vector2 posB, Vector2 axis,
         ref float minDepth, ref Vector2 mtvAxis)
@@ -66,9 +71,10 @@ public static class Collision
         float overlap = MathF.Min(maxA, maxB) - MathF.Max(minA, minB);
         if (overlap <= 0f) return false;
 
-        if (overlap < minDepth)
+        if (overlap < minDepth - TieEps
+            || (overlap <= minDepth + TieEps && Cardinality(axis) > Cardinality(mtvAxis) + TieEps))
         {
-            minDepth = overlap;
+            if (overlap < minDepth) minDepth = overlap;
             mtvAxis = axis;
         }
         return true;
@@ -84,9 +90,10 @@ public static class Collision
         float overlap = MathF.Min(maxA, maxB) - MathF.Max(minA, minB);
         if (overlap <= 0f) return false;
 
-        if (overlap < minDepth)
+        if (overlap < minDepth - TieEps
+            || (overlap <= minDepth + TieEps && Cardinality(axis) > Cardinality(mtvAxis) + TieEps))
         {
-            minDepth = overlap;
+            if (overlap < minDepth) minDepth = overlap;
             mtvAxis = axis;
         }
         return true;
@@ -103,12 +110,13 @@ public static class Collision
         float tFirst = 0f;
         float tLast = 1f;
         Vector2 contactNormal = Vector2.Zero;
+        float bestAlignment = -1f;
 
         if (rotA == 0f && rotB == 0f)
         {
-            if (!TestSweptAxesLocal(a.LocalAxes, a, posA, b, posB, displacement, ref tFirst, ref tLast, ref contactNormal))
+            if (!TestSweptAxesLocal(a.LocalAxes, a, posA, b, posB, displacement, ref tFirst, ref tLast, ref contactNormal, ref bestAlignment))
                 return SweptResult.NoHit;
-            if (!TestSweptAxesLocal(b.LocalAxes, a, posA, b, posB, displacement, ref tFirst, ref tLast, ref contactNormal))
+            if (!TestSweptAxesLocal(b.LocalAxes, a, posA, b, posB, displacement, ref tFirst, ref tLast, ref contactNormal, ref bestAlignment))
                 return SweptResult.NoHit;
         }
         else
@@ -122,9 +130,9 @@ public static class Collision
             a.TransformAxes(rotA, axesA);
             b.TransformAxes(rotB, axesB);
 
-            if (!TestSweptAxes(axesA, vertsA, vertsB, displacement, ref tFirst, ref tLast, ref contactNormal))
+            if (!TestSweptAxes(axesA, vertsA, vertsB, displacement, ref tFirst, ref tLast, ref contactNormal, ref bestAlignment))
                 return SweptResult.NoHit;
-            if (!TestSweptAxes(axesB, vertsA, vertsB, displacement, ref tFirst, ref tLast, ref contactNormal))
+            if (!TestSweptAxes(axesB, vertsA, vertsB, displacement, ref tFirst, ref tLast, ref contactNormal, ref bestAlignment))
                 return SweptResult.NoHit;
         }
 
@@ -141,7 +149,7 @@ public static class Collision
     private static bool TestSweptAxesLocal(
         ReadOnlySpan<Vector2> axes, Polygon a, Vector2 posA, Polygon b, Vector2 posB,
         Vector2 displacement,
-        ref float tFirst, ref float tLast, ref Vector2 contactNormal)
+        ref float tFirst, ref float tLast, ref Vector2 contactNormal, ref float bestAlignment)
     {
         for (int i = 0; i < axes.Length; i++)
         {
@@ -160,7 +168,22 @@ public static class Collision
             float t1 = (maxB - minA) / vn;
             if (t0 > t1) (t0, t1) = (t1, t0);
 
-            if (t0 > tFirst) { tFirst = t0; contactNormal = axis; }
+            float align = MathF.Abs(vn);
+            if (contactNormal == Vector2.Zero)
+            {
+                if (t0 > tFirst) { tFirst = t0; contactNormal = axis; bestAlignment = align; }
+            }
+            else if (t0 > tFirst + TieEps)
+            {
+                tFirst = t0; contactNormal = axis; bestAlignment = align;
+            }
+            else if (t0 >= tFirst - TieEps && align > bestAlignment + TieEps)
+            {
+                // Tied entry time (e.g. vertex landing on a tile seam): prefer the axis
+                // most directly opposing motion (flat floor (0,-1) beats body bevels).
+                if (t0 > tFirst) tFirst = t0;
+                contactNormal = axis; bestAlignment = align;
+            }
             tLast = MathF.Min(tLast, t1);
 
             if (tFirst > tLast) return false;
@@ -171,7 +194,7 @@ public static class Collision
     private static bool TestSweptAxes(
         ReadOnlySpan<Vector2> axes, ReadOnlySpan<Vector2> vertsA, ReadOnlySpan<Vector2> vertsB,
         Vector2 displacement,
-        ref float tFirst, ref float tLast, ref Vector2 contactNormal)
+        ref float tFirst, ref float tLast, ref Vector2 contactNormal, ref float bestAlignment)
     {
         for (int i = 0; i < axes.Length; i++)
         {
@@ -190,7 +213,20 @@ public static class Collision
             float t1 = (maxB - minA) / vn;
             if (t0 > t1) (t0, t1) = (t1, t0);
 
-            if (t0 > tFirst) { tFirst = t0; contactNormal = axis; }
+            float align = MathF.Abs(vn);
+            if (contactNormal == Vector2.Zero)
+            {
+                if (t0 > tFirst) { tFirst = t0; contactNormal = axis; bestAlignment = align; }
+            }
+            else if (t0 > tFirst + TieEps)
+            {
+                tFirst = t0; contactNormal = axis; bestAlignment = align;
+            }
+            else if (t0 >= tFirst - TieEps && align > bestAlignment + TieEps)
+            {
+                if (t0 > tFirst) tFirst = t0;
+                contactNormal = axis; bestAlignment = align;
+            }
             tLast = MathF.Min(tLast, t1);
 
             if (tFirst > tLast) return false;

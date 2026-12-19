@@ -44,6 +44,7 @@ public class MovementConfig
     // family moves the assist ceiling with it. The combat band (tech bounce
     // -260, knockback) is ImpactDamage's domain, outside this principle;
     // the invariant is pinned by SpeedInvariantTests.
+    [JsonIgnore]
     public float MaxAssistRiseSpeed
     {
         get
