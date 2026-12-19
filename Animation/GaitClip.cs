@@ -8,8 +8,11 @@ namespace MTile;
 // GaitClip.Advance. The game leaves GaitClip.Feedback null.
 internal interface IGaitPhaseFeedback
 {
-    // Before timing advances. gait.Timing still holds the previous tick's result.
-    void AdjustObservation(GaitClip gait, ClipStrideTrack track, in CharacterAnimSample s,
+    // Before timing advances. gait.Timing still holds the previous tick's result, and the
+    // planner still holds the request the last tick measured; Activation (and the
+    // animator's ObservationEpoch) already describe this tick. `cfg` is this tick's
+    // effective solver config.
+    void AdjustObservation(GaitClip gait, ClipStrideTrack track, in CharacterAnimSample s, AnimSolverConfig cfg,
                            float phase, bool discontinuity, ref bool observed, ref float observedPhase);
     // After the advance, before the planner runs. Return true after moving phase;
     // the moved phase also becomes the entry phase.
@@ -84,7 +87,7 @@ internal sealed class GaitClip
             GaitTiming.Observe(track, Planner.Plans, Planner.FeetCount, s.Position, s.Facing,
                                _scale, phase, out observedPhase, out residual);
         LastObservedResidual = residual;
-        Feedback?.AdjustObservation(this, track, in s, phase, discontinuity, ref observed, ref observedPhase);
+        Feedback?.AdjustObservation(this, track, in s, cfg, phase, discontinuity, ref observed, ref observedPhase);
         _timing = GaitTiming.Advance(new TimingInputs
         {
             Clip = anim, Gait = track,

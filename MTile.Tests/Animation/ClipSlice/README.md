@@ -20,18 +20,26 @@ dotnet test MTile.Tests/MTile.Tests.csproj -c Release --filter 'FullyQualifiedNa
 did before the seam existed. The hook makes two calls per cadence tick:
 
 1. `AdjustObservation` runs after the stance observation and before
-   `GaitTiming.Advance`. It cuts on the first tick, a facing change, a frame
-   longer than 0.04 s, and the production discontinuities (clip entry and
-   loop-back). Otherwise it blends the pending swing reading into the observed
-   phase. In StanceFirst mode it applies the reading only when no stance
-   observation exists.
+   `GaitTiming.Advance`. A pending reading carries the `ObservationId` of the
+   swing request it measured. It is used only if that id `Continues` the
+   gait's request for the same foot now (`GaitRequestId`); otherwise it is
+   dropped and counted in `Discarded`. Activation covers clip entry,
+   loop-back and resume after suspension; Revision a new swing or a replan;
+   Epoch the first tick, a long frame, a displayed-facing change and a
+   teleport. A usable reading is blended into the observed phase only when
+   `PhaseServoEnabled` is on. In StanceFirst mode it applies only when no
+   stance observation exists. The hook never suppresses production's own
+   stance observation.
 2. `TryReenter` runs after the phase advance and before the planner update.
    Recover, TerrainRecover and Guarded can jump forward here. The moved phase
    also becomes the gait's entry phase.
 
 After each `CharacterAnimator.Update`, the test calls `SwingFeedback.Observe`.
 It reads the frozen `Problem`, the `Planner`, `LastTiming`, the emitted pose at
-the drawn rig root, and `BaseInfluence(hip)`. It measures the solved toe
+the drawn rig root, and `BaseInfluence(hip)`. The secant needs both of its
+samples under one request id. The one hand-rolled cut left is a phase jump
+inside one request (timing re-entry or the observer's own reset): the id does
+not change, but that tick's phase step no longer spans the secant. It measures the solved toe
 relative to the solved hip. It projects the difference from the request onto
 the recent hip-relative swing tangent. The resulting signed phase error can
 affect only the **next** tick.
@@ -63,6 +71,13 @@ that arbitration.
   observer allocate zero managed bytes over 300 updates after 60 warmup ticks.
   This excludes setup, simulation, terrain extraction and rendering.
 - `ProjectionHasSignAndRejectsPerpendicularMotion` checks the projection.
+- `AnimSwingIdentityTests` hold a pending reading (Terrain response, plane on
+  the swinging toe) into a Walk to Run handoff, a 400 px teleport, a 0.1 s
+  frame, and a jump that lands back in Walk. Each drops exactly that reading
+  and applies nothing. A replan cannot strand a reading in production order:
+  the hook consumes it before the tick's planner update. The revision gate is
+  therefore shown by relabelling the pending reading with the same foot's
+  previous-swing id. A phase-servo-off run takes readings and applies none.
 
 ## Forced swing experiment
 
@@ -113,5 +128,6 @@ Next, replay real stairs and uneven landings with per-variant terrain
 extraction. Measure touchdown error and sustained drag across speeds, then
 compare rendered motion. The experiment covers a continuing supported gait.
 Transitions between gait owners, flight, replay state and rendering remain
-outside its scope. Readings are not yet routed by activation identity, so a
-handoff or replan does not reject a stale reading.
+outside its scope, except that a reading pending at such a transition is
+rejected by its identity. Identity gating left every row of the table above
+unchanged.
