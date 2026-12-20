@@ -136,7 +136,8 @@ public enum TileType : byte
     Glowstone,
     // Door-frame masonry (Entities/StagePortal.cs BuildFrame): looks like Cobblestone, but
     // inert off the mid plane — no drag and not climbable — so a doorway's background frame
-    // never tugs at a passing body. Not placeable. Authored with 'J'.
+    // never tugs at a passing body. Unbreakable like Hardened / Root (IsUnbreakableWall):
+    // not placeable, grabbable or infectable. Authored with 'J'.
     Doorframe,
 }
 
@@ -155,7 +156,7 @@ public static class TileTypes
     // (build, paint, mass deposit, eruption ball) reads, so one guard covers them all.
     // Natural Wood is trunk wood and lives only on z = -1 (D9); built wood will be its own
     // type, so the picker can't select it.
-    public static bool IsPlaceable(TileType t) => !IsUnbreakableWall(t) && t != TileType.Wood && t != TileType.Doorframe;
+    public static bool IsPlaceable(TileType t) => !IsUnbreakableWall(t) && t != TileType.Wood;
 
     // Can a block grab take this material? Non-grabbable cells are never admitted to a
     // peel group and are skipped by the legacy drag-rip, so they neither come loose nor
@@ -182,7 +183,7 @@ public static class TileTypes
     };
 
     // The bedrock-grade wall materials (Hardened, Root): one rule set, two looks.
-    public static bool IsUnbreakableWall(TileType t) => t is TileType.Hardened or TileType.Root;
+    public static bool IsUnbreakableWall(TileType t) => t is TileType.Hardened or TileType.Root or TileType.Doorframe;
 }
 
 public struct Tile

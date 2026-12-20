@@ -587,6 +587,7 @@ public class HomeStageTravelTests
                     Assert.Equal(block ? TileState.Solid : TileState.Empty, ch.GetCellState(x, y, TileZLayer.Background));
                     if (opening) Assert.NotEqual(TileState.Solid, ch.GetCellState(x, y));   // still walkable
                 }
+        Assert.True(TileTypes.IsUnbreakableWall(TileType.Doorframe));
         Assert.False(MaterialStrengths.IsZClimbable(TileType.Doorframe));
         Assert.Equal(0f, MaterialStrengths.ZFrictionFor(TileType.Doorframe));
     }
