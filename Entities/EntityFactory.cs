@@ -90,6 +90,7 @@ public static class EntityFactory
         EntityKind.Frog       => new FrogEnemy(pos),
         EntityKind.FrogMutant => new FrogEnemy(pos, mutant: true),
         EntityKind.DiveBird   => new DiveBirdEnemy(pos),
+        EntityKind.HandBoss   => new HandBossEnemy(pos),
         _ => null,
     };
 
@@ -153,6 +154,9 @@ public static class EntityFactory
             EntityKind.ChargedBlast  => new ChargedBlast(body.Position, d.HitId),
             // Fuse, charge, owner, and detonated flag come back through RestoreState.
             EntityKind.TntExplosive  => TntExplosive.FromState(in d, body.Position, body.Velocity),
+            // Hand boss ordnance: construction inputs from EntityData, the rest via RestoreState.
+            EntityKind.HandArcHead     => HandArcHead.FromState(in d, body.Position),
+            EntityKind.HandBlastMarker => HandBlastMarker.FromState(in d, body.Position),
             // Plants (Entities/Plants): the site/owner come back from EntityData.Plant, the
             // rest through RestoreState.
             EntityKind.PlantSpitter    => SpitterPlant.FromState(in d, body.Position),

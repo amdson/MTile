@@ -204,6 +204,12 @@ public enum EntityKind
     // quadratic-Bezier swoop dives (high knockback, swattable via blade clank, 2 HP).
     // See Entities/Enemies/Types/DiveBirdEnemy.cs.
     DiveBird,
+
+    // The Hand — static block-placing boss (Entities/Enemies/Types/HandBossEnemy.cs, stage
+    // "hand"), its arc head (lays a sinuous band of boss terrain) and its blast marker.
+    HandBoss,
+    HandArcHead,
+    HandBlastMarker,
 }
 
 public static class EntityKinds
