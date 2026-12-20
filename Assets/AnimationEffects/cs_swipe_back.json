@@ -1,0 +1,263 @@
+{
+ "frames": [
+  {
+   "filename": "cs_swipe_back 0",
+   "frame": {
+    "x": 2,
+    "y": 2,
+    "w": 21,
+    "h": 47
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 56,
+    "y": 73,
+    "w": 21,
+    "h": 47
+   },
+   "sourceSize": {
+    "w": 264,
+    "h": 192
+   },
+   "duration": 17
+  },
+  {
+   "filename": "cs_swipe_back 1",
+   "frame": {
+    "x": 25,
+    "y": 2,
+    "w": 75,
+    "h": 94
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 48,
+    "y": 49,
+    "w": 75,
+    "h": 94
+   },
+   "sourceSize": {
+    "w": 264,
+    "h": 192
+   },
+   "duration": 17
+  },
+  {
+   "filename": "cs_swipe_back 2",
+   "frame": {
+    "x": 102,
+    "y": 2,
+    "w": 152,
+    "h": 100
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 49,
+    "y": 48,
+    "w": 152,
+    "h": 100
+   },
+   "sourceSize": {
+    "w": 264,
+    "h": 192
+   },
+   "duration": 25
+  },
+  {
+   "filename": "cs_swipe_back 3",
+   "frame": {
+    "x": 256,
+    "y": 2,
+    "w": 177,
+    "h": 116
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 49,
+    "y": 38,
+    "w": 177,
+    "h": 116
+   },
+   "sourceSize": {
+    "w": 264,
+    "h": 192
+   },
+   "duration": 33
+  },
+  {
+   "filename": "cs_swipe_back 4",
+   "frame": {
+    "x": 435,
+    "y": 2,
+    "w": 184,
+    "h": 120
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 51,
+    "y": 37,
+    "w": 184,
+    "h": 120
+   },
+   "sourceSize": {
+    "w": 264,
+    "h": 192
+   },
+   "duration": 34
+  },
+  {
+   "filename": "cs_swipe_back 5",
+   "frame": {
+    "x": 621,
+    "y": 2,
+    "w": 167,
+    "h": 118
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 73,
+    "y": 35,
+    "w": 167,
+    "h": 118
+   },
+   "sourceSize": {
+    "w": 264,
+    "h": 192
+   },
+   "duration": 33
+  },
+  {
+   "filename": "cs_swipe_back 6",
+   "frame": {
+    "x": 790,
+    "y": 2,
+    "w": 79,
+    "h": 118
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 165,
+    "y": 35,
+    "w": 79,
+    "h": 118
+   },
+   "sourceSize": {
+    "w": 264,
+    "h": 192
+   },
+   "duration": 33
+  },
+  {
+   "filename": "cs_swipe_back 7",
+   "frame": {
+    "x": 871,
+    "y": 2,
+    "w": 72,
+    "h": 103
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 176,
+    "y": 35,
+    "w": 72,
+    "h": 103
+   },
+   "sourceSize": {
+    "w": 264,
+    "h": 192
+   },
+   "duration": 36
+  },
+  {
+   "filename": "cs_swipe_back 8",
+   "frame": {
+    "x": 945,
+    "y": 2,
+    "w": 24,
+    "h": 101
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 227,
+    "y": 36,
+    "w": 24,
+    "h": 101
+   },
+   "sourceSize": {
+    "w": 264,
+    "h": 192
+   },
+   "duration": 36
+  },
+  {
+   "filename": "cs_swipe_back 9",
+   "frame": {
+    "x": 971,
+    "y": 2,
+    "w": 10,
+    "h": 87
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 235,
+    "y": 47,
+    "w": 10,
+    "h": 87
+   },
+   "sourceSize": {
+    "w": 264,
+    "h": 192
+   },
+   "duration": 36
+  }
+ ],
+ "meta": {
+  "app": "scripts/build-swipe-kit-vfx.py",
+  "image": "cs_swipe_back.png",
+  "format": "RGBA8888",
+  "size": {
+   "w": 983,
+   "h": 124
+  },
+  "scale": "1",
+  "frameTags": [
+   {
+    "name": "cs_swipe_back",
+    "from": 0,
+    "to": 9,
+    "direction": "forward"
+   }
+  ],
+  "slices": [
+   {
+    "name": "pivot",
+    "color": "#0000ffff",
+    "keys": [
+     {
+      "frame": 0,
+      "bounds": {
+       "x": 64,
+       "y": 96,
+       "w": 1,
+       "h": 1
+      },
+      "pivot": {
+       "x": 0,
+       "y": 0
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

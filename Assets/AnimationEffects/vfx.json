@@ -68,15 +68,11 @@
   "pulse_wave":     { "Sheet": "fx_pulse_wave",     "PixelSize": 0.286, "Align": "None" },
   // burst_wave: directional explosive force-fan shove ahead of the caster (BurstAction).
   "burst_wave":     { "Sheet": "fx_burst_wave",     "PixelSize": 0.25,  "Align": "Direction" },
-  // Swipe blasts (UpSwipeAction / BackSwipeAction; scripts/build-swipe-fx-explore.py, build-swipe-blast-vfx.py).
-  // No spark recipe on purpose: the sheet is the art in every style. up_* blast toward -Y, back_*/blast toward +X.
-  "swipe_up_a": { "Sheet": "fx_swipe_up_a", "PixelSize": 0.25, "Align": "Direction" },   // rising air geyser with a mushroom cap
-  "swipe_up_b": { "Sheet": "fx_swipe_up_b", "PixelSize": 0.25, "Align": "Direction" },   // bow-wave dome + ground dust ring
-  "swipe_up_c": { "Sheet": "fx_swipe_up_c", "PixelSize": 0.25, "Align": "Direction" },   // fist clap starburst + stacked chevrons
-  "swipe_back_a": { "Sheet": "fx_swipe_back_a", "PixelSize": 0.25, "Align": "Direction" },   // sonic-boom cone with pressure rings
-  "swipe_back_b": { "Sheet": "fx_swipe_back_b", "PixelSize": 0.25, "Align": "Direction" },   // sweet-spot core burst + detached shock front
-  "swipe_back_c": { "Sheet": "fx_swipe_back_c", "PixelSize": 0.25, "Align": "Direction" },   // spin-whip unwinding into a pressure wall
-  "swipe_blast": { "Sheet": "fx_swipe_blast", "PixelSize": 0.25, "Align": "Direction" },   // generic bowed shock front (+X)
+  // Swipe blasts (UpSwipeAction / BackSwipeAction): TEMPORARY sheets pieced together from the existing
+  // slash / stab / clank sheets by scripts/build-swipe-kit-vfx.py. swipe_up blasts toward -Y, swipe_back toward +X.
+  "swipe_up":   { "Sheet": "fx_swipe_up",   "PixelSize": 0.25, "Align": "Direction" },
+  "swipe_back": { "Sheet": "fx_swipe_back", "PixelSize": 0.25, "Align": "Direction" },
+  // No spark recipe on purpose: the sheet is the art in every style.
   // Alternate variants for Shift+] (slash_crescent) and Shift+[ (stab_streak) live cycling.
   "slash_crescent_orig": { "Sheet": "fx_slash_crescent", "PixelSize": 0.11,  "Align": "Direction" },
   "slash_crescent_a":    { "Sheet": "fx_slash_a",        "PixelSize": 0.089, "Align": "Direction" },   // comet arc
@@ -107,13 +103,8 @@
   "clip_air_hammer":     { "Sheet": "cs_air_hammer",     "PixelSize": 0.25, "Align": "None" },
   "clip_pulse_wave":     { "Sheet": "cs_pulse_wave",     "PixelSize": 0.286, "Align": "None" },
   "clip_burst_wave":     { "Sheet": "cs_burst_wave",     "PixelSize": 0.25,  "Align": "Direction" },
-  "clip_swipe_up_a": { "Sheet": "cs_swipe_up_a", "PixelSize": 0.25, "Align": "Direction" },
-  "clip_swipe_up_b": { "Sheet": "cs_swipe_up_b", "PixelSize": 0.25, "Align": "Direction" },
-  "clip_swipe_up_c": { "Sheet": "cs_swipe_up_c", "PixelSize": 0.25, "Align": "Direction" },
-  "clip_swipe_back_a": { "Sheet": "cs_swipe_back_a", "PixelSize": 0.25, "Align": "Direction" },
-  "clip_swipe_back_b": { "Sheet": "cs_swipe_back_b", "PixelSize": 0.25, "Align": "Direction" },
-  "clip_swipe_back_c": { "Sheet": "cs_swipe_back_c", "PixelSize": 0.25, "Align": "Direction" },
-  "clip_swipe_blast": { "Sheet": "cs_swipe_blast", "PixelSize": 0.25, "Align": "Direction" },
+  "clip_swipe_up":   { "Sheet": "cs_swipe_up",   "PixelSize": 0.25, "Align": "Direction" },
+  "clip_swipe_back": { "Sheet": "cs_swipe_back", "PixelSize": 0.25, "Align": "Direction" },
   "clip_stab_streak":    { "Sheet": "cs_stab_streak",    "PixelSize": 0.25, "Align": "Direction" },
   "clip_back_kick":      { "Sheet": "cs_back_kick",      "PixelSize": 0.25, "Align": "Direction" },
   "clip_body_hit": {

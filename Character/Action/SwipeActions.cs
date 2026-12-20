@@ -210,10 +210,10 @@ public class UpSwipeAction : SwipeStrikeAction
                    MovementConfig.Current.StabLaunchDecay, KnockbackHint, SwipeColor, sweetSpot: false);
     }
 
-    // The explosive snap: a blast of force rising off the fists. Sheets authored blasting
-    // toward -Y, pivot at the fists' release point just above the body centre. Alternates
-    // in vfx.json: swipe_up_b (bow-wave dome + ground ring), swipe_up_c (clap starburst).
-    public const string UpEffect = "swipe_up_a";
+    // The explosive snap. TEMPORARY art: a crown of existing slash crescents over a
+    // fist-snap burst (scripts/build-swipe-kit-vfx.py). Authored blasting toward -Y,
+    // pivot at the fists' release point just above the body centre.
+    public const string UpEffect = "swipe_up";
     private const float FxSeconds = 18f / 60f;
     public override string SwingEffect => UpEffect;
 
@@ -316,11 +316,10 @@ public class BackSwipeAction : SwipeStrikeAction
                    SwipeColor, sweetSpot: false);
     }
 
-    // The snap: a dense core burst hugging the fists (the sweet spot) with a shock front
-    // running out to full range. Sheets authored blasting toward +X, pivot at the fists.
-    // Alternates in vfx.json: swipe_back_a (sonic-boom rings), swipe_back_c (spin-whip),
-    // swipe_blast (plain bowed shock front).
-    public const string BackEffect = "swipe_back_b";
+    // The snap. TEMPORARY art: a fist-snap burst in the sweet spot, then existing slash
+    // crescents stepping out to full range (scripts/build-swipe-kit-vfx.py). Authored
+    // blasting toward +X, pivot at the fists.
+    public const string BackEffect = "swipe_back";
     private const float FxSeconds = 18f / 60f;
     public override string SwingEffect => BackEffect;
 
