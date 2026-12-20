@@ -44,7 +44,7 @@ GROUPS = {
  "physics": ["Physics","HighSpeedTunneling","NoPenetrationSolver","FixedPointSolver","QrStep","Fluid"],
  "animation": ["Anim","Pose","Skeleton","BoneMask","CharacterAnimator","MlsDeformer",
                "SpriteBinding","Smoothing","MotionProbe","ParkourGrip","TerrainNoPen","NoPenetration",
-               "Attachment","SlashCombo","SpriteSheet","VfxCatalog","SheetAnimator","EntityArt","CurtainSim","BombArt"],
+               "Attachment","SlashCombo","SpriteSheet","VfxCatalog","SheetAnimator","EntityArt","CurtainSim","BombArt","PrismArt","QuillbackArt","ZeusArt"],
  "bot":       ["BotManeuver","TwoPlayerStep"],
  # The bug sweep (Plans/sweep/): fuzz harness, repro tests (red until their bug is fixed)
  # and the passing invariant checks written alongside them. Everything in MTile.Tests/Sweep/.

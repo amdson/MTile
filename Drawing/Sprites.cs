@@ -292,13 +292,6 @@ public static class Sprites
         return sprite;
     }
 
-    // Prism: the ray boss, drawn as a player-proportioned stick figure — head at the
-    // player's head height, feet on the floor, a lens diamond at the chest. One
-    // SpriteAnimation per (pose, facing); PrismEnemy.SyncSprite picks the pose from its
-    // action phase each rendered frame and plays it only on change, so the idle breath
-    // and the dash stride keep their own clocks.
-    public static PrismFigure Prism() => new();
-
     // Quillback: the armored hedgehog boss — a quilled dome, snout, and a spiked tail
     // club; curls into a spiky ball for the roll, the spin and the storm. One
     // SpriteAnimation per (pose, facing); QuillbackEnemy.SyncSprite picks the pose.
