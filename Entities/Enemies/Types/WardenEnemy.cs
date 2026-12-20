@@ -258,7 +258,21 @@ public sealed class WardenEnemy : EnemyEntity
         // ground friction would brake that away before the body moved.
         Body.FrictionScale = 0.12f;
         Color  = ArmoredColor;
-        Sprite = null;           // drawn as its body outline in Color
+        Sprite = new WardenSprite(HalfHeight);   // code-built figure (Drawing/WardenArt.cs)
+    }
+
+    // Render-only: copies the enemy's state onto its code-built figure (WardenSprite.PoseFor).
+    public override void SyncSprite()
+    {
+        if (Sprite is not WardenSprite s) { base.SyncSprite(); return; }
+        s.Position = Body.Position;
+        int action = CurrentActionIndex;
+        int facing = action >= 0 ? CurrentActionVars.LockedFacing : Facing;
+        if (facing == 0) facing = s.State.Facing;
+        bool airborne = action < 0 && (CurrentMovement is EnemyJumpState || MathF.Abs(Body.Velocity.Y) > 60f);
+        var pose = WardenSprite.PoseFor(action, in CurrentActionVars, airborne, Body.Velocity,
+                                        s.State.Time, out float progress);
+        s.Sync(pose, progress, facing, IsOpen, Body.Velocity.X);
     }
 
     private static Polygon CreateBodyPolygon()

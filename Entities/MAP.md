@@ -35,7 +35,7 @@ Enemies/Types/ (one per enemy; most headers name the "Run it" stage. `TemplateEn
 - `ZeusEnemy` rooted statue, bolt/strike/sweep (+`ZeusThunderColumn.cs` falling-column action, listed in Zeus's blueprint).
 - `PrismEnemy` dash-only boss that plants `RayEmitter`s.
 - `SpearmanEnemy` stab + regrowing spear + parry.
-- `WardenEnemy` armored smash.
+- `WardenEnemy` armored smash (drawn by `Drawing/WardenSprite` via its `SyncSprite`).
 - `WizardEnemy` orb waves + dirt pillar (+`WizardOrbProjectile`).
 - `PulserEnemy` surface crawler + terrain-occluded pulse.
 - `ShrikeEnemy` patrol/hover/dive-detonate blueprint.
@@ -76,8 +76,8 @@ Enemies/Fighters/ (spec -> priced blueprint pipeline; tool/test code except the 
     - controller 65
     - legs 222-282
     - `WarlordHits` 284
-    - Cleave 313, Ram 446, Leap 553, Cage 758
-    - `WarlordEnemy` 905
+    - Cleave 313, Ram 450, Leap 557, Cage 765
+    - `WarlordEnemy` 912 (`SyncSprite` 959 feeds `Drawing/WarlordSprite`)
   ZeusEnemy.cs index:
     - `ZeusBeam` 76
     - controller 197
