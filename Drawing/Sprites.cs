@@ -292,11 +292,6 @@ public static class Sprites
         return sprite;
     }
 
-    // Quillback: the armored hedgehog boss — a quilled dome, snout, and a spiked tail
-    // club; curls into a spiky ball for the roll, the spin and the storm. One
-    // SpriteAnimation per (pose, facing); QuillbackEnemy.SyncSprite picks the pose.
-    public static QuillbackFigure Quillback() => new();
-
     // Ray emitter: a small hexagonal node    // Ray emitter: a small hexagonal node with a spinning inner triangle, so even
     // before it fires it reads as something running.
     public static AnimatedSprite RayEmitter(float radius)
