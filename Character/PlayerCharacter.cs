@@ -763,6 +763,8 @@ public class PlayerCharacter : IHittable
         _actionRegistry.Add(new DownAirSlash());      // 30/52  — air click in the bottom sextant → pogo chop
         _actionRegistry.Add(new AirWhipKick());       // 30/35  — air backward-swipe whip kick
         _actionRegistry.Add(new AirHammerAction());   // 30/36  — air down-swipe → two-fisted hammer
+        _actionRegistry.Add(new UpSwipeAction());     // 30/37  — swipe within 30° of up (ground/air) → two-fist up-snap (replaced the up-stab)
+        _actionRegistry.Add(new BackSwipeAction());   // 30/36  — ground swipe behind facing → turn-round two-fist snap
         _actionRegistry.Add(new GuardAction());       // 35/40  — Shift held on the ground, parry posture (facing locked, slow walk)
         _actionRegistry.Add(new DashSlash());         // 30/53  — LMB press during a dash (Shift or not) → fast cut, long end-lag
         _actionRegistry.Add(new GuardRetaliateAction()); // 30/55 — click during GuardCharged
@@ -1245,7 +1247,7 @@ public class PlayerCharacter : IHittable
             if (SimTrace.Enabled) SimTrace.Write($"[action] -> {_currentAction.GetType().Name}");
             _currentAction.Enter(ctx, _abilities, ref _actionVars);
         }
-        if (_currentAction is GuardAction)
+        if (_currentAction.LocksFacing)
         {
             // Keep facing locked even if a movement state wrote Facing on Enter (e.g. stairs).
             if (_actionVars.Facing != 0) _abilities.Facing = _actionVars.Facing;

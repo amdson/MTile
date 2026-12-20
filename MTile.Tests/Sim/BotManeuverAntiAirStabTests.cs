@@ -14,8 +14,8 @@ public class BotManeuverAntiAirStabTests(ITestOutputHelper output)
         var r = BotArena.Fight(BotArena.Flat(), new Vector2(200f, -60f), new Vector2(200f, 70f), 200,
                                BotArena.Only(new AntiAirStabManeuver()));
         output.WriteLine(r.Summary());
-        Assert.True(r.Saw("StabAction"));
-        Assert.True(r.DamageToP1 > 0f, "upward stab should connect");
+        Assert.True(r.Saw("StabAction") || r.Saw("UpSwipeAction"));   // a near-vertical swipe is the up-swipe now
+        Assert.True(r.DamageToP1 > 0f, "anti-air swipe should connect");
     }
 
     [Fact]
@@ -26,7 +26,7 @@ public class BotManeuverAntiAirStabTests(ITestOutputHelper output)
                                BotArena.Only(new AntiAirStabManeuver()),
                                p1: (f, sim) => new PlayerInput { Right = true, Space = f > 5 && f < 40 });
         output.WriteLine(r.Summary());
-        Assert.True(r.Saw("StabAction"));
-        Assert.True(r.DamageToP1 > 0f, "upward stab should connect");
+        Assert.True(r.Saw("StabAction") || r.Saw("UpSwipeAction"));   // a near-vertical swipe is the up-swipe now
+        Assert.True(r.DamageToP1 > 0f, "anti-air swipe should connect");
     }
 }

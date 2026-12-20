@@ -3,7 +3,8 @@ using Microsoft.Xna.Framework;
 
 namespace MTile.Net;
 
-// Anti-air: stab UP at an opponent who is coming down on us (the jump-over + DownAirSlash
+// Anti-air: stab UP at an opponent (a swipe within 30 deg of vertical now fires UpSwipeAction, the
+// wide two-fist up-snap that replaced the upward stab; a steeper-diagonal one is still a StabAction) who is coming down on us (the jump-over + DownAirSlash
 // pogo that humans use against the bot).
 //
 // Input: the shared StabGesture (hold LMB 14f with the cursor swiped out along `dir`, release
