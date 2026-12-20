@@ -213,6 +213,12 @@ public enum EntityKind
     // back after every hit, shows accumulated damage, breaks at zero and regenerates.
     // See Entities/SpringDummy.cs.
     SpringDummy,
+
+    // The Hand — static block-placing boss (Entities/Enemies/Types/HandBossEnemy.cs, stage
+    // "hand"), its arc head (lays a sinuous band of boss terrain) and its blast marker.
+    HandBoss,
+    HandArcHead,
+    HandBlastMarker,
 }
 
 public static class EntityKinds

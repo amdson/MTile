@@ -243,6 +243,7 @@ public static partial class Stages
         // Two-player co-op gauntlet through underground stone rooms. Stages/DepthsStage.cs.
         RegisterDepths();
         RegisterDuels();
+        RegisterHandBoss();    // Stages/HandBossStage.cs
         RegisterIsland();
         RegisterFracturedIsland();
         RegisterBirdCliff();   // Stages/BirdCliffStage.cs

@@ -28,9 +28,7 @@ public static partial class Stages
         new("tutorial",  "Tutorial",      -27,  -4),   // spawn meadow, first thing you see
         new("forest",    "Forest",          7,  -6),   // among the trees on the wooded rise
         new("gauntlet",  "Gauntlet",       28,  -3),   // in the cave chamber
-        // SPARE SLOT: the hand-boss stage (built in parallel) goes here after merging —
-        // set Destination to its stage name and Label to its title.
-        new(null,        "Sealed",         33,  -3),   // in the cave chamber, beside the gauntlet
+        new("hand",      "The Hand",       33,  -3),   // in the cave chamber, beside the gauntlet
         new("training",  "Training",       57,  -5),   // across the lake, on the beach
         new("bird_cliff","Bird Cliff",     41, -28),   // top of the cliff, at its sheer edge
     };
@@ -50,6 +48,8 @@ public static partial class Stages
     {
         foreach (var p in HomePortals)
             g.SpawnEntity(StagePortal.Create(p.X, p.Y, p.Destination));
+        // A practice dummy on the west meadow, between the tutorial and Endless Hills doors.
+        g.SpawnEntity(SpringDummy.OnTile(-34, 0));
     }
 }
 

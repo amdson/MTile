@@ -390,9 +390,18 @@ public static class PhysicsWorld
             for (int j = 0; j < i; j++)
                 if (doomed[j] == doomed[i]) { dup = true; break; }
             if (dup) continue;
-            if (chunks.BreakCell(doomed[i].gtx, doomed[i].gty)) body.SproutCrushCount++;
+            int weight = 1;
+            if (chunks.Graph.TryGet(doomed[i].gtx, doomed[i].gty, out var node)
+                && node.Source == SproutSource.Boss && node.Type == TileType.Foam)
+                weight = BossCrushWeight;
+            if (chunks.BreakCell(doomed[i].gtx, doomed[i].gty)) body.SproutCrushCount += weight;
         }
     }
+
+    // Crush counts one boss-foam sprout bills (SproutSource.Boss + Foam: the hand boss's
+    // crushing waves). PlayerCharacter turns each count into SproutCrushDamage HP, so a
+    // boss wave squeezes several times harder than the player's own foam.
+    public const int BossCrushWeight = 2;
 
     // dv/dt = −k|v|v, integrated semi-implicitly (v ← v / (1 + k|v|dt)): exact in
     // direction, never overshoots zero or reverses however large k·|v|·dt gets.

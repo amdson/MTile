@@ -158,7 +158,6 @@ public class HomeStageTerrainTests
             Assert.Equal(p.Destination, e.Destination);
             if (p.Destination != null) Assert.True(Stages.Exists(p.Destination), p.Destination);
         }
-        Assert.Contains(Stages.HomePortals, p => p.Destination == null);   // the spare slot
         Assert.Contains(Stages.HomePortals, p => p.Destination == "bird_cliff");
     }
 

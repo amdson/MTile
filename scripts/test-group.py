@@ -29,7 +29,7 @@ GROUPS = {
             "ClipBinding","DownAirSlash","BurstPogo","BurstCharge","AirHammer","WhipKick","InputParserGesture","RecoveryTransition","Laser",
             "Bird","Shrike","Aspid","Fighter","TemplateEnemy","HopshotEnemy","WardenEnemy","SpearmanEnemy","PulserEnemy","EnemySpawner","WizardEnemy","Warlord","Prism","RayEmitter","Quillback","Stormcaller","FrogEnemy","GauntletEnemy","Zeus","TelegraphList",
             "PresentationEventLog","Audio","SandImpactDamage","PlayerImpactByVelocity","ImpactCrater",
-            "RunningOverUnderImpact","SlashCombo","BlockOwnership","SpikeOverlay","ClodGrab","GroundedForActions","Sim.Plant","Tests.Plant","Tutorial","SpringDummy"],
+            "RunningOverUnderImpact","SlashCombo","BlockOwnership","SpikeOverlay","ClodGrab","GroundedForActions","Sim.Plant","Tests.Plant","Tutorial","SpringDummy","HandBoss"],
  "movement": ["Dropdown","Jump","Ledge","Mantle","ArcJump","WallJump","Tumble","StandingJitter",
               "GroundFriction","GroundChecker","MovingPlatform","StairClimb","DeliberateClimb",
               "ClimbArbitration","PreRunAirborne","CoveredJump","PhaseAccel","Bounce",
@@ -40,7 +40,7 @@ GROUPS = {
  "terrain": ["World","Block","Sprout","Foam","Terrain","SeamGuard","ExposedCorner","TileMassField",
              "Eruption","OneBlockTrigger","DenseTerrainScrub","BuriedInIntactTiles","OpenTailLoop",
              "PullPoint","Avalanche","DepthsLayout","TutorialBlight",
-             "BlockOwnership","SpikeOverlay","Sim.Plant","Tests.Plant"],
+             "BlockOwnership","SpikeOverlay","Sim.Plant","Tests.Plant","HandBoss"],
  "physics": ["Physics","HighSpeedTunneling","NoPenetrationSolver","FixedPointSolver","QrStep","Fluid"],
  "animation": ["Anim","Pose","Skeleton","BoneMask","CharacterAnimator","MlsDeformer",
                "SpriteBinding","Smoothing","MotionProbe","ParkourGrip","TerrainNoPen","NoPenetration",
@@ -51,7 +51,7 @@ GROUPS = {
  # and the passing invariant checks written alongside them. Everything in MTile.Tests/Sweep/.
  "sweep":     ["Tests.Sweep."],
  "simcore": ["NetSoak","Snapshot","Rollback","InputCodec","Simulation","TwoPlayerStep","ConfigLayout","Audio",
-             "TraceExport","StageSaver","Rtc","PracticeBall","TrainingStage","GauntletStage","CoopMode","CoopLegacy","DepthsStage","DepthsLayout","DepthsDeterminism","Lobby","DuelStage","IslandStage","WallDummyStage","HoverTargetStage","HomeStage","SpringDummy"],
+             "TraceExport","StageSaver","Rtc","PracticeBall","TrainingStage","GauntletStage","CoopMode","CoopLegacy","DepthsStage","DepthsLayout","DepthsDeterminism","Lobby","DuelStage","IslandStage","WallDummyStage","HoverTargetStage","HomeStage","SpringDummy","HandBoss"],
 }
 
 # Excluded from every group AND from plain `full`; included only with --slow. These are

@@ -26,6 +26,7 @@ public static class LobbyStages
         new("depths",     "Depths",     true,  "Underground rooms for two players"),
         new("arena",      "Arena",      false, "Turrets and stalkers"),
         new("prism",      "Prism",      false, "Boss fight"),
+        new("hand",       "The Hand",   false, "Boss fight: a hand that builds"),
         new("gauntlet",   "Gauntlet",   false, "Eight rooms of enemies"),
         new("bird_cliff", "Bird Cliff", false, "Hold a narrow cliff against diving birds"),
         new("training",   "Training",   false, "A dummy to hit"),
