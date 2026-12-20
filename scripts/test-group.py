@@ -50,7 +50,7 @@ GROUPS = {
  # and the passing invariant checks written alongside them. Everything in MTile.Tests/Sweep/.
  "sweep":     ["Tests.Sweep."],
  "simcore": ["NetSoak","Snapshot","Rollback","InputCodec","Simulation","TwoPlayerStep","ConfigLayout","Audio",
-             "TraceExport","StageSaver","Rtc","PracticeBall","TrainingStage","GauntletStage","CoopMode","CoopLegacy","DepthsStage","DepthsLayout","DepthsDeterminism","Lobby","DuelStage","IslandStage","WallDummyStage","HoverTargetStage"],
+             "TraceExport","StageSaver","Rtc","PracticeBall","TrainingStage","GauntletStage","CoopMode","CoopLegacy","DepthsStage","DepthsLayout","DepthsDeterminism","Lobby","DuelStage","IslandStage","WallDummyStage","HoverTargetStage","HomeStage"],
 }
 
 # Excluded from every group AND from plain `full`; included only with --slow. These are

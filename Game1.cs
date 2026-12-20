@@ -97,6 +97,7 @@ public class Game1 : Game
     {
         _pendingBegin = null;
         var stage = Stages.Get(stageName);
+        _returnPortalTo = null;   // a fresh match is not a trip out of home
 
         // Drop the old session and every piece of per-match netcode/HUD state.
         _session             = null;
@@ -515,8 +516,14 @@ public class Game1 : Game
     // rebuilds the sim from _activeStage for a pristine re-entry of the scenario.
     // _activeStage starts as the config stage and switches to each new save.
     private string _activeStage;
-    // Stage.NextStage queued by Simulation.OnStageExit; loaded at the start of the next Update.
+    // Stage.NextStage queued by Simulation.OnStageExit, or a StagePortal's destination queued
+    // by Simulation.OnStageTravel; loaded at the start of the next Update.
     private string _pendingStageExit;
+    // Once the player has travelled out of the home hub (Stages/HomeStage.cs), every stage
+    // they reach by travel gets a return door to it (StagePortal.PlaceReturn). Null = none.
+    private string _returnPortalTo;
+    // Stage markers plus one label per live StagePortal, rebuilt each frame (render-only).
+    private readonly List<TutorialMarker> _markerScratch = new();
 
     // Fight viewer (`MTile.Desktop -- --fight Fights/<name>.fight.json`): the saved
     // bout being re-simulated on screen, and the fighters its stage spawned (entry
@@ -909,12 +916,39 @@ public class Game1 : Game
         catch (Exception ex) { return $"match replay save FAILED: {ex.Message}"; }
     }
 
+    // A queued stage exit / portal trip. Leaving home arms the return door for every stage
+    // reached from there on (tutorial -> tutorial_surface keeps it); arriving home clears it.
+    private void TravelTo(string next)
+    {
+        if (!Stages.Exists(next)) { Toast($"no stage '{next}'"); return; }
+        if (string.Equals(next, Stages.HomeStageName, StringComparison.OrdinalIgnoreCase))
+            _returnPortalTo = null;
+        else if (string.Equals(_activeStage, Stages.HomeStageName, StringComparison.OrdinalIgnoreCase))
+            _returnPortalTo = Stages.HomeStageName;
+        LoadStage(Stages.Get(next));
+    }
+
+    // The active stage's markers plus a floating label over every StagePortal (render-only).
+    private IReadOnlyList<TutorialMarker> StageAndPortalMarkers()
+    {
+        var stageMarkers = Stages.Get(_activeStage).Markers;
+        _markerScratch.Clear();
+        foreach (var e in _sim.Entities)
+            if (e is StagePortal p) _markerScratch.Add(StagePortals.Marker(p));
+        if (_markerScratch.Count == 0) return stageMarkers;
+        if (stageMarkers != null) _markerScratch.InsertRange(0, stageMarkers);
+        return _markerScratch;
+    }
+
     // (Re)build the deterministic sim from a stage. Called at startup and by the F5
     // stage-reload hotkey (offline only — a RollbackSession holds a sim reference,
     // so reload/save hotkeys are gated off when _session exists).
     private void LoadStage(Stage stage)
     {
         _sim = new Simulation(_config, stage);
+        if (_net == null && _returnPortalTo != null
+            && !string.Equals(stage.Name, _returnPortalTo, StringComparison.OrdinalIgnoreCase))
+            StagePortal.PlaceReturn(_sim, _returnPortalTo);
         _sim.Rules = _matchRules;   // before any Step (ApplyFreezeFrame below steps)
         _match = new MatchTracker(_sim);   // replaced by a session-backed one when networked
         _activeStage = stage.Name;
@@ -1043,6 +1077,9 @@ public class Game1 : Game
         _pendingStageExit = null;
         if (_net == null && stage.NextStage != null)
             _sim.OnStageExit += () => _pendingStageExit = stage.NextStage;
+        // Stage travel (StagePortal): offline only, same deferral. In netplay the doors are inert.
+        if (_net == null)
+            _sim.OnStageTravel += dest => _pendingStageExit = dest;
 
         if (_config.FreezeFrame) ApplyFreezeFrame();
         SyncCameraZoom();
@@ -1519,7 +1556,7 @@ public class Game1 : Game
         // A BeginMatch requested from inside the last Update (an event handler) lands here.
         if (_pendingBegin is { } pb) ApplyBeginMatch(pb.Net, pb.Stage, pb.Rules, pb.Bot);
         _inUpdate = true;
-        if (_pendingStageExit != null) { var next = _pendingStageExit; _pendingStageExit = null; LoadStage(Stages.Get(next)); }
+        if (_pendingStageExit != null) { var next = _pendingStageExit; _pendingStageExit = null; TravelTo(next); }
         var keyboardState = Keyboard.GetState();
 
         // Back is tracked every frame (even under SuppressInput) so the menu hook sees a press
@@ -2414,7 +2451,7 @@ public class Game1 : Game
         if (_config.DrawFighterNames)
             FightHud.DrawNameLabels(_spriteBatch, _debugFont, hudCam, entities);
         _markers.Draw(_draw, _debugFont, hudCam, hudVp,
-                      Stages.Get(_activeStage).Markers, _activeStage, LocalPlayer.Body.Position,
+                      StageAndPortalMarkers(), _activeStage, LocalPlayer.Body.Position,
                       (float)gameTime.ElapsedGameTime.TotalSeconds);
         if (_fight != null)
             FightHud.Draw(_spriteBatch, _debugFont, _pixel, hudVp, _fight, _fightBots, _sim,

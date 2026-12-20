@@ -48,4 +48,5 @@ public struct TutorialData
     public Point   Cell;      // anchor tile (door origin, plate cell)
     public Point   Size;      // extent in tiles (door w x h)
     public Vector2 Home;      // spawn / return point
+    public string  Text;      // immutable construction input (StagePortal: destination stage)
 }

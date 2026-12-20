@@ -254,6 +254,7 @@ public static partial class Stages
         RegisterMarkerShow();
         RegisterGroupDShow();  // debug: TODO Group D QA showcase (Stages/GroupDShowStage.cs)
         RegisterMenu();        // website menu background (Stages/MenuStage.cs)
+        RegisterHome();        // adventure hub with stage-travel doors (Stages/HomeStage.cs)
 
         // ─── weights ──────────────────────────────────────────────────────────
         // Knockback-by-mass testbed: a flat walled hall with a row of passive balls
@@ -517,6 +518,8 @@ public static partial class Stages
     }
 
     public static void Register(Stage s) => _registry[s.Name] = s;
+
+    public static bool Exists(string name) => name != null && _registry.ContainsKey(name);
 
     public static Stage Get(string name) =>
         _registry.TryGetValue(name, out var s) ? s : _registry["start"];
