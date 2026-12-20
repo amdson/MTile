@@ -273,6 +273,26 @@ public sealed class VfxPlayer : IDisposable
 
     public IEnumerable<string> Names => _catalog.Keys;
 
+    // Loads every sheet the active style can draw, up front. SpriteSheetLibrary.Get is lazy
+    // and synchronous - PNG decode, a GPU readback, a per-pixel premultiply and a re-upload -
+    // so the first use of each effect otherwise stalls the frame it lands on: measured
+    // 30-40 ms per sheet in the browser build (2026-12-19), i.e. two dropped frames on the
+    // first burst, the first block break, the first of every move. Call once at boot; the
+    // lazy path stays as the fallback for a style or catalog changed at runtime.
+    public int PreloadSheets()
+    {
+        int n = 0;
+        foreach (var kv in _catalog)
+        {
+            // Only names the active style resolves to itself: a base name that redirects to
+            // its styled variant is drawn through that variant's own entry.
+            if (!string.Equals(VfxVariants.ResolveForStyle(kv.Key, _catalog), kv.Key, StringComparison.OrdinalIgnoreCase)) continue;
+            if (UseSparksFor(kv.Key)) continue;
+            if (_sheets.Get(kv.Value.Sheet) != null) n++;
+        }
+        return n;
+    }
+
     public bool TryGetDefinition(string name, out VfxDefinition def)
     {
         if (name != null && _catalog.TryGetValue(name, out def)) return true;

@@ -324,7 +324,9 @@ public class Game1 : Game
     // Rig→world scale. Public so offline tooling (MTile.Probe `addcom`) bakes COM
     // anchors against the same value the renderer places the rig with.
     public const float SkeletonScale = 0.6f;
-    private float _simAccum;   // real time -> whole Simulation.Step calls (and TimeScale slow-mo)
+    // Real time -> whole Simulation.Step calls (and TimeScale slow-mo). StepPacer rather than a
+    // bare float so frame-time jitter cannot alternate 0 and 2 steps - see StepPacer.cs.
+    private readonly StepPacer _simAccum = new();
     // Longest wall interval one frame may hand the sim, in fixed steps. Past this, time is
     // DROPPED rather than banked: a hitch (stage load, alt-tab, breakpoint) would otherwise
     // queue a backlog whose catch-up costs more than the hitch did. Dropping shows up as the
@@ -918,7 +920,7 @@ public class Game1 : Game
         _activeStage = stage.Name;
         _sceneGroundY = null;
         _creative.ResetHistory();
-        _simAccum = 0f;
+        _simAccum.Reset();
         // Fight / duel replay viewer: record from frame 0 so the bout is scrubbable (Ctrl+P).
         if (_fight != null || _duelReplay != null || _inputReplay != null) _recorder.StartRecording();
         if (_inputReplay != null)
@@ -1377,6 +1379,8 @@ public class Game1 : Game
         _sheets = new SpriteSheetLibrary(GraphicsDevice);
         _attachments = new SpriteAttachmentRenderer(GraphicsDevice, sheets: _sheets);
         _vfx = new VfxPlayer(GraphicsDevice, _sheets);
+        int vfxSheets = _vfx.PreloadSheets();
+        BootMark($"vfx sheets preloaded ({vfxSheets})");
         _attachments.SparkSink = _vfx;
         _elements = new CharacterElements(GraphicsDevice);
         _elementSolid = p => TileQuery.IsSolidAt(_sim.Chunks, p.X, p.Y);
@@ -1735,10 +1739,10 @@ public class Game1 : Game
             // run 60 sim steps per wall second whatever their refresh rates are. TimeScale
             // is deliberately NOT applied here: slow-mo is an offline dev knob, and scaling
             // it on one side would desync the pair outright.
-            _simAccum += MathF.Min(dt / Simulation.FixedDt, MaxCatchUpSteps);
+            _simAccum.Add(MathF.Min(dt / Simulation.FixedDt, MaxCatchUpSteps));
             int netSteps = 0;
             long tNetSim = _prof.Begin();
-            while (_simAccum >= 1f)
+            while (_simAccum.TryTake())
             {
                 // A false return is the stall cap: we are further ahead of the peer than
                 // InputFrameDelay + StallSlack, so no frame ran. Running slower than real
@@ -1746,9 +1750,8 @@ public class Game1 : Game
                 // so drop the banked time instead of queueing it. Queued, the stall would
                 // end in a burst of catch-up steps: a visible speed spike, and a way to
                 // make the next rollback deeper than it needed to be.
-                if (!_session.TryStep()) { _match.Update(); _simAccum = 0f; break; }
+                if (!_session.TryStep()) { _match.Update(); _simAccum.Reset(); break; }
                 _match.Update();
-                _simAccum -= 1f;
                 netSteps++;
                 // Net trace: a periodic per-frame fingerprint both peers emit. The
                 // desync guard only compares checksums for frames that confirm on BOTH
@@ -1765,6 +1768,7 @@ public class Game1 : Game
                                       $"rb={_session.RollbackCount} ds={_session.DesyncCount}");
                 }
             }
+            _simAccum.EndFrame();
             _prof.End(_sSim, tNetSim);   // includes any rollback resim this frame
             // A stall banner is provisional — the peer may simply have been slow. Drop it
             // once the sim actually advances again. A desync banner is not provisional and
@@ -1787,7 +1791,7 @@ public class Game1 : Game
             // Pause menu (offline only — the branch above owns every networked frame).
             // No Step, no cosmetics, no KO slow-mo clock. Paused wall time is discarded by
             // zeroing the accumulator every frame, so resume adds only that frame's dt.
-            _simAccum = 0f;
+            _simAccum.Reset();
         }
         else if (_creative.Active)
         {
@@ -1874,7 +1878,7 @@ public class Game1 : Game
                     // would fast-forward the moment you resume, which is exactly the frame
                     // you stopped to look at. Input is still polled above, so holding a
                     // direction and tapping step advances one frame of that input.
-                    _simAccum = 0f;
+                    _simAccum.Reset();
                     while (_stepper.TryConsumeStep())
                     {
                         if (!StepOnce()) break;
@@ -1893,14 +1897,14 @@ public class Game1 : Game
                     if (_net == null) _koSlowMo.Update(dt);
                     float effectiveScale = MathF.Max(0f, _config.TimeScale)
                                          * (_net == null ? _koSlowMo.TimeScale : 1f);
-                    _simAccum += MathF.Min(dt / Simulation.FixedDt, MaxCatchUpSteps) * effectiveScale;
-                    while (_simAccum >= 1f)
+                    _simAccum.Add(MathF.Min(dt / Simulation.FixedDt, MaxCatchUpSteps) * effectiveScale);
+                    while (_simAccum.TryTake())
                     {
-                        _simAccum -= 1f;
-                        if (!StepOnce()) { _simAccum = 0f; break; }
+                        if (!StepOnce()) { _simAccum.Reset(); break; }
                         _match.Update();
                         stepsRun++;
                     }
+                    _simAccum.EndFrame();
                 }
                 if (_config.ShowAvalancheForecast && stepsRun > 0)
                     _avalancheForecast.Update(_sim, input, (_botInput != null || _duelReplay != null || (_inputReplay != null && _inputReplay.SecondDriven)) ? _lastP2Input : null, _events);

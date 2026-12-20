@@ -95,11 +95,42 @@ public sealed class FrameProfiler
             if (wall > _wallWorst) _wallWorst = wall;
         }
         _frameStart = now;
+        _gc0 = GC.CollectionCount(0); _gc1 = GC.CollectionCount(1); _gc2 = GC.CollectionCount(2);
+    }
+
+    // A frame whose own work (top of Update to bottom of Draw, no vsync wait) runs past this
+    // is logged on the spot with its per-pass split and the GCs that ran inside it. The
+    // window dump cannot answer "what was that hitch": it keeps one worst per pass, not
+    // which frame it came from, and a collection shows up in whichever pass allocated last.
+    // 0 disables. Allocates only on the frames it reports.
+    public double HitchMs = 25;
+    public Action<string> OnHitch = Console.WriteLine;
+    private int _gc0, _gc1, _gc2;
+
+    private void ReportHitch(double busyMs)
+    {
+        var sb = new System.Text.StringBuilder(192);
+        sb.Append($"[hitch] {busyMs:F1}ms");
+        double named = 0;
+        for (int i = 0; i < _count; i++)
+        {
+            double ms = _frame[i] * TicksToMs;
+            named += ms;
+            if (ms >= 1) sb.Append($"  {_names[i]} {ms:F1}");
+        }
+        sb.Append($"  unscoped {Math.Max(0, busyMs - named):F1}");
+        sb.Append($"  gc {GC.CollectionCount(0) - _gc0}/{GC.CollectionCount(1) - _gc1}/{GC.CollectionCount(2) - _gc2}");
+        OnHitch?.Invoke(sb.ToString());
     }
 
     // Call once at the very bottom of the frame (end of Draw).
     public void EndFrame()
     {
+        if (HitchMs > 0 && _frameStart != 0)
+        {
+            double busyMs = (Stopwatch.GetTimestamp() - _frameStart) * TicksToMs;
+            if (busyMs >= HitchMs) ReportHitch(busyMs);
+        }
         for (int i = 0; i < _count; i++)
         {
             _sum[i] += _frame[i];
