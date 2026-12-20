@@ -204,6 +204,11 @@ public enum EntityKind
     // quadratic-Bezier swoop dives (high knockback, swattable via blade clank, 2 HP).
     // See Entities/Enemies/Types/DiveBirdEnemy.cs.
     DiveBird,
+
+    // Stage-travel opening (Entities/StagePortal.cs): the primary player stepping in
+    // raises IEntitySpawner.RequestStage(destination). The home hub's doors and the
+    // return-home door on stages reached from it. Offline adventure feature.
+    StagePortal,
 }
 
 public static class EntityKinds

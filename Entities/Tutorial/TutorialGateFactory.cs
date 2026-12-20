@@ -17,6 +17,7 @@ public static class TutorialGateFactory
             EntityKind.TutorialPlate      => TutorialPlate.FromState(in d),
             EntityKind.TutorialCheckpoint => TutorialCheckpoint.FromState(in d),
             EntityKind.TutorialExit       => TutorialExit.FromState(in d),
+            EntityKind.StagePortal        => StagePortal.FromState(in d),
             _ => null,
         };
     }

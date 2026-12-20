@@ -16,7 +16,8 @@ public static class LobbyStages
 {
     public static readonly LobbyStage[] All =
     {
-        new("adventure",  "Adventure",  false, "Endless hills"),
+        new("home",       "Adventure",  false, "Home: trees, a lake, a cave, and doors to other places"),
+        new("adventure",  "Endless Hills", false, "Endless hills"),
         new("island",     "Island",     false, "Floating island over a drop", Duel: true),
         new("garden",     "Garden",     false, "Walled field, good for plants",      Duel: true),
         new("duel_hall",  "Duel Hall",  false, "Stone hall with a roof",                   Duel: true),

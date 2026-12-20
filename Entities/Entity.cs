@@ -381,6 +381,10 @@ public interface IEntitySpawner
     // The primary player reached a stage exit (TutorialExit). Default no-op; Simulation
     // forwards it as OnStageExit for the host to load the next stage.
     void NotifyStageExit() { }
+    // The primary player stepped into a StagePortal: travel to the named stage. Default
+    // no-op; Simulation forwards it as OnStageTravel and the host (Game1, offline only)
+    // loads that stage after Step returns. The sim itself never loads anything.
+    void RequestStage(string stage) { }
     // "Who should I be fighting?" for EnemyEntity (Plans/FIGHTER_DESIGN_PLAN.md §5.3).
     // Default null: an enemy handed a spawner without one targets the player it was
     // given, which is what every enemy did before teams existed.

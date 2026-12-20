@@ -452,6 +452,10 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
     // (again on a rollback replay); the host must defer acting on it until Step returns.
     public event Action OnStageExit;
     public void NotifyStageExit() => OnStageExit?.Invoke();
+    // IEntitySpawner — the primary player entered a StagePortal (Stages/HomeStage.cs).
+    // Same contract as OnStageExit: raised from inside Step, so the host defers the load.
+    public event Action<string> OnStageTravel;
+    public void RequestStage(string stage) => OnStageTravel?.Invoke(stage);
     // Cosmetic: a player's attack struck terrain (HitId, contact, into-surface dir) —
     // see CombatSystem.OnTerrainStrike. Raised every overlapping frame; dedupe by HitId.
     public event Action<int, Vector2, Vector2> OnTerrainStrike
