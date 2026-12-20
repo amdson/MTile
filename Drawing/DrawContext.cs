@@ -92,9 +92,107 @@ public sealed class DrawContext
             SpriteEffects.None, 0f);
     }
 
-    // "Filled disc" — actually a rotated square of the same diameter. We don't have
-    // a triangle renderer; at particle sizes (≤8 px) a square reads as a chunky disc
-    // and stays cheap. For larger shapes use Ring instead.
+    // ── Filled triangles ──────────────────────────────────────────────────────
+    // SpriteBatch only draws rotated/scaled quads (no shear), so a triangle is split at
+    // the foot of the altitude onto its longest side into two RIGHT triangles, and each
+    // is one sprite of a cached right-triangle coverage texture (right angle at texel
+    // (0,0), filled where u + v <= 1, edge alpha = analytic coverage so linear sampling
+    // gives an anti-aliased hypotenuse). Consequences:
+    //   * Runs INSIDE the caller's SpriteBatch Begin/End — same camera transform, blend
+    //     state and emission-order layering as every other DrawContext call, and the
+    //     same code path on DesktopGL and KNI (plain SpriteBatch.Draw + Texture2D.SetData).
+    //   * Winding-agnostic: each half is re-oriented so its quad has positive scale, so
+    //     CW and CCW input both draw and SpriteBatch's cull mode never drops one.
+    //   * Batched: consecutive triangle draws share one texture, so a FillTriangles
+    //     run is a single SpriteBatch batch (two quads per triangle). Interleaving with
+    //     Line/Box (the Pixel texture) breaks the batch, so emit a mesh in one call.
+    //   * The two halves' shared leg is an exact quad edge (no seam); adjacent mesh
+    //     triangles meet on AA edges, so a hairline of what is beneath can show through.
+    //     Draw a darker silhouette underneath when that matters.
+    // Degenerate (near zero-area) triangles are skipped. The texture is created lazily
+    // on first use from SpriteBatch.GraphicsDevice.
+    private const int TriTexSize = 128;
+    private Texture2D _triTex;
+
+    public void FillTriangle(Vector2 a, Vector2 b, Vector2 c, Color color)
+    {
+        if (!AltitudeSplit(a, b, c, out var f, out var x, out var y, out var z)) return;
+        var tex = TriangleTexture();
+        RightTriangle(tex, f, x, z, color);
+        RightTriangle(tex, f, y, z, color);
+    }
+
+    // Splits triangle abc into right triangles (f, x, z) and (f, y, z), right angle at f:
+    // xy is the longest side, z the opposite vertex, f the foot of z's altitude (inside
+    // xy, since both angles on the longest side are acute). False when degenerate.
+    internal static bool AltitudeSplit(Vector2 a, Vector2 b, Vector2 c,
+                                       out Vector2 f, out Vector2 x, out Vector2 y, out Vector2 z)
+    {
+        float ab = Vector2.DistanceSquared(a, b), bc = Vector2.DistanceSquared(b, c),
+              ca = Vector2.DistanceSquared(c, a);
+        float len2;
+        if (ab >= bc && ab >= ca) { x = a; y = b; z = c; len2 = ab; }
+        else if (bc >= ca)        { x = b; y = c; z = a; len2 = bc; }
+        else                      { x = c; y = a; z = b; len2 = ca; }
+        f = x;
+        if (len2 < 1e-8f) return false;
+        var xy = y - x;
+        f = x + xy * (Vector2.Dot(z - x, xy) / len2);
+        return Vector2.DistanceSquared(z, f) >= 1e-6f;   // else collinear
+    }
+
+    // `vertices` holds 3 per triangle, all drawn in `color`.
+    public void FillTriangles(ReadOnlySpan<Vector2> vertices, Color color)
+    {
+        for (int i = 0; i + 2 < vertices.Length; i += 3)
+            FillTriangle(vertices[i], vertices[i + 1], vertices[i + 2], color);
+    }
+
+    // `vertices` holds 3 per triangle; triangle i is drawn in `triangleColors[i]`.
+    // Draws min(vertices.Length / 3, triangleColors.Length) triangles, in order.
+    public void FillTriangles(ReadOnlySpan<Vector2> vertices, ReadOnlySpan<Color> triangleColors)
+    {
+        int n = Math.Min(vertices.Length / 3, triangleColors.Length);
+        for (int i = 0; i < n; i++)
+            FillTriangle(vertices[3 * i], vertices[3 * i + 1], vertices[3 * i + 2], triangleColors[i]);
+    }
+
+    // Right angle at p, legs p->a and p->b. Texture u maps to (cos r, sin r) and v to
+    // (-sin r, cos r), whose cross product is +1, so the legs are swapped when
+    // cross(a - p, b - p) < 0 to keep both scales positive.
+    private void RightTriangle(Texture2D tex, Vector2 p, Vector2 a, Vector2 b, Color color)
+    {
+        var u = a - p;
+        var v = b - p;
+        if (u.X * v.Y - u.Y * v.X < 0f) (u, v) = (v, u);
+        float lu = u.Length(), lv = v.Length();
+        if (lu < 1e-4f || lv < 1e-4f) return;
+        SpriteBatch.Draw(tex, p, null, color, MathF.Atan2(u.Y, u.X), Vector2.Zero,
+            new Vector2(lu / TriTexSize, lv / TriTexSize), SpriteEffects.None, 0f);
+    }
+
+    private Texture2D TriangleTexture()
+    {
+        if (_triTex != null && !_triTex.IsDisposed) return _triTex;
+        var data = new Color[TriTexSize * TriTexSize];
+        float inv = 1f / MathF.Sqrt(2f);
+        for (int j = 0; j < TriTexSize; j++)
+        for (int i = 0; i < TriTexSize; i++)
+        {
+            // Signed distance (texels) from the texel centre to the hypotenuse u + v = 1.
+            float d = (TriTexSize - (i + 0.5f) - (j + 0.5f)) * inv;
+            float cov = MathHelper.Clamp(0.5f + d, 0f, 1f);
+            byte b = (byte)MathF.Round(cov * 255f);
+            data[j * TriTexSize + i] = new Color(b, b, b, b);   // premultiplied white
+        }
+        _triTex = new Texture2D(SpriteBatch.GraphicsDevice, TriTexSize, TriTexSize);
+        _triTex.SetData(data);
+        return _triTex;
+    }
+
+    // "Filled disc" — actually a square of the same diameter: at particle sizes (≤8 px)
+    // it reads as a chunky disc and stays cheap. For a real filled circle, fan it with
+    // FillTriangles.
     public void Disc(Vector2 center, float radius, Color color)
     {
         RotatedRect(center, new Vector2(radius * 2f, radius * 2f), 0f, color);

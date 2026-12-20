@@ -70,7 +70,7 @@ public class BlockCombatTntExplosiveTests(ITestOutputHelper output)
 
             var t = new TelegraphList();
             sim.Player.CurrentAction.Telegraph(t, sim.Player.Body, sim.Player.CurrentActionVars);
-            if (t.Count > 0) sawTelegraph = true;
+            if (t.Count > 0 && BombRenderer.HeldState(sim.Player, out _, out _, out _)) sawTelegraph = true;
         }
 
         Assert.Equal(0, earlySpawned);
@@ -252,14 +252,9 @@ public class BlockCombatTntExplosiveTests(ITestOutputHelper output)
                     && MathF.Abs(tnt.Body.Velocity.Y) < 5f)
                     restedOnFloor = true;
 
-                var tl = new TelegraphList();
-                tnt.Telegraph(tl);
-                for (int i = 0; i < tl.Count; i++)
-                {
-                    var c = tl[i].Color;
-                    if (c.R > 235 && c.G > 235 && c.B > 235)
-                        maxWhiteAlphaSeen = MathF.Max(maxWhiteAlphaSeen, c.A / 255f);
-                }
+                // The bomb is drawn by BombRenderer from this render-side state.
+                var art = BombRenderer.LiveState(tnt, out _, out _);
+                maxWhiteAlphaSeen = MathF.Max(maxWhiteAlphaSeen, art.Flash);
             }
         }
 

@@ -297,6 +297,7 @@ public class Game1 : Game
     // World-space overlay shapes declared by the players' actions and ITelegraphSource
     // entities this frame; cleared and refilled in Draw, rendered by TelegraphRenderer.
     private readonly TelegraphList _telegraphs = new();
+    private readonly BombRenderer _bombs = new();
     private readonly TelegraphList _debugQueries = new(32);   // DebugQueryShapes (hitbox overlay)
     private CosmeticUpdateSystem _cosmetics;
     private MotionFxSystem _motionFx;
@@ -2193,6 +2194,8 @@ public class Game1 : Game
         // Seed-bar cursor ghost for the player at this keyboard (render-only).
         PlantGhost.Emit(_telegraphs, LocalPlayer, _sim.Chunks, _sim.Entities, LocalHeldInput.MouseWorldPosition);
         TelegraphRenderer.Draw(_draw, _telegraphs, _vfx);
+        // TNT bombs (live + held in TntSummonAction), over their own ring/arc telegraphs.
+        _bombs.Draw(_draw, _sim);
         _prof.End(_sParticles, tFx);
 
         long tDbg = _prof.Begin();
