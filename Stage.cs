@@ -619,6 +619,10 @@ public static partial class Stages
         // from the dummy's attack cycle.
         g.SpawnEntity(EntityFactory.Practice(AtTile(-4f, 1f)));
 
+        // Free-practice spring dummy on the far side of the sparring dummy (plateau floor
+        // top at tile y = 6), clear of its attack cycle.
+        g.SpawnEntity(SpringDummy.OnTile(9, 6));
+
         // Dummy attack script, driven as a pure function of the sim clock + sim
         // state (positions, facing) — deterministic and rollback-safe for the same
         // reason entity AI is: it reads only sim state and is re-derived on replay.

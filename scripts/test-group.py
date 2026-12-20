@@ -29,7 +29,7 @@ GROUPS = {
             "ClipBinding","DownAirSlash","BurstPogo","BurstCharge","AirHammer","WhipKick","InputParserGesture","RecoveryTransition","Laser",
             "Bird","Shrike","Aspid","Fighter","TemplateEnemy","HopshotEnemy","WardenEnemy","SpearmanEnemy","PulserEnemy","EnemySpawner","WizardEnemy","Warlord","Prism","RayEmitter","Quillback","Stormcaller","FrogEnemy","GauntletEnemy","Zeus","TelegraphList",
             "PresentationEventLog","Audio","SandImpactDamage","PlayerImpactByVelocity","ImpactCrater",
-            "RunningOverUnderImpact","ChargedBlast","SlashCombo","BlockOwnership","SpikeOverlay","ClodGrab","GroundedForActions","Sim.Plant","Tests.Plant","Tutorial"],
+            "RunningOverUnderImpact","ChargedBlast","SlashCombo","BlockOwnership","SpikeOverlay","ClodGrab","GroundedForActions","Sim.Plant","Tests.Plant","Tutorial","SpringDummy"],
  "movement": ["Dropdown","Jump","Ledge","Mantle","ArcJump","WallJump","Tumble","StandingJitter",
               "GroundFriction","GroundChecker","MovingPlatform","StairClimb","DeliberateClimb",
               "ClimbArbitration","PreRunAirborne","CoveredJump","PhaseAccel","Bounce",
@@ -50,7 +50,7 @@ GROUPS = {
  # and the passing invariant checks written alongside them. Everything in MTile.Tests/Sweep/.
  "sweep":     ["Tests.Sweep."],
  "simcore": ["NetSoak","Snapshot","Rollback","InputCodec","Simulation","TwoPlayerStep","ConfigLayout","Audio",
-             "TraceExport","StageSaver","Rtc","PracticeBall","TrainingStage","GauntletStage","CoopMode","CoopLegacy","DepthsStage","DepthsLayout","DepthsDeterminism","Lobby","DuelStage","IslandStage","WallDummyStage","HoverTargetStage","HomeStage"],
+             "TraceExport","StageSaver","Rtc","PracticeBall","TrainingStage","GauntletStage","CoopMode","CoopLegacy","DepthsStage","DepthsLayout","DepthsDeterminism","Lobby","DuelStage","IslandStage","WallDummyStage","HoverTargetStage","HomeStage","SpringDummy"],
 }
 
 # Excluded from every group AND from plain `full`; included only with --slow. These are

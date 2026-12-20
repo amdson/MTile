@@ -252,6 +252,9 @@ public struct EntityData
     // Tutorial props (Entities/Tutorial/): every rollback-varying field of a prop. Slot
     // meanings are per kind and documented on each class.
     public TutorialData Tutorial;
+
+    // SpringDummy (Entities/SpringDummy.cs): anchor, bag spring state, break/rebuild clock.
+    public SpringDummyData SpringDummy;
 }
 
 // Rollback-snapshotted state for DiveBirdEnemy (swarming/hovering, windup, swooping dive, swatted/dying tumble).

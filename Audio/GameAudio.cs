@@ -1140,6 +1140,12 @@ public sealed class GameAudio
                 }
             }
 
+            // A spring dummy breaking apart: keyed on its break frame + break count, so every
+            // render (and rollback replay) inside the first few frames dedupes to one fire.
+            if (e is SpringDummy sd && sd.Broken && sd.PhaseFrames < 6)
+                _mixer.Fire(new SoundId(SoundKind.EnemyDeath, sd.Id.Index, (sd.Id.Generation << 16) ^ sd.BreakCount),
+                            simFrame: sim.Frame - sd.PhaseFrames, gain: 0.8f, pitch: 0.15f, pos: sd.Body.Position);
+
             int gen = e.HitGeneration;
             if (gen <= 0)
             {

@@ -209,6 +209,11 @@ public enum EntityKind
     // raises IEntitySpawner.RequestStage(destination). The home hub's doors and the
     // return-home door on stages reached from it. Offline adventure feature.
     StagePortal,
+
+    // Free-practice training dummy: a weighted bag on a stiff spring post that wobbles
+    // back after every hit, shows accumulated damage, breaks at zero and regenerates.
+    // See Entities/SpringDummy.cs.
+    SpringDummy,
 }
 
 public static class EntityKinds

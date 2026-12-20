@@ -137,6 +137,9 @@ public static partial class Stages
             var o = TutR4;                                   // floor o.Y + 8
             Checkpoint(o.X, o.Y + 4);
             g.SpawnEntity(TutorialComboDummy.Create(TutStanding(o.X + 14, o.Y + 8), ChR4));
+            // Free practice before the combo test: hit it as long as you like (it breaks
+            // and regrows); it sources no signal.
+            g.SpawnEntity(SpringDummy.OnTile(o.X + 8, o.Y + 8));
             Door(o.X + 28, o.Y + 4, 2, 4, ChR4);
         }
 

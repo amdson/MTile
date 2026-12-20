@@ -23,6 +23,8 @@ public static class EntityFactory
 
     // Juggling drill target — see PracticeBall (breaks on tile contact, respawns).
     public static PracticeBall Practice(Vector2 spawn) => new(spawn);
+    // Free-practice spring dummy standing on `anchor` (a floor point) — see SpringDummy.
+    public static SpringDummy SpringDummy(Vector2 anchor) => new(anchor);
 
     // First active NPC. Walks toward the player on the ground and commits to a
     // telegraph→lunge attack when in range. See StalkerEnemy for the AI.
@@ -149,6 +151,8 @@ public static class EntityFactory
             EntityKind.PracticeBall  => new PracticeBall(body.Position),
             // Mass/Color/Health and the despawn countdown come back through RestoreState.
             EntityKind.HoverTarget   => HoverTarget.FromState(in d, body.Position),
+            // Anchor rides in EntityData.SpringDummy; the rest comes back through RestoreState.
+            EntityKind.SpringDummy   => new SpringDummy(d.SpringDummy.Anchor),
             // Fuse position (Age) and the fired flag come back through RestoreState.
             EntityKind.ChargedBlast  => new ChargedBlast(body.Position, d.HitId),
             // Fuse, charge, owner, and detonated flag come back through RestoreState.
