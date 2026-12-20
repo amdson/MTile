@@ -71,6 +71,8 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
     private readonly CombatSystem _combat = new();
     // Spike-tile contact damage (BLOCK_OWNERSHIP_SPIKES §2). Instance-owned like
     // _combat: its per-victim cooldown table is cross-frame sim state (snapshotted).
+    public int SpikeLastHitFrame(EntityId id) => _spikes.LastHitFrameOf(id);
+
     private readonly SpikeContactSystem _spikes = new();
     // Crystal-wave contacts (todo.txt #7): push-out while forming, damage when grown.
     // Stateless across frames (the per-wave tally lives in ChunkMap.Crystals).

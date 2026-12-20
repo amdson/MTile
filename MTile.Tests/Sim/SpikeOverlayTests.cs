@@ -128,25 +128,32 @@ public class SpikeOverlayTests(ITestOutputHelper output)
         Run(sim, 1, f => new PlayerInput { RightClick = true, Shift = true, MouseWorldPosition = target });
         float after = m.BuildMove + m.EruptMove + m.Build;
 
-        // Placement lays a spike TILE that is still seeding (todo.txt #8); it arms after
-        // the crystal lifecycle (SpikeOverlayCrystalTests covers the phases).
-        Assert.Equal(TileState.Spike, sim.Chunks.GetCellState(gx, gy));
-        Assert.Equal(Teams.Player, sim.Chunks.GetCellTeam(gx, gy));
-        Assert.True(sim.Chunks.SpikeSeeds.Has(gx, gy));
-        Assert.False(sim.Chunks.IsArmedSpike(gx, gy));
-        Assert.Equal(1, SpikeTiles.Count(sim.Chunks));
+        // Placement lays a crystal-wave root (just like spike avalanche); it grows, fades,
+        // and leaves behind a rooting ground spike tile on the terrain surface.
+        Assert.True(sim.Chunks.Crystals.TryGet(gx, gy, out var crystal));
+        Assert.True(crystal.Root);
+        Assert.Equal(Teams.Player, crystal.Side.Team);
+        Assert.Equal(CrystalPhase.Seed, crystal.PhaseAt(sim.Chunks.TerrainFrame));
 
         float stone = MaterialStrengths.BuildCostFor(TileType.Stone);
-        Assert.Equal(2f * stone, MaterialStrengths.SpikeBuildCost, 4);
+        Assert.Equal(MaterialStrengths.SpikeCostInStone * stone, MaterialStrengths.SpikeBuildCost, 4);
         Assert.Equal(MaterialStrengths.SpikeBuildCost, MaterialStrengths.BuildCostFor(TileType.Spike), 4);
+        Assert.InRange(BuildMeters.MoveMax / MaterialStrengths.SpikeBuildCost, 9.9f, 10.1f);
         float spent = before - after;
         output.WriteLine($"stone {stone:F3}  spike cost {MaterialStrengths.SpikeBuildCost:F3}  measured spend {spent:F3}");
-        Assert.InRange(spent, 2f * stone - 0.6f, 2f * stone + 0.05f);
+        Assert.InRange(spent, MaterialStrengths.SpikeBuildCost - 0.6f, MaterialStrengths.SpikeBuildCost + 0.05f);
 
         // Holding on the same cell doesn't re-spike or re-charge.
         float hold0 = m.BuildMove + m.EruptMove + m.Build;
         Run(sim, 10, f => new PlayerInput { RightClick = true, Shift = true, MouseWorldPosition = target });
         Assert.True(m.BuildMove + m.EruptMove + m.Build >= hold0 - 1e-3f);
+
+        // Once the crystal wave finishes its Grown phase, it leaves the rooting ground spike.
+        var life = CrystalWave.Root;
+        Run(sim, life.FramesToGrown + life.GrownFrames + 2);
+        Assert.Equal(TileState.Spike, sim.Chunks.GetCellState(gx, gy));
+        Assert.Equal(Teams.Player, sim.Chunks.GetCellTeam(gx, gy));
+        Assert.Equal(1, SpikeTiles.Count(sim.Chunks));
     }
 
     [Fact]
@@ -377,6 +384,83 @@ public class SpikeOverlayTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void RunningIntoGroundSpikes_GivesNoticeableUpwardDamageKnockback()
+    {
+        var sim = TwoPlayers(40f, 160f);
+        var p2 = sim.SecondaryPlayers[0].Player;
+        Run(sim, 40);   // settle on floor
+        float restY = p2.Body.Position.Y;
+
+        // Place opposing ground spikes a couple of tiles ahead of P2.
+        SpikeFloor(sim.Chunks, 200f, P1Side);
+
+        float startHp = p2.Health;
+        bool hit = false;
+        float hitVy = 0f, hitVx = 0f;
+        bool hitstun = false;
+        bool leftGround = false;
+        float minY = restY;
+
+        for (int f = 0; f < 90; f++)
+        {
+            var p2In = hit ? default : new PlayerInput { Right = true };
+            sim.Step(default, p2In);
+            if (!hit && p2.Health < startHp - 1e-4f)
+            {
+                hit = true;
+                hitVy = p2.Body.Velocity.Y;
+                hitVx = p2.Body.Velocity.X;
+                hitstun = p2.Combat.HitstunActive;
+            }
+            if (hit)
+            {
+                if (!p2.IsGrounded) leftGround = true;
+                if (p2.Body.Position.Y < minY) minY = p2.Body.Position.Y;
+            }
+        }
+
+        float peakLift = restY - minY;
+        output.WriteLine($"run-in spike: hitVy={hitVy:F1} px/s, hitVx={hitVx:F1} px/s, peakLift={peakLift:F1} px, leftGround={leftGround}");
+        Assert.True(hit, "P2 running into opposing ground spikes should take damage");
+        Assert.True(hitVy < -MovementConfig.Current.SpringMaxRiseSpeed,
+            $"Expected upward knockback faster than SpringMaxRiseSpeed ({MovementConfig.Current.SpringMaxRiseSpeed}), got vy={hitVy:F1}");
+        Assert.True(hitstun, "Expected hitstun on spike contact");
+        Assert.True(leftGround, "Expected player to detach from ground on spike knockback");
+        Assert.True(peakLift >= 8f, $"Expected noticeable upward hop (>= 8 px), got {peakLift:F1} px");
+    }
+
+    [Fact]
+    public void RunningIntoWallSpikes_AlsoPopsUpwardAndAway()
+    {
+        var sim = new Simulation(Arena(), StandAt(40f));
+        sim.AddSecondaryPlayer(StandAt(355f));
+        var p2 = sim.SecondaryPlayers[0].Player;
+        Run(sim, 40);
+        // Spike the left face of the pillar at column 36 (open cells in column 35).
+        for (int gy = FloorRow - 4; gy < FloorRow; gy++)
+            if (sim.Chunks.GetCellState(35, gy) == TileState.Empty) SpikeTiles.PlaceArmed(sim.Chunks, 35, gy, P1Side);
+
+        float startHp = p2.Health;
+        bool hit = false;
+        float hitVx = 0f, hitVy = 0f;
+        for (int f = 0; f < 90 && !hit; f++)
+        {
+            sim.Step(default, new PlayerInput { Right = true });
+            if (p2.Health < startHp - 1e-4f)
+            {
+                hit = true;
+                hitVx = p2.Body.Velocity.X;
+                hitVy = p2.Body.Velocity.Y;
+            }
+        }
+        output.WriteLine($"wall run-in: hitVx={hitVx:F1} px/s, hitVy={hitVy:F1} px/s");
+        Assert.True(hit, "P2 running into opposing wall spikes should take damage");
+        Assert.True(hitVx < -10f, $"Expected pushback away from right wall, got vx={hitVx:F1}");
+        Assert.True(hitVy < -MovementConfig.Current.SpringMaxRiseSpeed,
+            $"Expected upward pop off wall spikes, got vy={hitVy:F1}");
+    }
+
+    [Fact]
     public void OpposingEntity_OnSpikes_TakesDamage_SameSideEntityDoesNot()
     {
         var sim = new Simulation(Arena(), StandAt(40f));
@@ -422,12 +506,13 @@ public class SpikeOverlayTests(ITestOutputHelper output)
         var sums = new List<ulong>();
         var hp = new List<float>();
         for (int f = 0; f < 90; f++) { sim.Step(P0(f), default); sums.Add(sim.Checksum()); hp.Add(p2.Health); }
-        Assert.Equal(snapSpikes + 1, SpikeTiles.Count(sim.Chunks));
+        Assert.Equal(1, sim.Chunks.Crystals.Count);
         Assert.True(p2.Health < p2.MaxHealth);
 
         sim.Restore(snap);
         Assert.Equal(snapSum, sim.Checksum());
         Assert.Equal(snapSpikes, SpikeTiles.Count(sim.Chunks));   // the later placement rolled back
+        Assert.Equal(0, sim.Chunks.Crystals.Count);
         Assert.False(sim.Player.SpikesSelected);
 
         for (int f = 0; f < 90; f++)

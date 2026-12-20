@@ -18,14 +18,23 @@ public class ZzzApexEdgeEval(ITestOutputHelper output)
 {
     private static string Env(string k, string d) => Environment.GetEnvironmentVariable(k) is { Length: > 0 } s ? s : d;
 
-    private static Simulation Build(string arena) => arena == "island"
-        ? new Simulation(new GameConfig { SpawnSecondPlayer = true }, Stages.Get("island"))
-        : ZzzRosterEval.Build(arena);
+    private static Simulation Build(string arena) => arena switch
+    {
+        "island"           => new Simulation(new GameConfig { SpawnSecondPlayer = true }, Stages.Get("island")),
+        "fractured_island" => new Simulation(new GameConfig { SpawnSecondPlayer = true }, Stages.Get("fractured_island")),
+        _                  => ZzzRosterEval.Build(arena),
+    };
 
     private static IRemoteInputSource Make(string spec, int self, int seed)
     {
         var parts = spec.Split('-');
         if (parts[0].EndsWith("+void")) return new VoidAware(BotRoster.Create(parts[0][..^5], self, seed), self);
+        if (parts[0] == "Tactician")
+        {
+            var tb = new TacticianBot(seed, self);
+            foreach (var off in parts.Skip(1)) tb.Set(off, false);
+            return tb;
+        }
         if (parts[0] != "Pivot" && !parts[0].StartsWith("Apex")) return BotRoster.Create(parts[0], self, seed);
         var b = parts[0] == "Pivot" ? new PivotBot(seed, self) : new ApexBot(seed, self, voidAware: parts[0] == "ApexIsland");
         foreach (var off in parts.Skip(1)) b.Set(off, false);
@@ -87,6 +96,23 @@ public class ZzzApexEdgeEval(ITestOutputHelper output)
             t.Bouts++; if (win > 0) t.W++; else if (win < 0) t.L++; else t.D++;
             t.Kills += ko[1 - me]; t.Deaths += ko[me]; t.VoidKills += vko[1 - me]; t.VoidDeaths += vko[me];
             t.Dealt += me == 0 ? db : da; t.Taken += me == 0 ? da : db;
+            if (bot is MTile.Net.Tactical.TacticalBrain tb)
+            {
+                foreach (var kv in tb.Stats)
+                {
+                    t.Starts[kv.Key]  = t.Starts.GetValueOrDefault(kv.Key) + kv.Value.Chosen;
+                    t.DealtBy[kv.Key] = t.DealtBy.GetValueOrDefault(kv.Key) + kv.Value.Dealt;
+                    t.TakenBy[kv.Key] = t.TakenBy.GetValueOrDefault(kv.Key) + kv.Value.Taken;
+                }
+                var cp = tb.Proposers.OfType<MTile.Net.Tactical.CombatProposer>().FirstOrDefault();
+                if (cp != null)
+                {
+                    var cl = cp.ClodThrowManeuver;
+                    t.Thrown += cl.Thrown; t.BailRush += cl.BailRush; t.BailNoGrab += cl.BailNoGrab;
+                    t.BailPull += cl.BailPull; t.BailProj += cl.BailProj; t.BailLost += cl.BailLost;
+                }
+                return;
+            }
             if (bot is not ApexBot x) return;
             foreach (var kv in x.Starts) t.Starts[kv.Key] = t.Starts.GetValueOrDefault(kv.Key) + kv.Value;
             foreach (var kv in x.Dealt) t.DealtBy[kv.Key] = t.DealtBy.GetValueOrDefault(kv.Key) + kv.Value;

@@ -24,6 +24,10 @@ public class ZzzRosterEval(ITestOutputHelper output)
 
     public static readonly (string Name, DuelBot Bot)[] Roster =
     {
+        ("Tactician", TacticianBot.Create),
+        ("Astra",    AstraBot.Create),
+        ("AstraEdge", AstraEdgeBot.Create),
+        ("Paragon",   ParagonBot.Create),
         ("Pivot",    PivotBot.Create),
         ("Apex",     ApexBot.Create),
         ("Vanguard", VanguardBot.Create),
@@ -111,17 +115,28 @@ public class ZzzRosterEval(ITestOutputHelper output)
                 return b;
             }));
         }
-        // Pivot variants use the same "-knob" notation as ZzzApexEdgeEval.
+        // Pivot and Tactician variants use the same "-knob" notation as ZzzApexEdgeEval.
         string[] chal = string.IsNullOrEmpty(Env("ROSTER_CHALLENGER")) ? null : Env("ROSTER_CHALLENGER").Split(',');
         foreach (var spec in chal ?? Array.Empty<string>())
         {
-            if (!spec.StartsWith("Pivot-")) continue;
-            bots.Add((spec, (self, seed) =>
+            if (spec.StartsWith("Pivot-"))
             {
-                var bot = new PivotBot(seed, self);
-                foreach (var knob in spec.Split('-').Skip(1)) bot.Set(knob, false);
-                return bot;
-            }));
+                bots.Add((spec, (self, seed) =>
+                {
+                    var bot = new PivotBot(seed, self);
+                    foreach (var knob in spec.Split('-').Skip(1)) bot.Set(knob, false);
+                    return bot;
+                }));
+            }
+            else if (spec.StartsWith("Tactician-"))
+            {
+                bots.Add((spec, (self, seed) =>
+                {
+                    var bot = new TacticianBot(seed, self);
+                    foreach (var knob in spec.Split('-').Skip(1)) bot.Set(knob, false);
+                    return bot;
+                }));
+            }
         }
         if (!string.IsNullOrEmpty(Env("ROSTER_BOTS"))) { var keep = Env("ROSTER_BOTS").Split(','); bots = bots.Where(b => keep.Contains(b.Name)).ToList(); }
 

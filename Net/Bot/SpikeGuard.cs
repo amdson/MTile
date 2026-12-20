@@ -43,14 +43,24 @@ public sealed class SpikeGuard
     {
         var ch = v.Sim.Chunks;
         // A solid cell is hostile when an opposing spike tile (armed or still seeding)
-        // clings to any of its faces — the floor under a spike, the wall behind one.
+        // or a visible opposing crystal shard clings to any of its faces.
         if (ch.GetCellState(gx, gy) != TileState.Solid) return false;
         return OpposingSpike(ch, gx, gy - 1, v.Self.Team) || OpposingSpike(ch, gx, gy + 1, v.Self.Team)
-            || OpposingSpike(ch, gx - 1, gy, v.Self.Team) || OpposingSpike(ch, gx + 1, gy, v.Self.Team);
+            || OpposingSpike(ch, gx - 1, gy, v.Self.Team) || OpposingSpike(ch, gx + 1, gy, v.Self.Team)
+            || OpposingCrystal(v, gx, gy - 1);
     }
 
     private static bool OpposingSpike(ChunkMap ch, int gx, int gy, int team)
         => ch.GetCellState(gx, gy) == TileState.Spike && SpikeContactSystem.Opposes(ch.GetCellTeam(gx, gy), team);
+
+    private static bool OpposingCrystal(BotView v, int gx, int gy)
+    {
+        var crystals = v.Sim.Chunks.Crystals;
+        if (crystals.Count == 0 || !crystals.TryGet(gx, gy, out var c) || c.Broken || c.Pending) return false;
+        if (!CrystalContactSystem.Opposes(in c.Side, v.Self.Faction, v.Self.Team, v.Sim.Coop)) return false;
+        var phase = c.PhaseAt(v.Sim.Chunks.TerrainFrame);
+        return phase == CrystalPhase.Flash || phase == CrystalPhase.Grown;
+    }
 
     // A cell a body can stand on: solid, not hostile, with headroom above.
     private static bool SafeFloor(BotView v, int gx, int gy)
@@ -133,9 +143,12 @@ public sealed class SpikeGuard
             }
         }
 
-        // 3. Falling onto one with no direction of our own: steer for the nearest safe
-        //    column under the arc (a bot already walking somewhere keeps its line).
-        if (!v.Grounded && v.MyVel.Y > 0f && walk == 0)
+        // 3. Airborne over hostile spikes: steer for the nearest safe column under the arc.
+        //    When recently popped upward by a ground spike (and not actively crossing toward
+        //    the opponent), steer off immediately even while rising so the hop carries us
+        //    clear of the carpet instead of bouncing in place.
+        bool poppedBySpike = walk != v.Toward && v.Sim.SpikeLastHitFrame(v.Self.Id) >= v.Frame - 24;
+        if (!v.Grounded && (poppedBySpike || (v.MyVel.Y > 0f && walk == 0)))
         {
             int cx = (int)MathF.Floor(v.Me.X / T);
             for (int y = fy; y < fy + 8; y++)
@@ -144,7 +157,11 @@ public sealed class SpikeGuard
                 if (Hostile(v, cx, y))
                 {
                     int dir = SafeSide(v, cx, cx, y);
-                    if (dir != 0) { BotInput.Move(ref input, dir); Steers++; }
+                    if (dir != 0)
+                    {
+                        BotInput.Move(ref input, dir);
+                        Steers++;
+                    }
                 }
                 break;
             }

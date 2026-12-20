@@ -22,6 +22,10 @@ public static class BotRoster
         ("Vanguard", "Vanguard (fort + garden when plants are on)"),
         ("Apex",     "Apex (adaptive all-range)"),
         ("Pivot",    "Pivot (positional counter-fighter)"),
+        ("Tactician", "Tactician (modular 2D spatial + dual-track)"),
+        ("Astra", "Astra (independent all-rounder)"),
+        ("AstraEdge", "AstraEdge (terrain-trap & ring-out specialist)"),
+        ("Paragon", "Paragon (diverse grandmaster)"),
         ("ApexIsland", "Apex Island (Apex that respects the void)"),
     };
 
@@ -35,6 +39,10 @@ public static class BotRoster
         "Vanguard" => VanguardBot.Create(selfIndex, seed),
         "Apex"     => ApexBot.Create(selfIndex, seed),
         "Pivot"    => PivotBot.Create(selfIndex, seed),
+        "Tactician" => TacticianBot.Create(selfIndex, seed),
+        "Astra"     => AstraBot.Create(selfIndex, seed),
+        "AstraEdge" => AstraEdgeBot.Create(selfIndex, seed),
+        "Paragon"   => ParagonBot.Create(selfIndex, seed),
         "ApexIsland" => ApexBot.CreateIsland(selfIndex, seed),
         // Difficulty-ladder keys (Net/Bot/Ladder): the lobby's "Play a bot" levels.
         _ when BotDifficultyLadder.TryCreateByRosterName(name, out var ladder, selfIndex, seed) => ladder,

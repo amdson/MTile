@@ -22,11 +22,11 @@ public sealed class RampartCrystalWave : BotManeuver
 {
     public override bool IsAttack => true;   // AttackPacing (Net/Bot/AttackPacing.cs)
 
-    public float MinRange      = 9f * Chunk.TileSize;
-    public float AbortRange    = 4.5f * Chunk.TileSize;   // they closed in mid-charge: bank it, fight
-    public float MaxRange      = 14f * Chunk.TileSize;   // a ~37-crystal wave runs out a little past this
+    public float MinRange      = 8f * Chunk.TileSize;
+    public float AbortRange    = 4.0f * Chunk.TileSize;   // they closed in mid-charge: bank it, fight
+    public float MaxRange      = 15f * Chunk.TileSize;    // a crystal wave runs out a little past this
     public float VerticalReach = 2.5f * Chunk.TileSize;
-    public int   ChargeFrames  = 50;
+    public int   ChargeFrames  = 36;                      // tuned for 30% faster 1.4 s charge ramp
     public int   ChargeGrace   = 30;
     public float SkimSpeed     = 7f;     // cursor px/frame along the row
     public float ReleaseSpeed  = 330f;   // ball px/s

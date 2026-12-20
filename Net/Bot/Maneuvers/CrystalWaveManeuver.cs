@@ -40,7 +40,7 @@ public sealed class CrystalWaveManeuver : BotManeuver
     public float MinRange      = 6f * Chunk.TileSize;
     public float MaxRange      = 18f * Chunk.TileSize;
     public float VerticalReach = 2.5f * Chunk.TileSize;
-    public int   ChargeFrames  = 60;   // ~60 f of ramp ≈ 120 units ≈ 60 crystals
+    public int   ChargeFrames  = 42;   // ~42 f of 1.4 s ramp ≈ 120 units ≈ 60 crystals
     public int   ChargeGrace   = 30;
     public float SweepSpeed    = 22f;  // px/frame, as EruptionManeuver
     public int   SkimFrames    = 7;

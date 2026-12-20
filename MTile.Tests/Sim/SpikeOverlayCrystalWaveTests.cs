@@ -321,10 +321,9 @@ public class SpikeOverlayCrystalWaveTests(ITestOutputHelper output)
         Assert.Equal(0, sim.Chunks.SpikeSeeds.Count);
     }
 
-    // A stroke — a press in open air — paints spike MASS: it seeks the nearest surface
-    // through TileMassField, so skimming the air row over the floor lays spike tiles on
-    // the floor along the way. The ball lags the cursor (SmoothTime), so each cell gets a
-    // few frames and the hold lingers at the end for the ball to catch up.
+    // A stroke — a press in open air — paints spike crystal-wave MASS: just like normal
+    // block painting, except committing into CrystalWaveField so a wave of crystals ripples
+    // through the stroke and leaves rooting ground thorns where it touched solid terrain.
     [Fact]
     public void Stroke_FromAir_SpikesTheSurfaceItSkims()
     {
@@ -335,30 +334,34 @@ public class SpikeOverlayCrystalWaveTests(ITestOutputHelper output)
             for (int f = 0; f < 10; f++) sim.Step(In(CellCenter(11 + i, FloorRow - 1), true));
         for (int f = 0; f < 20; f++) sim.Step(In(CellCenter(14, FloorRow - 1), true));
         sim.Step(In(CellCenter(14, FloorRow - 1), false));
+        Assert.True(sim.Chunks.Crystals.Count >= 3, $"only {sim.Chunks.Crystals.Count} crystals along the stroke");
+        Assert.Equal(0f, sim.Player.Abilities.Meters.EruptMove);     // a stroke never charges
+        Assert.Equal(0, CrystalBalls(sim));
+
+        // Advance until the crystal wave ripples through and fades into ground spikes on the floor.
+        for (int f = 0; f < CrystalWave.Root.FramesToGrown + CrystalWave.Root.GrownFrames + 60; f++)
+            sim.Step(default);
         var spikes = SpikeTiles.All(sim.Chunks);
         output.WriteLine($"spikes: {string.Join(" ", spikes)}");
         int onFloor = spikes.FindAll(c => c.gty == FloorRow - 1 && c.gtx >= 10 && c.gtx <= 15).Count;
-        Assert.True(onFloor >= 3, $"only {onFloor} spikes along the stroke");
-        Assert.All(spikes, c => Assert.Equal(TileState.Solid, sim.Chunks.GetCellState(c.gtx, c.gty + 1)));
-        Assert.Equal(0f, sim.Player.Abilities.Meters.EruptMove);     // a stroke never charges
-        Assert.Equal(0, CrystalBalls(sim));
+        Assert.True(onFloor >= 3, $"only {onFloor} floor spikes left after wave faded");
     }
 
     // Holding still a couple of cells OFF the surface still reaches it: the mass pools,
-    // forwards toward support, and the patch of spikes grows with the hold.
+    // forwards toward support, and the crystal mound grows with the hold.
     [Fact]
     public void HoldAboveTheFloor_SpikesSpreadOverTheSurfaceBelow()
     {
         var sim = InputSim();
         var p = CellCenter(13, FloorRow - 3);
-        int Count() => SpikeTiles.All(sim.Chunks).FindAll(c => c.gty == FloorRow - 1).Count;
+        int Count() => sim.Chunks.Crystals.Count;
         for (int f = 0; f < 20; f++) sim.Step(In(p, true));
         int early = Count();
         for (int f = 0; f < 60; f++) sim.Step(In(p, true));
         int late = Count();
-        output.WriteLine($"floor spikes after 20f: {early}, after 80f: {late}");
-        Assert.True(late >= 2, $"only {late} spikes under a held cursor");
-        Assert.True(late > early, "a longer hold should spread more spikes");
+        output.WriteLine($"crystals after 20f: {early}, after 80f: {late}");
+        Assert.True(late >= 2, $"only {late} crystals under a held cursor");
+        Assert.True(late > early, "a longer hold should spread more spike crystals");
     }
 
     [Fact]
@@ -367,12 +370,12 @@ public class SpikeOverlayCrystalWaveTests(ITestOutputHelper output)
         var sim = InputSim();
         var spot = CellCenter(12, FloorRow - 1);
         sim.Step(In(spot, true, shift: true));
-        Assert.Equal(TileState.Spike, sim.Chunks.GetCellState(12, FloorRow - 1));
-        Assert.True(sim.Chunks.SpikeSeeds.Has(12, FloorRow - 1));
+        Assert.True(sim.Chunks.Crystals.TryGet(12, FloorRow - 1, out var c));
+        Assert.True(c.Root);
         Assert.Equal(nameof(BlockPlaceAction), sim.Player.CurrentActionName);
         for (int f = 0; f < 40; f++) sim.Step(In(spot, true, shift: true));   // a long hold never charges
         Assert.Equal(0f, sim.Player.Abilities.Meters.EruptMove);
-        Assert.Equal(1, SpikeTiles.Count(sim.Chunks));
+        Assert.Equal(1, sim.Chunks.Crystals.Count);
     }
 
     // Charge in the floor, pull the cursor out along the surface and release fast.
@@ -411,5 +414,122 @@ public class SpikeOverlayCrystalWaveTests(ITestOutputHelper output)
         for (int f = 0; f < 10; f++) { cur.X += 12f; sim.Step(In(cur, true)); }
         sim.Step(In(cur, false));
         Assert.Equal(1, CrystalBalls(sim));
+    }
+
+    [Fact]
+    public void ShiftRmb_AndPlainRmb_SpikesBuildLikeNormalBlocks_WithRipplingCrystalWave()
+    {
+        // 1. Shift+RMB dragged upward from the floor into open air places a Root crystal at the
+        //    base and Pending chained crystals above it (just like placing normal blocks).
+        //    When the root reaches Grown, the wave ripples up through the midair crystals, then
+        //    fades — leaving a ground spike only on the floor-touching cell.
+        var sim = InputSim();
+        sim.Step(In(CellCenter(12, FloorRow - 1), true, shift: true));
+        sim.Step(In(CellCenter(12, FloorRow - 2), true, shift: true));
+        sim.Step(In(CellCenter(12, FloorRow - 3), true, shift: true));
+        sim.Step(In(CellCenter(12, FloorRow - 3), false, shift: false));
+
+        Assert.True(sim.Chunks.Crystals.TryGet(12, FloorRow - 1, out var c0));
+        Assert.True(sim.Chunks.Crystals.TryGet(12, FloorRow - 2, out var c1));
+        Assert.True(sim.Chunks.Crystals.TryGet(12, FloorRow - 3, out var c2));
+        Assert.True(c0.Root && !c0.Pending);
+        Assert.True(c1.Pending && c1.Wave == c0.Wave);
+        Assert.True(c2.Pending && c2.Wave == c0.Wave);
+
+        int grownTop = -1;
+        for (int f = 0; f < CrystalWave.Root.FramesToGrown + CrystalWave.Root.GrownFrames + 40; f++)
+        {
+            sim.Step(default);
+            if (grownTop < 0 && sim.Chunks.Crystals.TryGet(12, FloorRow - 3, out var top)
+                && !top.Pending && top.PhaseAt(sim.Chunks.TerrainFrame) == CrystalPhase.Grown)
+                grownTop = f;
+        }
+        Assert.True(grownTop > 0, "top midair crystal should ripple to Grown in the wave");
+        Assert.Equal(TileState.Spike, sim.Chunks.GetCellState(12, FloorRow - 1));   // floor cell left a thorn
+        Assert.Equal(TileState.Empty, sim.Chunks.GetCellState(12, FloorRow - 3));   // midair cell vanished cleanly
+
+        // 2. Plain RMB painting builds a chained crystal wave mound (Root + Follow cells),
+        //    rippling out and fading identically to spike avalanche.
+        var sim2 = InputSim();
+        sim2.Step(In(CellCenter(11, FloorRow - 1), true));
+        for (int i = 0; i < 4; i++)
+            for (int f = 0; f < 10; f++) sim2.Step(In(CellCenter(11 + i, FloorRow - 1), true));
+        sim2.Step(In(CellCenter(14, FloorRow - 1), false));
+        int roots = 0, pending = 0;
+        foreach (var (_, cr) in sim2.Chunks.Crystals.Entries)
+        {
+            if (cr.Root) roots++;
+            if (cr.Pending) pending++;
+        }
+        Assert.True(roots >= 1 && pending >= 2, $"expected chained crystal wave (roots={roots}, pending={pending})");
+    }
+
+    [Fact]
+    public void GeneralAvalanche_ChargeRampIs30PercentFaster()
+    {
+        Assert.Equal(1.4f, BuildMeters.ChargeRampSeconds, 4);
+        var m = new BuildMeters();
+        int framesToFull = 0;
+        for (int f = 1; f <= 120; f++)
+        {
+            m.ChargingRequested = true;
+            m.Step(Simulation.FixedDt, buildHeld: true);
+            if (m.EruptMove >= BuildMeters.EruptMax - 1e-3f)
+            {
+                framesToFull = f;
+                break;
+            }
+        }
+        output.WriteLine($"framesToFull={framesToFull} (30% faster than 120f -> 84f)");
+        Assert.InRange(framesToFull, 83, 85);
+    }
+
+    [Fact]
+    public void CrystalWave_WorksReliably_OverExistingGroundSpikes_WhenFlungFast_AndWhenReleasedAboveFloor()
+    {
+        // 1. Existing ground spikes along the floor must NOT block or make a new crystal wave spotty.
+        var sim1 = new Simulation(Arena(), Standing(4));
+        for (int gx = 8; gx <= 24; gx++)
+            SpikeTiles.PlaceArmed(sim1.Chunks, gx, FloorRow - 1, Teams.Player);
+        LaunchWave(sim1, col: 10, speed: 360f, mass: 120f);
+        for (int f = 0; f < 40; f++) sim1.Step(default);
+        int onFloor1 = sim1.Chunks.Crystals.Entries.Keys.Count(k => k.gty == FloorRow - 1);
+        Assert.True(onFloor1 >= 8, $"crystal wave over existing ground spikes only formed {onFloor1} floor cells");
+
+        // 2. Fast flick (> 1.5 cells/frame) must walk every traversed cell with no spotty gaps.
+        var sim2 = new Simulation(Arena(), Standing(4));
+        LaunchWave(sim2, col: 10, speed: 1000f, mass: 160f);
+        for (int f = 0; f < 40; f++) sim2.Step(default);
+        var floorXs = sim2.Chunks.Crystals.Entries.Keys
+            .Where(k => k.gty == FloorRow - 1).Select(k => k.gtx).OrderBy(x => x).ToList();
+        Assert.True(floorXs.Count >= 10, $"fast crystal wave only formed {floorXs.Count} floor cells");
+        int maxGap = 0;
+        for (int i = 1; i < floorXs.Count; i++) maxGap = Math.Max(maxGap, floorXs[i] - floorXs[i - 1]);
+        Assert.Equal(1, maxGap);   // contiguous floor wave, zero gaps
+
+        // 3. Crystal ball released 3 cells above the floor (natural upward mouse flick) still
+        //    anchors to the floor below instead of vanishing with zero spikes.
+        var sim3 = new Simulation(Arena(), Standing(4));
+        var highBall = new MassBall(CellCenter(10, FloorRow - 3), new Vector2(360f, 0f), 120f,
+                                    TileType.Spike, Faction.Player1, crystal: true) { Team = Teams.Player };
+        sim3.SpawnEntity(highBall);
+        for (int f = 0; f < 40; f++) sim3.Step(default);
+        int onFloor3 = sim3.Chunks.Crystals.Entries.Keys.Count(k => k.gty == FloorRow - 1);
+        Assert.True(onFloor3 >= 8, $"high-released crystal wave only anchored {onFloor3} floor cells");
+
+        // 4. Quick flick out of deep solid floor (cursor leaves solid while lagging BallPos is
+        //    still underground) emerges cleanly and spawns a full wave.
+        var sim4 = InputSim();
+        var deepFloor = CellCenter(12, FloorRow + 2);
+        for (int f = 0; f < 55; f++) sim4.Step(In(deepFloor, true));
+        // Abrupt 3-frame flick straight out into open air and release while BallPos lags underground.
+        sim4.Step(In(CellCenter(14, FloorRow - 1), true));
+        sim4.Step(In(CellCenter(17, FloorRow - 1), true));
+        sim4.Step(In(CellCenter(20, FloorRow - 1), true));
+        sim4.Step(In(CellCenter(20, FloorRow - 1), false));
+        Assert.Equal(1, CrystalBalls(sim4));
+        for (int f = 0; f < 40; f++) sim4.Step(default);
+        int onFloor4 = sim4.Chunks.Crystals.Entries.Keys.Count(k => k.gty == FloorRow - 1);
+        Assert.True(onFloor4 >= 6, $"quick-flick from deep floor only formed {onFloor4} floor cells");
     }
 }

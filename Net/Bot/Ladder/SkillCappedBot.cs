@@ -123,11 +123,13 @@ public sealed class SkillCappedBot : IRemoteInputSource, IAttackPacedBot
 
         ApplyInnerAttackPacing();
 
-        // When uncapped AND the inner bot already owns a VoidGuard (e.g. ApexIsland), skip
-        // a redundant second VoidGuard so Master stays bit-for-bit identical to the champion.
+        // When uncapped AND the inner bot already owns void awareness (e.g. Paragon, ApexIsland,
+        // AstraEdge, Astra, Tactician), skip a redundant second VoidGuard so Master stays
+        // bit-for-bit identical to the champion (including committed chasm crossings).
         // For all capped tiers (or non-void-aware custom champions), run an outer VoidGuard
         // on live sim state as the absolute last pass so handicaps never cause cliff suicides.
-        bool innerAlreadyVoidSafe = profile.IsUncapped && inner is ApexBot { Void: not null };
+        bool innerAlreadyVoidSafe = profile.IsUncapped
+            && inner is ApexBot { Void: not null } or ParagonBot or AstraEdgeBot or AstraBot or TacticianBot;
         if (voidAware && !innerAlreadyVoidSafe)
         {
             _outerVoidGuard = new VoidGuard();

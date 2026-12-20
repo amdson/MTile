@@ -39,13 +39,19 @@ public sealed class SpikeContactSystem
     public const float FullImpactSpeed  = 400f;
     // Per-victim re-arm time: contact ticks, it doesn't shred.
     public const float CooldownSeconds  = 0.5f;
-    // Knockback impulse away from the block the spike clings to (Impulse mode; the victim's mass
-    // divides it, so ~100 px/s on a 2.5-mass player). Kept under
-    // CombatState.BigHitStrength (280) so a tick never stuns or hitstops.
-    public const float KnockbackImpulse = 250f;
-    // Short fixed hitstun per tick — long enough to register as a hit, short enough
-    // (well under CooldownSeconds) that a player standing on spikes can still jump off.
-    public const float HitstunSeconds   = 0.12f;
+    // Knockback impulse away from the block the spike clings to (Impulse mode; the victim's
+    // mass 2.5 divides it, then MovementConfig.KnockbackSpeedScale 0.75 scales it:
+    // 385 / 2.5 * 0.75 ≈ 115.5 px/s). Exceeds MovementConfig.SpringMaxRiseSpeed (80 px/s) so
+    // a grounded player cleanly detaches from the standing fold into a noticeable small upward
+    // hop (~11–12 px), while landing back below RampStartSpeed (100 px/s) within CooldownSeconds.
+    public const float KnockbackImpulse = 385f;
+    // Horizontal push away from a wall spike, paired with UpwardLiftImpulse so running sideways
+    // into spiked walls also pops the victim up and away.
+    public const float WallPushImpulse   = 260f;
+    public const float UpwardLiftImpulse = 340f;
+    // Short fixed hitstun per tick — long enough to register a clear flinch and recoil, short
+    // enough (well under CooldownSeconds) that a player standing on spikes can still jump off.
+    public const float HitstunSeconds   = 0.14f;
     // How far (px) outside a body's AABB a spike cell still counts as touching. Covers
     // the standing spring's hover over the floor and the solver's resting skin.
     public const float ContactSlop      = 3f;
@@ -123,13 +129,15 @@ public sealed class SpikeContactSystem
             _preStepVelocity.TryGetValue(body, out var vin);
             float speed  = MathF.Max(0f, -Vector2.Dot(vin, normal));
             float damage = DamageForSpeed(speed);
+            var knockback = ComputeKnockbackImpulse(normal);
+            var strikeDir = knockback.LengthSquared() > 1e-6f ? Vector2.Normalize(knockback) : normal;
 
             var hit = new Hitbox(hb.Region, hitIds.Next(), damage: 0f,
-                                 knockbackImpulse: normal * KnockbackImpulse,
+                                 knockbackImpulse: knockback,
                                  owner: FactionOfTeam(spikeTeam), source: EntityId.None,
                                  debugColor: Color.OrangeRed, targets: HitTargets.EntitiesOnly,
                                  bodyDamage: damage, hitstunSecondsOverride: HitstunSeconds,
-                                 strikeDir: normal);
+                                 strikeDir: strikeDir);
             target.OnHit(in hit, in hb);
             _lastHitFrame[hb.Target] = frame;
             landed++;
@@ -137,6 +145,23 @@ public sealed class SpikeContactSystem
         PruneCooldowns(frame);
         return landed;
     }
+
+    // Small, upward-hitting damage knockback:
+    // - Floor spikes (normal.Y < 0): pop upward cleanly above SpringMaxRiseSpeed without
+    //   reversing horizontal motion (so a player/bot walking off a spike patch can escape).
+    // - Wall spikes (normal.Y == 0): shove away from the wall AND pop upward.
+    // - Ceiling spikes (normal.Y > 0): push straight down away from the ceiling.
+    public static Vector2 ComputeKnockbackImpulse(Vector2 normal)
+    {
+        if (normal.Y < -0.5f)
+            return new Vector2(0f, -KnockbackImpulse);
+        if (MathF.Abs(normal.Y) <= 0.5f)
+            return new Vector2(normal.X * WallPushImpulse, -UpwardLiftImpulse);
+        return normal * KnockbackImpulse;
+    }
+
+    public int LastHitFrameOf(EntityId target)
+        => _lastHitFrame.TryGetValue(target, out int f) ? f : -1;
 
     // The worst (most-opposing-approach) armed, opposing spike cell the body overlaps.
     // Its normal points away from the solid block the spike clings to — up off a floor,

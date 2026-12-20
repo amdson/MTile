@@ -140,19 +140,21 @@ public class SpikeOverlayCrystalTests(ITestOutputHelper output)
         var target = new Vector2(60f + T, FloorTop - 0.5f * T);   // the open cell on the floor
         int gx = CellX(target.X);
         sim.Step(new PlayerInput { Num5 = true, MouseWorldPosition = target });
-        // Shift+RMB: one placement per cell. (Plain RMB paints spike mass; a press in
-        // solid charges the crystal wave — SpikeOverlayCrystalWaveTests.)
+        // Shift+RMB: places a crystal wave root that seeds -> flashes -> grows -> fades into a ground spike.
         sim.Step(new PlayerInput { RightClick = true, Shift = true, MouseWorldPosition = target });
-        Assert.True(sim.Chunks.SpikeSeeds.Has(gx, Spot));
-        Assert.False(sim.Chunks.IsArmedSpike(gx, Spot));
+        Assert.True(sim.Chunks.Crystals.TryGet(gx, Spot, out var crystal));
+        Assert.Equal(CrystalPhase.Seed, crystal.PhaseAt(sim.Chunks.TerrainFrame));
 
-        // Holding RMB over a seeded cell doesn't re-seed or re-charge.
+        // Holding RMB over a placed cell doesn't re-seed or re-charge.
         var m = sim.Player.Abilities.Meters;
         float hold0 = m.BuildMove + m.EruptMove + m.Build;
         for (int f = 0; f < 10; f++) sim.Step(new PlayerInput { RightClick = true, Shift = true, MouseWorldPosition = target });
         Assert.True(m.BuildMove + m.EruptMove + m.Build >= hold0 - 1e-3f);
 
-        for (int f = 0; f < CrystalLifecycle.SpikePlacement.FramesToGrown; f++) sim.Step(default);
+        var life = CrystalWave.Root;
+        for (int f = 0; f < life.FramesToGrown + life.GrownFrames + 2; f++) sim.Step(default);
+        Assert.Equal(TileState.Spike, sim.Chunks.GetCellState(gx, Spot));
+        for (int f = 0; f < CrystalLifecycle.SpikePlacement.FramesToGrown + 2; f++) sim.Step(default);
         Assert.True(sim.Chunks.IsArmedSpike(gx, Spot));
         Assert.False(sim.Chunks.SpikeSeeds.Has(gx, Spot));
     }

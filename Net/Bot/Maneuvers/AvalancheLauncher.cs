@@ -105,7 +105,11 @@ internal sealed class AvalancheLauncher
                 _phase = Phase.Charge; _t = 0;
                 if (PreferredMaterial.HasValue)
                 {
-                    if (v.Self.SpikesSelected || v.Self.ActiveBlockType != PreferredMaterial.Value)
+                    bool wantSpike = PreferredMaterial.Value == TileType.Spike;
+                    bool needPick = wantSpike
+                        ? !v.Self.SpikesSelected
+                        : (v.Self.SpikesSelected || v.Self.ActiveBlockType != PreferredMaterial.Value);
+                    if (needPick)
                     {
                         BarrierPlanner.PressPicker(ref input, PreferredMaterial.Value);
                         return Status.Running;

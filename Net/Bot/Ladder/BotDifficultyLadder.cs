@@ -18,9 +18,10 @@ namespace MTile.Net;
 public static class BotDifficultyLadder
 {
     // ── Single-point champion configuration ──────────────────────────────────────
-    // Change these two references to promote a future stronger bot across all 4 tiers!
-    public static readonly DuelBot DefaultChampion     = ApexBot.Create;
-    public static readonly DuelBot DefaultVoidChampion = ApexBot.CreateIsland;
+    // Paragon is natively void-aware (VoidGuard + AstraCrossing + SpikeGuard), so it serves
+    // as both the standard and void-stage champion across all 4 ladder tiers.
+    public static readonly DuelBot DefaultChampion     = ParagonBot.Create;
+    public static readonly DuelBot DefaultVoidChampion = ParagonBot.Create;
 
     public static IReadOnlyList<BotDifficultyProfile> Profiles => BotDifficultyProfile.All;
 

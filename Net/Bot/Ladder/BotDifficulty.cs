@@ -4,7 +4,7 @@ using System.Collections.Generic;
 namespace MTile.Net;
 
 // Four-rung bot difficulty ladder. Each level maps to a data-driven BotDifficultyProfile
-// that caps ANY underlying champion bot (defaulting to Apex / ApexIsland) through principled,
+// that caps ANY underlying champion bot (defaulting to Paragon) through principled,
 // human-like input limiters rather than hard-coding per-bot hacks.
 public enum BotDifficulty
 {
