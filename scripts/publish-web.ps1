@@ -34,6 +34,21 @@ if (-not (Test-Path (Join-Path $wwwroot "_framework"))) {
     throw "No publish output at $wwwroot - run without -SkipBuild"
 }
 
+# Release configs: every file in configs/release/ replaces the same-named file in
+# the publish output, so the site never ships whatever configs/*.json happens to
+# hold locally (debug overlays, a test stage, an experimental bot). Runs on
+# -SkipBuild too. The precompressed siblings go stale, but they are not copied.
+$releaseCfg = Join-Path $gameRepo "configs\release"
+if (-not (Test-Path (Join-Path $releaseCfg "game_config.json"))) {
+    throw "Missing $releaseCfg\game_config.json - refusing to publish the dev config"
+}
+foreach ($f in Get-ChildItem -Path $releaseCfg -Filter *.json) {
+    $dest = Join-Path $wwwroot (Join-Path "configs" $f.Name)
+    if (-not (Test-Path $dest)) { throw "configs/release/$($f.Name) has no counterpart in the publish output" }
+    Copy-Item $f.FullName $dest -Force
+    Write-Host "release config: $($f.Name)"
+}
+
 # Mirror into the site repo. Skip .br/.gz (GitHub Pages never serves the
 # precompressed variants; it gzips on the fly) and .md (the Pages build's
 # jekyll-optional-front-matter plugin turns any markdown into a site page,

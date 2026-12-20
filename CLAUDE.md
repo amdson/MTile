@@ -124,6 +124,13 @@ All five runtime configs live in **`configs/`**:
 
 Each host copies `configs/` into its own output, **at the same sub-path** (Desktop: `configs/` beside the binary; Web: `wwwroot/configs/`). That match is load-bearing rather than cosmetic: every config is loaded by one string that resolves CWD-relative first — so launching from the repo root reads the file you actually edit, which is what makes hot-reload work — and falls back to title-relative, which reads the host copy. Move the source without updating a host's copy rule and it still compiles; the game just boots with silently-defaulted tuning, because every loader no-ops on a missing file. `MTile.Tests/ConfigLayoutTests.cs` guards the pairing.
 
+**The website does not ship `configs/game_config.json`.** `configs/release/` holds the release configs: the
+publish scripts copy every file there over its same-named twin in the publish output, so the working
+`configs/*.json` are free local scratch (debug overlays, a test stage, an experimental bot). Today that is
+`configs/release/game_config.json` only; drop another config beside it to pin that one for release too. A release
+file replaces its twin whole, so it must carry the same keys — `ConfigLayoutTests` fails when the two drift. Desktop
+and `dotnet run --project MTile.Web` still read the dev files.
+
 Edit the **`configs/` originals** — the per-host copies under `bin/` and `MTile.Web/wwwroot/` are generated and gitignored.
 
 ## Deterministic sim + rollback netcode (shipped)

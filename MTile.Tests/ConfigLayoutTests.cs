@@ -79,6 +79,39 @@ public class ConfigLayoutTests(ITestOutputHelper output)
         output.WriteLine($"All {Configs.Length} configs present under configs/ and parse.");
     }
 
+    // configs/release/ holds what the published web build boots with: the publish
+    // scripts copy each file there over its same-named twin in the output, so the
+    // working configs/*.json can be a local scratch file. A release file REPLACES
+    // its twin rather than merging into it, so a key added to the dev file and
+    // forgotten here silently takes its code default on the site - and several
+    // debug overlays default to on. Same key set, or say why not.
+    [Fact]
+    public void ReleaseConfigsCarryTheSameKeysAsTheirDevTwins()
+    {
+        var root = RepoRoot();
+        if (root == null) { output.WriteLine("Repo root not found — skipping."); return; }
+
+        var opts = new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
+        var releaseDir = Path.Combine(root, "configs", "release");
+        Assert.True(File.Exists(Path.Combine(releaseDir, "game_config.json")),
+            "configs/release/game_config.json is missing - the publish scripts refuse to run without it.");
+
+        foreach (var path in Directory.GetFiles(releaseDir, "*.json"))
+        {
+            var name = Path.GetFileName(path);
+            Assert.Contains(name, Configs);
+            using var rel = JsonDocument.Parse(File.ReadAllText(path), opts);
+            using var dev = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "configs", name)), opts);
+            var relKeys = rel.RootElement.EnumerateObject().Select(p => p.Name).ToHashSet();
+            var devKeys = dev.RootElement.EnumerateObject().Select(p => p.Name).ToHashSet();
+            var missing = devKeys.Except(relKeys).OrderBy(k => k).ToList();
+            var extra   = relKeys.Except(devKeys).OrderBy(k => k).ToList();
+            Assert.True(missing.Count == 0 && extra.Count == 0,
+                $"configs/release/{name} and configs/{name} have different keys. " +
+                $"Only in dev: [{string.Join(", ", missing)}]. Only in release: [{string.Join(", ", extra)}].");
+        }
+    }
+
     [Fact]
     public void NoConfigIsLeftBehindAtTheRepoRoot()
     {

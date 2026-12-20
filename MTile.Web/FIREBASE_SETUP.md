@@ -24,7 +24,8 @@ plan: no Cloud Functions, no billing, no composite indexes. The security rules i
    ranked play for everyone.
 6. **Publish the rules** — Firestore → Rules tab → replace the contents with
    [firestore.rules](firestore.rules) → **Publish**
-   (or `firebase deploy --only firestore:rules --project <your-project-id>`).
+   (or, from `MTile.Web/`, `firebase deploy --only firestore:rules` — [firebase.json](firebase.json) points at
+   the rules file and [.firebaserc](.firebaserc) pins the project).
 
 The rules stay compatible with already-deployed pages: an older client's unauthenticated
 invite rooms (`offer` / `createdAt` / `expireAt`, answered by code) keep working.

@@ -55,6 +55,25 @@ if [ ! -d "$wwwroot/_framework" ]; then
     exit 1
 fi
 
+# Release configs: every file in configs/release/ replaces the same-named file in
+# the publish output, so the site never ships whatever configs/*.json happens to
+# hold locally (debug overlays, a test stage, an experimental bot). Runs on
+# --skip-build too. The precompressed siblings go stale, but they are not copied.
+release_cfg="$game_repo/configs/release"
+if [ ! -f "$release_cfg/game_config.json" ]; then
+    echo "Missing $release_cfg/game_config.json - refusing to publish the dev config" >&2
+    exit 1
+fi
+for f in "$release_cfg"/*.json; do
+    name="$(basename "$f")"
+    if [ ! -f "$wwwroot/configs/$name" ]; then
+        echo "configs/release/$name has no counterpart in the publish output" >&2
+        exit 1
+    fi
+    cp "$f" "$wwwroot/configs/$name"
+    echo "release config: $name"
+done
+
 # Mirror into the site repo. Skip .br/.gz (GitHub Pages never serves the
 # precompressed variants; it gzips on the fly) and .md (the Pages build's
 # jekyll-optional-front-matter plugin turns any markdown into a site page,

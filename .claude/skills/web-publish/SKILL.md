@@ -21,6 +21,11 @@ has `<RunAOTCompilation>false</RunAOTCompilation>`; the publish script overrides
 build** — always publish via the script. AOT needs `dotnet workload install wasm-tools`; the first
 compile takes ~15 min and the output wwwroot is ~49 MB.
 
+**The published build boots from `configs/release/`, not from the working configs.** After the build, both
+scripts copy each `configs/release/*.json` over the same-named file in the publish output (today:
+`game_config.json`), and refuse to run if the release `game_config.json` is missing. To change what the site
+ships — default stage, bot, debug overlays — edit the release file, not `configs/game_config.json`.
+
 The two publish scripts are ports of each other — `.sh` (rsync) and `.ps1` (robocopy) — so a change
 to one belongs in the other. The site checkout path is per-machine: `.sh` finds it by looking for
 `_config.yml` (sibling of the game repo, then `~/dev/amdson.github.io`, overridable with
