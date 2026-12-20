@@ -289,9 +289,7 @@ public sealed class CosmeticUpdateSystem
         {
             if (entities[i] is not TntExplosive tnt || tnt.IsDead || tnt.Detonated) continue;
             float u           = tnt.FuseFraction;
-            float chargeScale = MathHelper.Lerp(0.90f, 1.12f, tnt.Charge);
-            float swell       = u > 0.80f ? 1f + 0.30f * MathF.Pow((u - 0.80f) / 0.20f, 1.6f) : 1f;
-            float radius      = TntExplosive.HalfSize * chargeScale * swell;
+            float radius      = BombRenderer.LiveRadius(tnt);
             float intensity   = MathHelper.Clamp(0.20f + 0.78f * u + 0.14f * tnt.Charge, 0f, 1f);
             Effects.PineconeSporeStream(_particles, tnt.Body.Position, radius, intensity, tnt.Body.Velocity, simDt);
         }

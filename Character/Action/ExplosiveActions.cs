@@ -257,13 +257,6 @@ public class TntSummonAction : ActionState
             : MathHelper.Lerp(0.90f, 1.15f, charge);
         float size = TntExplosive.HalfSize * 2f * sizeScale;
 
-        // Visible charge pulse while holding LMB (accelerates gently with charge).
-        float pulseFreq = MathHelper.Lerp(2.5f, 7.0f, charge);
-        float pulseWave = 0.5f + 0.5f * MathF.Sin(vars.TimeInState * MathHelper.TwoPi * pulseFreq);
-        float whitePulse = startupFrac < 1f
-            ? (1f - startupFrac) * 0.75f
-            : pulseWave * (0.18f + 0.48f * charge);
-
         // Subtle pollen-gold formation flash ring during startup.
         if (startupFrac < 1f)
         {
@@ -271,7 +264,7 @@ public class TntSummonAction : ActionState
             t.Ring(handPos, ringR, new Color(246, 224, 134) * (0.75f * (1f - startupFrac)), segments: 14, thickness: 1.6f);
         }
 
-        // Charge arc around the held pinecone so charge level reads at a glance.
+        // Charge arc around the held bomb so charge level reads at a glance.
         if (startupFrac >= 1f && !vars.TntReleased)
         {
             float arcR = size * 0.85f;
@@ -291,7 +284,7 @@ public class TntSummonAction : ActionState
             t.RotatedRect(tip, new Vector2(3.0f, 3.0f), MathHelper.PiOver4, new Color(255, 250, 222) * 0.80f);
         }
 
-        TntExplosive.DrawTntBlock(t, handPos, size, whitePulse, charge, vars.TimeInState);
+        // The bomb itself is drawn render-side by Drawing/BombRenderer.HeldState.
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────────────
