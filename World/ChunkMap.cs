@@ -472,8 +472,8 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
                            byte team = 0)
     {
         ref var t = ref chunk.Tiles[tx, ty];
-        // Real terrain claiming a cell evicts a crystal there (a wall raised across a
-        // pending wave cuts it). Crystals are value-snapshotted, so a rewind restores them.
+        // Anything claiming a cell for real terrain evicts a crystal there (a wall raised
+        // across a pending wave cuts it).
         if (state != TileState.Empty && Crystals.Count > 0)
             Crystals.Remove(chunk.ChunkPos.X * Chunk.Size + tx, chunk.ChunkPos.Y * Chunk.Size + ty);
         // Anything replacing a spike tile takes its arming seed with it.
@@ -1277,14 +1277,23 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     }
 
     // Crystal-wave counterpart of TryRequestTile (todo.txt #7), called by TileMassField
-    // for a crystal wave's commits. A crystal needs OPEN space: empty terrain with no
-    // sprout node (Pending ghosts included) and no crystal already there. Support and
-    // seeding are CrystalWaveField.TryRequest's call. Never touches the tile grid.
+    // for a crystal wave's commits (and Shift+RMB spike placement). Accepts any open cell
+    // (Empty or existing ground Spike, matching TryRequestTile) with no sprout node. If an
+    // existing ground spike occupies the cell, it is cleared once the crystal request takes
+    // so a second wave over a spiked floor never stalls or comes out spotty.
     public bool TryRequestCrystal(int gtx, int gty, EntityId wave)
     {
-        if (GetCellState(gtx, gty) != TileState.Empty) return false;
+        var st = GetCellState(gtx, gty);
+        if (!st.IsOpen()) return false;
         if (Graph.TryGet(gtx, gty, out _)) return false;
-        return Crystals.TryRequest(this, gtx, gty, wave, TerrainFrame);
+        if (!Crystals.TryRequest(this, gtx, gty, wave, TerrainFrame)) return false;
+        if (st == TileState.Spike)
+        {
+            var (chunkPos, tx, ty) = GlobalCellToChunkLocal(gtx, gty);
+            if (TryGet(chunkPos, out var chunk))
+                WriteTile(chunk, tx, ty, TileState.Empty, default, null);
+        }
+        return true;
     }
 
     // Place a spike tile (picker key 5's material). Spikes cling to ANY solid face, so the
@@ -1442,6 +1451,22 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // two sides would promote with one face and grow asymmetrically. Committing
     // the whole ring first means every ghost sees the same completed ring, which
     // is what makes the build expand as a symmetric shell.
+    // The part of TickSprouts an avalanche's FOOTPRINT depends on, and nothing else: the
+    // clocks, the wave registries, the crystal front (a pending crystal seeds beside a
+    // grown one, so a crystal wave only advances as this ticks) and the mass bleed. For
+    // Drawing/AvalancheForecast.cs, which emulates a ball's flight and deposits to learn
+    // which cells it will claim. Sprout growth, foam, rot, blight, roots, fluids and
+    // ownership do not decide that - cells are tagged when requested, not when grown - and
+    // are most of a terrain tick's cost. Keep the order in step with TickSprouts.
+    public void TickWaveFront(float dt)
+    {
+        SproutClock += dt;
+        TerrainFrame++;
+        Waves.Tick(SproutClock);
+        Crystals.Tick(this, TerrainFrame);
+        Mass.Tick(dt);
+    }
+
     public void TickSprouts(float dt, Func<int, int, bool> isCellOccupied = null,
                             Func<int, int, bool> isThornCellBlocked = null)
     {
@@ -1453,7 +1478,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         SproutClock += dt;
         TerrainFrame++;
         Waves.Tick(SproutClock);
-        if (TerrainFrame % BlockOwnership.PruneCadenceFrames == 0) Ownership.Prune(TerrainFrame);
+        Ownership.Tick(this);
         // Spike seeds that finished seed+flash expire this frame, arming their spike tile
         // (before SpikeContactSystem runs later in the step, so a grown spike bites at once).
         SpikeSeeds.Tick(TerrainFrame);
@@ -2182,6 +2207,8 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             foreach (var d in Crystals.WaveEntries)
                 t ^= CellF(d.Key.Index, d.Key.Generation, d.Value.LastTouch,
                            0x0D ^ ((ulong)(byte)d.Value.Side.Faction << 8) ^ ((ulong)(uint)d.Value.Side.Team << 16));
+        if (Crystals.NextManualWave != 1)
+            t ^= CellF(Crystals.NextManualWave, 0, 0, 0x0E);
         if (Mass.Entries.Count > 0)
             foreach (var d in Mass.Entries)
                 t ^= CellF(d.Key.gtx, d.Key.gty, d.Value.Amount,
@@ -2217,6 +2244,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             foreach (var d in Ownership.Entries)
                 t ^= CellF(d.Key.gtx, d.Key.gty, 0f,
                            0x08 ^ ((ulong)d.Value.Owner << 8) ^ ((ulong)(uint)d.Value.PlacedFrame << 16)
+                                ^ ((ulong)(uint)d.Value.FadeFrames * 0x9E3779B1UL)
                                 ^ ZSalt(d.Key.z));
         if (Thorns.CellEntries.Count > 0)
             foreach (var d in Thorns.CellEntries)

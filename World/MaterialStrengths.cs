@@ -158,11 +158,10 @@ public static class MaterialStrengths
         return i < (uint)_buildCost.Length ? _buildCost[i] : 1f;
     }
 
-    // Spike tile price, in Stone placements (BLOCK_OWNERSHIP_SPIKES §2: "about twice
-    // the cost of stone placement"). Derived from Stone's loaded BuildCost rather than
-    // authored separately, so retuning stone in material_strengths.json keeps spikes at
-    // the same relative price.
-    public const float SpikeCostInStone = 2f;
+    // Spike/crystal placement price, in Stone placements: 1.2 × 4.0 = 4.8 units per crystal,
+    // so a fully charged working block meter (BuildMeters.MoveMax = 48) builds 10 crystal
+    // blocks. Derived from Stone's loaded BuildCost so retuning stone scales spikes with it.
+    public const float SpikeCostInStone = 1.2f;
     public static float SpikeBuildCost => SpikeCostInStone * BuildCostFor(TileType.Stone);
 
     public static float RestitutionFor(TileType type)

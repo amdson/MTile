@@ -864,4 +864,52 @@ public class AudioMixerAndPolicyTests
         Assert.Equal(9, crumbles.Count);
         Assert.All(crumbles, v => Assert.InRange(v.InitialPitch, -0.20f, 0.25f));
     }
+
+    [Fact]
+    public void SpikeContact_PlaysSpikeHurtNoise_InsteadOfGenericHitConnect_AndSurvivesRollback()
+    {
+        Assert.Equal("spike_hurt", SoundKinds.Stem(SoundKind.SpikeHurt));
+        Assert.Contains(SoundManifest.Entries, e => e.Stem == "spike_hurt" && e.Variants == 3);
+
+        var chunks = MTile.Tests.Sim.SimTerrain.FromAscii(@"
+            OOOOOOOOOOOOOOOOOOOOOOOO
+            OOOOOOOOOOOOOOOOOOOOOOOO
+            OOOOOOOOOOOOOOOOOOOOOOOO
+            OOOOOOOOOOOOOOOOOOOOOOOO
+            OOOOOOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXXXXXXXXXXXXXXX", originTileX: 0, originTileY: 0);
+
+        var sim = new Simulation(chunks, new Vector2(30f, 32f));
+        sim.AddSecondaryPlayer(new Vector2(140f, 32f));
+        var p2 = sim.SecondaryPlayers[0].Player;
+
+        for (int f = 0; f < 40; f++) sim.Step(default, default);
+        int gx = (int)MathF.Floor(p2.Body.Position.X / Chunk.TileSize);
+        for (int dx = -1; dx <= 1; dx++)
+            MTile.Tests.Sim.SpikeTiles.PlaceArmed(sim.Chunks, gx + dx, 4, Teams.Player);
+
+        var backend = new FakeBackend();
+        var audio   = new GameAudio(backend);
+
+        float startHp = p2.Health;
+        bool damaged = false;
+        for (int f = 0; f < 20 && !damaged; f++)
+        {
+            sim.Step(default, default);
+            audio.BeginFrame();
+            audio.CollectLevel(sim);
+            audio.EndFrame(p2.Body.Position, Simulation.FixedDt);
+            if (p2.Health < startHp - 1e-4f) damaged = true;
+        }
+
+        Assert.True(damaged, "Expected P2 to take spike damage");
+        Assert.Single(backend.Started, v => v.Kind == SoundKind.SpikeHurt);
+        Assert.DoesNotContain(backend.Started, v => v.Kind == SoundKind.HitConnect);
+
+        // Re-collecting the same hit frame (e.g. rollback replay) must not double-fire.
+        audio.BeginFrame();
+        audio.CollectLevel(sim);
+        audio.EndFrame(p2.Body.Position, Simulation.FixedDt);
+        Assert.Single(backend.Started, v => v.Kind == SoundKind.SpikeHurt);
+    }
 }

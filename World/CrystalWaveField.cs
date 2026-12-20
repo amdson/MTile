@@ -93,6 +93,7 @@ public sealed class CrystalWaveField
     private readonly Dictionary<EntityId, WaveRec> _waves = new();
     private readonly Dictionary<(int gtx, int gty), Crystal> _cells = new();
     private readonly Dictionary<(EntityId wave, EntityId victim), TallyRec> _tally = new();
+    private int _nextManualWave = 1;
 
     private readonly List<((int gtx, int gty) cell, SproutFaces baseFace)> _seedScratch = new();
     private readonly List<(int gtx, int gty)> _dropScratch = new();
@@ -101,9 +102,14 @@ public sealed class CrystalWaveField
     private readonly List<(EntityId, EntityId)> _tallyScratch = new();
 
     public int Count => _cells.Count;
+    public int NextManualWave => _nextManualWave;
     public Dictionary<(int gtx, int gty), Crystal>            Entries      => _cells;
     public Dictionary<EntityId, WaveRec>                      WaveEntries  => _waves;
     public Dictionary<(EntityId wave, EntityId victim), TallyRec> TallyEntries => _tally;
+
+    // Mint a deterministic wave id for manual spike placements (negative index, generation 1
+    // so it never collides with EntityId.None or Simulation-minted entity ids).
+    public EntityId AllocManualWave() => new(-_nextManualWave++, generation: 1);
 
     // ── Waves ───────────────────────────────────────────────────────────────────
     // Register/refresh a crystal wave. Called by its MassBall every frame before it
@@ -142,7 +148,15 @@ public sealed class CrystalWaveField
     public bool TryRequest(ChunkMap chunks, int gtx, int gty, EntityId wave, int now)
     {
         if (!_waves.TryGetValue(wave, out var rec)) return false;
-        if (_cells.ContainsKey((gtx, gty))) return false;
+        if (_cells.TryGetValue((gtx, gty), out var existing))
+        {
+            // A live or pending crystal always blocks. Residue (Gone) still blocks the SAME
+            // wave so trailing avalanche mass never re-seeds its own cell, while a DIFFERENT
+            // wave (e.g. a fresh manual RMB / Shift+RMB stroke) can cleanly replace dead residue.
+            if (existing.Pending || existing.PhaseAt(now) != CrystalPhase.Gone || existing.Wave == wave)
+                return false;
+            _cells.Remove((gtx, gty));
+        }
 
         var solid = SolidBase(chunks, gtx, gty);
         bool anyCrystal = false;
@@ -283,23 +297,27 @@ public sealed class CrystalWaveField
         public Dictionary<EntityId, WaveRec> Waves;
         public Dictionary<(int gtx, int gty), Crystal> Cells;
         public Dictionary<(EntityId wave, EntityId victim), TallyRec> Tally;
+        public int NextManualWave;
     }
 
     public Data Capture()
     {
-        if (_waves.Count == 0 && _cells.Count == 0 && _tally.Count == 0) return null;
+        if (_waves.Count == 0 && _cells.Count == 0 && _tally.Count == 0 && _nextManualWave == 1) return null;
         return new Data
         {
             Waves = _waves.Count == 0 ? null : new(_waves),
             Cells = _cells.Count == 0 ? null : new(_cells),
             Tally = _tally.Count == 0 ? null : new(_tally),
+            NextManualWave = _nextManualWave,
         };
     }
 
     public void Restore(Data d)
     {
         _waves.Clear(); _cells.Clear(); _tally.Clear();
+        _nextManualWave = 1;
         if (d == null) return;
+        _nextManualWave = d.NextManualWave > 0 ? d.NextManualWave : 1;
         if (d.Waves != null) foreach (var kv in d.Waves) _waves[kv.Key] = kv.Value;
         if (d.Cells != null) foreach (var kv in d.Cells) _cells[kv.Key] = kv.Value;
         if (d.Tally != null) foreach (var kv in d.Tally) _tally[kv.Key] = kv.Value;

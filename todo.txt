@@ -1,3 +1,24 @@
+- an up-swipe attack that replaces stabbing upwards. it should look like a firm, two fists upward, hit, which ends with a snap and an explosive hit upwards, with a relatively wide hitbox. it should be about as fast as stab overall. 
+- a back-swipe attack that's similar to upswipe. turn-around plus firm hit with explosive snap, about the range of a slash hitbox, with a sweet-spot super close to the attack
+- update bomb skin to be drawn manually with code drawing triangles
+- remove charged blocks from the game
+- build a really satisfying training dummy, that behaves like a mass on top of a really stiff spring, shows damage over time in response to attacks, and regenerates once completely destroyed
+- built the "home" stage, where the player first spawns in adventure mode. trees, water, a little cave, and teleporting openings that can lead to other stages (bird_cliff entrance should be placed in a natural spot at the top of a cliff)
+- make a boss with extreme block placing abilities
+  - a silohette of a hand that's static in the middle of the stage
+    - when executing an attack, it changes shape, for instance clenching its fist shortly before a spike erupts downwards
+  - extreme block placement abilities, similar to the player's
+  - places dirt and stone in long, undulating arcs, like the player could do if they had unlimited block meter
+  - arcs should be blockable by placed tiles, just like avalanche is blockable
+  - summons highly telegraphed explosions at locations centered on the player
+  - summons highly telegraphed "crushing" waves made up of foam, that completely fill the screen, one half starting from the floor, the other half starting from the ceiling, with the waves doing far more crush damage than player foam but disappearing just as fast. 
+  - mechanisms to push bombs, etc, away from itself occasionally, to prevent spam
+- pick a top 5 set of bosses for further work
+- for each of the top five, ask astra to design better animations using code rendering
+
+
+
+
 - make crouch even lower
 
 
@@ -59,3 +80,5 @@
 
 ## 7. Content & Modes
 - [ ] **Mini games:** Add more fun mini games (`Levels/tutorial.json` / `Stages/TutorialStage.cs` and `Stages/BirdCliffStage.cs` are already built).
+
+

@@ -1,5 +1,5 @@
 # Done (moved out of todo.txt on 2026-11-05). Newest at the top of each section; see git history for the commits.
-
+- when players generate blocks, replace the current system in which ugly red or blue squares fill the blocks with a more subtle outline system in which only the edges of same block type regions placed by a given player are outlined with the player's color to indicate ownership. change ownership fading mechanics so that ownership always fades outside - in, like it's something that spreads from real blocks to placed ones, so that we don't get spotty boundaries
 ## Moved 2026-12-18 (completed & audited against the code and git history)
 - [x] Restore glowing trail on mouse (`GameConfig.MouseTrail = true`, `configs/game_config.json`, `Testing/*.json`; `CombatJumpDashHurtboxTests`).
 - [x] Teach bot spacing (`ApexSense.PredictedGap`/`ThreatReach`/`TargetCharging`, `ApexBot.WalkDirection` velocity-compensated footsies pocket, threat-envelope step-back & neutral whiff-bait weave with `"spacing"` ablation knob, `ApexCrouchSlash`/`ApexStab` real reach alignment, `ApexRetreat` back-dash & corner cross-up hop; `BotManeuverSpacingTests`).

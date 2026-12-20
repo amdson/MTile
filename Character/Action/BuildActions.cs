@@ -129,6 +129,7 @@ public class BlockPaintAction : ActionState
         vars.BallPos     = ctx.Input.MouseWorldPosition;   // seeded under the cursor
         vars.BallVel     = Vector2.Zero;
         vars.SpikeMode   = ctx.SpikesSelected;
+        vars.SpikeWaveId = EntityId.None;
         BlockEruptionHelpers.UpdateBuildAim(ctx, ab, ref vars);
         // The mode is decided HERE and does not get re-derived per frame: cursor buried at
         // the press means this hold is a charge, open air means it's a paint stroke —
@@ -157,7 +158,7 @@ public class BlockPaintAction : ActionState
 
         if (!vars.ChargeGesture)
         {
-            Paint(ctx, ab, ballFrom, vars.BallPos, vars.BallVel.Length());
+            Paint(ctx, ab, ref vars, ballFrom, vars.BallPos, vars.BallVel.Length());
             return;
         }
 
@@ -203,6 +204,12 @@ public class BlockPaintAction : ActionState
         if (vars.BallVel.Length() < EruptReleaseSpeed) return;
         if (ctx.Spawner == null) return;
 
+        // The lagging paint ball often trails inside the solid ground the player charged in
+        // even after the cursor has already emerged into open air. Snap the launch point to
+        // the first open cell along BallPos -> Cursor so the MassBall never spawns trapped
+        // underground burning mass into solid rock.
+        var launchPos = BlockEruptionHelpers.EmergeFromSolid(ctx.Chunks, vars.BallPos, ctx.Input.MouseWorldPosition);
+
         if (vars.SpikeMode)
         {
             // The crystal wave: the same release, a crystal ball. Priced in meter units
@@ -212,19 +219,19 @@ public class BlockPaintAction : ActionState
             float crystals = ab.Meters.ConsumeCrystalMass();
             if (crystals <= 0f) return;
             ctx.Spawner.SpawnEntity(new MassBall(
-                vars.BallPos, vars.BallVel, crystals, ctx.ActiveBlockType, ctx.Faction, crystal: true) { Team = ctx.Team });
+                launchPos, vars.BallVel, crystals, ctx.ActiveBlockType, ctx.Faction, crystal: true) { Team = ctx.Team });
             return;
         }
 
         // Charged blocks around the launch site cash themselves into this eruption. Done
         // only once every other gate has passed, so a release that doesn't erupt never
         // silently discharges the wall the player was saving.
-        int   recruited = BlockEruptionHelpers.RecruitChargedBlocks(ctx.Chunks, vars.BallPos);
+        int   recruited = BlockEruptionHelpers.RecruitChargedBlocks(ctx.Chunks, launchPos);
         float mass = ab.Meters.ConsumeEruptionMass(ctx.ActiveBlockType,
                                                    recruited * BuildMeters.EruptMax);
         if (mass <= 0f) return;
         ctx.Spawner.SpawnEntity(new MassBall(
-            vars.BallPos, vars.BallVel, mass, ctx.ActiveBlockType, ctx.Faction) { Team = ctx.Team });
+            launchPos, vars.BallVel, mass, ctx.ActiveBlockType, ctx.Faction) { Team = ctx.Team });
     }
 
     // Deposits along the ball's path this frame, `from` → `to`: every cell it crossed
@@ -233,7 +240,7 @@ public class BlockPaintAction : ActionState
     // with no mass, so the next deposit had no sprout to chain support or reach off and
     // the stroke died mid-arc. The start cell was last frame's endpoint and already got
     // its share, so it is skipped unless the ball never left it.
-    private static void Paint(EnvironmentContext ctx, PlayerAbilityState ab, Vector2 from, Vector2 to, float ballSpeed)
+    private static void Paint(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars, Vector2 from, Vector2 to, float ballSpeed)
     {
         // Ask for the demand rate, get back what the meters could actually fund, and emit
         // exactly that. Paying at emission (rather than on commit) means mass that flows
@@ -259,11 +266,22 @@ public class BlockPaintAction : ActionState
             float paid = ab.Meters.SpendForTiles(wantPerCell, ctx.ActiveBlockType);
             if (paid <= 0f) return;
 
-            // Spike mass is injected at SpikeMassBoost x what was paid: it has to travel to a
-            // surface through open air, and most of what spills the wrong way decays.
-            float mass = ctx.ActiveBlockType == TileType.Spike ? paid * SpikeMassBoost : paid;
+            // Spike mode uses the exact same crystal-wave pipeline as spike avalanche: mass
+            // commits into CrystalWaveField (chaining through air just like normal block
+            // painting), rippling out as a wave of spike crystals that then fade and leave
+            // rooting ground thorns on every terrain-adjacent cell.
+            bool isSpike = ctx.ActiveBlockType == TileType.Spike;
+            EntityId wave = EntityId.None;
+            if (isSpike)
+            {
+                if (vars.SpikeWaveId.IsNone)
+                    vars.SpikeWaveId = ctx.Chunks.Crystals.AllocManualWave();
+                wave = vars.SpikeWaveId;
+                ctx.Chunks.Crystals.TouchWave(wave, new CrystalWaveField.Side(ctx.Faction, ctx.Team), ctx.Chunks.TerrainFrame);
+            }
+            float mass = isSpike ? paid * SpikeMassBoost : paid;
             ctx.Chunks.Mass.Deposit(ctx.Chunks, gtx, gty, mass, ctx.ActiveBlockType,
-                                    owner: BlockOwnership.OwnerFor(ctx.Faction), team: ctx.Team);
+                                    wave: wave, owner: BlockOwnership.OwnerFor(ctx.Faction), team: ctx.Team);
         }
     }
 
@@ -272,9 +290,29 @@ public class BlockPaintAction : ActionState
     {
         byte me = BlockOwnership.OwnerFor(ctx.Faction);
         if (me != BlockOwnership.None && HasSproutNeighbour(ctx.Chunks, gtx, gty, me)) return true;
+        if (HasOwnCrystalNeighbour(ctx.Chunks, gtx, gty, ctx.Faction, ctx.Team)) return true;
         float reach = HasSproutNeighbour(ctx.Chunks, gtx, gty) ? BuildReach * ChainReachMul : BuildReach;
         return Vector2.DistanceSquared(ctx.Body.Position, cell) <= reach * reach;
     }
+
+    // Any 4-neighbour pending or live crystal belonging to this player's side — lets a
+    // manual spike stroke chain out past BuildReach identically to HasSproutNeighbour.
+    private static bool HasOwnCrystalNeighbour(ChunkMap chunks, int gtx, int gty, Faction faction, int team)
+    {
+        if (chunks.Crystals.Count == 0) return false;
+        int now = chunks.TerrainFrame;
+        return IsOwnLiveCrystal(chunks, gtx,     gty + 1, faction, team, now)
+            || IsOwnLiveCrystal(chunks, gtx - 1, gty,     faction, team, now)
+            || IsOwnLiveCrystal(chunks, gtx + 1, gty,     faction, team, now)
+            || IsOwnLiveCrystal(chunks, gtx,     gty - 1, faction, team, now);
+    }
+
+    private static bool IsOwnLiveCrystal(ChunkMap chunks, int gtx, int gty, Faction faction, int team, int now)
+        => chunks.Crystals.TryGet(gtx, gty, out var c)
+        && !c.Broken
+        && (c.Pending || c.PhaseAt(now) != CrystalPhase.Gone)
+        && c.Side.Faction == faction
+        && c.Side.Team == team;
 
     // Any 4-neighbour sprout node owned by `owner`.
     private static bool HasSproutNeighbour(ChunkMap chunks, int gtx, int gty, byte owner)
@@ -472,6 +510,7 @@ public class BlockPlaceAction : ActionState
         vars.SeedArmed         = false;
         vars.SeedStarted       = false;
         vars.SeedChannelFrames = 0;
+        vars.SpikeWaveId       = EntityId.None;
         if (!vars.SeedMode)
         {
             BlockEruptionHelpers.UpdateBuildAim(ctx, ab, ref vars);
@@ -521,11 +560,21 @@ public class BlockPlaceAction : ActionState
             if (!BlockPaintAction.InBuildReach(ctx, gtx, gty, cell)) continue;
 
             if (!ab.Meters.CanAfford(ctx.ActiveBlockType)) return;
-            bool placed = ctx.ActiveBlockType == TileType.Spike
-                ? ctx.Chunks.TryRequestSpike(gtx, gty, ctx.Team, rooting: true)
-                : ctx.Chunks.TryRequestTile(gtx, gty, ctx.ActiveBlockType,
-                                            owner: BlockOwnership.OwnerFor(ctx.Faction),
-                                            source: SproutSource.Place) != null;
+            bool isSpike = ctx.ActiveBlockType == TileType.Spike;
+            bool placed;
+            if (isSpike)
+            {
+                if (vars.SpikeWaveId.IsNone)
+                    vars.SpikeWaveId = ctx.Chunks.Crystals.AllocManualWave();
+                ctx.Chunks.Crystals.TouchWave(vars.SpikeWaveId, new CrystalWaveField.Side(ctx.Faction, ctx.Team), ctx.Chunks.TerrainFrame);
+                placed = ctx.Chunks.TryRequestCrystal(gtx, gty, vars.SpikeWaveId);
+            }
+            else
+            {
+                placed = ctx.Chunks.TryRequestTile(gtx, gty, ctx.ActiveBlockType,
+                                                   owner: BlockOwnership.OwnerFor(ctx.Faction),
+                                                   source: SproutSource.Place) != null;
+            }
             if (!placed) continue;
 
             // Charge only for a placement that actually took.
@@ -658,6 +707,25 @@ internal static class BlockEruptionHelpers
     {
         var (gtx, gty) = CursorCell(ctx);
         return ctx.Chunks.GetCellState(gtx, gty, TileTypes.DefaultZLayer(ctx.ActiveBlockType)) == TileState.Solid;
+    }
+
+    // If `ballPos` is still buried in solid terrain while `cursorPos` has emerged into open
+    // air, walk the segment to the first open cell so a launched MassBall emerges cleanly at
+    // the surface instead of burning its mass underground.
+    internal static Vector2 EmergeFromSolid(ChunkMap chunks, Vector2 ballPos, Vector2 cursorPos)
+    {
+        if (chunks == null) return ballPos;
+        int bx = (int)MathF.Floor(ballPos.X / Chunk.TileSize);
+        int by = (int)MathF.Floor(ballPos.Y / Chunk.TileSize);
+        if (chunks.GetCellState(bx, by).IsOpen()) return ballPos;
+
+        var walk = new CellWalk(ballPos, cursorPos);
+        while (walk.Next(out int gx, out int gy))
+        {
+            if (chunks.GetCellState(gx, gy).IsOpen())
+                return CellCenter(gx, gy);
+        }
+        return cursorPos;
     }
 
     public static (int gtx, int gty) CursorCell(EnvironmentContext ctx)

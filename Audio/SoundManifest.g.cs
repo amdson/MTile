@@ -55,6 +55,7 @@ public static class SoundManifest
         ("siege_blast", 3),
         ("siege_charge", 1),
         ("snapper_bite", 2),
+        ("spike_hurt", 3),
         ("spitter_fire", 2),
         ("stab", 2),
         ("sweet_spot_ping", 1),

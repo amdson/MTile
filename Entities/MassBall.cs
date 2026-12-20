@@ -120,14 +120,17 @@ public class MassBall : Projectile
         // StepSwept), so a fast ball can't tunnel a 1-thick barricade between frames.
         if (!_armed)
             _armed = !chunks.IsForeignToWave(Id, gtx, gty);
-        if (_armed && FindStop(chunks, gtx, gty, out int nx, out int ny))
+        // Never leak mass while still buried inside foreign solid terrain: IsForeignToWave
+        // drops all spill hops into solid, which would silently vaporize the ball's budget.
+        if (!_armed) return;
+        if (FindStop(chunks, gtx, gty, out int nx, out int ny))
         {
             // Dump everything left against the face, on the side the ball came from.
             // The spill can't enter the face (TileMassField refuses foreign solid for
             // wave mass), so it banks up the near side instead of leaking through.
             float dump = _mass;
             _mass = 0f;
-            chunks.Mass.Deposit(chunks, nx, ny, dump, _tileType, Id, owner);
+            DepositWaveMass(chunks, nx, ny, dump, owner);
             Body.Position = BlockEruptionHelpers.CellCenter(nx, ny);
             Body.Velocity = Vector2.Zero;
             StoppedAtWall = true;
@@ -141,8 +144,78 @@ public class MassBall : Projectile
         float floor = _crystal ? CrystalWave.LeakFloor    : LeakFloor;
         float leak = MathF.Min(_mass, (_mass * frac + floor) * dt);
         _mass -= leak;
-        // The eruption builds for whoever launched it (Faction rides the snapshot).
-        chunks.Mass.Deposit(chunks, gtx, gty, leak, _tileType, Id, owner);
+
+        if (!_crystal)
+        {
+            // Normal terrain avalanches keep their single-cell deposit cadence.
+            chunks.Mass.Deposit(chunks, gtx, gty, leak, _tileType, Id, owner);
+            return;
+        }
+
+        // Crystal waves walk every cell crossed during this frame's flight so a fast flick
+        // (> 1 cell/frame) never skips cells or breaks into spotty, disconnected clumps.
+        // Exclude the endpoint cell when crossing multiple cells (it is next frame's start)
+        // unless this is the ball's final leak. Pull enough extra mass so every traversed
+        // cell reaches at least Threshold (1.0) instead of starving cells below 1.0 into gaps.
+        var from = Body.Position;
+        var to   = Body.Position + Body.Velocity * dt;
+        var walk = new BlockEruptionHelpers.CellWalk(from, to);
+        int steps = walk.Count <= 1 || _mass <= DoneMass ? walk.Count : walk.Count - 1;
+        float minForSteps = steps * TileMassField.Threshold;
+        if (leak < minForSteps && _mass > 0f)
+        {
+            float extra = MathF.Min(_mass, minForSteps - leak);
+            leak  += extra;
+            _mass -= extra;
+        }
+
+        // If the tail has less than `steps` whole units left, concentrate >= 1.0 per cell
+        // from the start of the walk so the wave terminates cleanly instead of leaving
+        // sub-threshold fractional pockets that decay into holes.
+        int maxCells = Math.Max(1, Math.Min(steps, (int)MathF.Floor(leak / TileMassField.Threshold)));
+        float perCell = leak / maxCells;
+        int visited = 0;
+        while (visited < maxCells && walk.Next(out int cx, out int cy))
+        {
+            visited++;
+            if (chunks.IsForeignToWave(Id, cx, cy)) break;
+            DepositWaveMass(chunks, cx, cy, perCell, owner);
+        }
+    }
+
+    // Max open cells below a flying crystal ball to search for floor support when the ball
+    // was released a couple of tiles above the ground and hasn't anchored a crystal chain yet.
+    private const int CrystalFloorAnchorCells = 4;
+
+    private void DepositWaveMass(ChunkMap chunks, int cx, int cy, float amount, byte owner)
+    {
+        int committed = chunks.Mass.Deposit(chunks, cx, cy, amount, _tileType, Id, owner);
+        // A crystal ball released slightly high above the floor (2–4 cells up) loses ~94% of
+        // isotropic spill before reaching the floor, so no root crystal ever seeds. If nothing
+        // committed at (cx, cy), drop the mass onto the nearest floor cell straight below so
+        // the wave reliably anchors and sweeps along the ground instead of vanishing in air.
+        if (_crystal && committed == 0 && amount >= 0.5f
+            && TryFindFloorCellBelow(chunks, cx, cy, CrystalFloorAnchorCells, out int anchorY))
+        {
+            chunks.Mass.Deposit(chunks, cx, anchorY, amount, _tileType, Id, owner);
+        }
+    }
+
+    private static bool TryFindFloorCellBelow(ChunkMap chunks, int gx, int gy, int maxDrop, out int anchorY)
+    {
+        anchorY = gy;
+        for (int d = 1; d <= maxDrop; d++)
+        {
+            int y = gy + d;
+            if (!chunks.GetCellState(gx, y).IsOpen())
+                return false;   // blocked by solid/sprout before finding an open cell above floor
+            if (chunks.GetCellState(gx, y + 1) == TileState.Solid)
+            {
+                anchorY = y;
+                return true;
+            }
+        }
+        return false;
     }
 
     // Walk the cells from the ball's current cell along this frame's travel (Amanatides–

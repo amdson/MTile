@@ -97,7 +97,7 @@ public static class SweepTerrainHarness
         Sorted(lines, "crystal", m.Crystals.Entries.Select(kv => $"{kv.Key} {kv.Value.Wave} {kv.Value.SeededFrame} {kv.Value.RequestFrame} {kv.Value.BrokenFrame} {kv.Value.Base}"));
         Sorted(lines, "mass", m.Mass.Entries.Select(kv => $"{kv.Key} {Bits(kv.Value.Amount)} {kv.Value.Wave}"));
         Sorted(lines, "waveCell", m.Waves.CellEntries.Select(kv => $"{kv.Key} {kv.Value}"));
-        Sorted(lines, "own", m.Ownership.Entries.Select(kv => $"{kv.Key} {kv.Value.Owner} {kv.Value.PlacedFrame}"));
+        Sorted(lines, "own", m.Ownership.Entries.Select(kv => $"{kv.Key} {kv.Value.Owner} {kv.Value.PlacedFrame} {kv.Value.FadeFrames}"));
         Sorted(lines, "thornCell", m.Thorns.CellEntries.Select(kv => $"{kv.Key} {kv.Value}"));
         Sorted(lines, "rot", m.Rot.Entries.Select(kv => $"{kv.Key} t{kv.Value.Team} l{kv.Value.Loose} f{kv.Value.InfectedFrame} s{kv.Value.NextSide} u{kv.Value.NextUp} src{kv.Value.SrcGtx},{kv.Value.SrcGty}"));
         Sorted(lines, "rotRoot", m.Rot.Roots.Select(kv => $"{kv.Key} {kv.Value}"));

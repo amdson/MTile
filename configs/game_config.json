@@ -45,7 +45,7 @@
   "DebugDrawMetaballDemo": false,
   "DebugDrawGlowDemo": false,
   "SpawnSecondPlayer": true,
-  "BotOpponent": "Veteran",
+  "BotOpponent": "Tactician",
   "SecondPlayerOffsetX": 96,
   "SecondPlayerOffsetY": 0,
   "TimeScale": 1.0

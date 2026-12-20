@@ -41,7 +41,7 @@ public sealed class BuildMeters
     public const float EruptConversion = 2f;
     // Peak charge, reached in ChargeRampSeconds. 240 units = 60 stone or ~960 foam.
     public const float EruptMax        = 240f;
-    public const float ChargeRampSeconds = 2.0f;
+    public const float ChargeRampSeconds = 1.4f;
     // How long the peak holds before capacity starts bleeding — the "sweet spot",
     // widened from the old hard cliff into an actual timing window.
     public const float PlateauSeconds    = 0.25f;
@@ -181,7 +181,7 @@ public sealed class BuildMeters
         //
         // Not refreshing the timer on a smaller retire matters too — otherwise tapping
         // RMB would renew the window indefinitely and the charge would never expire.
-        // A genuine second full charge can't be caught by that: the ramp is 2s and the
+        // A genuine second full charge can't be caught by that: the ramp is 1.4s and the
         // window is 1s, so the old reserve is always gone before a new one is built.
         if (retiring <= BankedCharge) return;
         BankedCharge  = retiring;

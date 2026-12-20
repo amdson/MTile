@@ -97,11 +97,14 @@ public enum SoundKind
     // Ambient outdoor soundscape loops (level-triggered, camera-centered).
     AmbientWind,     // loop: real outdoor wind & rustling leaves/grass recording
     AmbientNature,   // loop: real sunlit woodland/meadow ambience recording
+
+    // Hazard hurt cues.
+    SpikeHurt,       // player pricked/damaged by ground/wall spikes
 }
 
 public static class SoundKinds
 {
-    public const int Count = (int)SoundKind.AmbientNature + 1;
+    public const int Count = (int)SoundKind.SpikeHurt + 1;
 
     // Stems, derived once from the enum names: PascalCase -> snake_case. This used to be
     // a hand-maintained parallel array, which silently mis-mapped every kind after the
@@ -160,6 +163,7 @@ public static class SoundKinds
         SoundKind.SiegeBlast     => SoundKind.Eruption,
         SoundKind.ThornGrow      => SoundKind.SeedPlant,
         SoundKind.ThornCrumble   => SoundKind.TileBreak,
+        SoundKind.SpikeHurt      => SoundKind.Grunt,
         _              => SoundKind.None,
     };
 
@@ -171,7 +175,7 @@ public static class SoundKinds
         SoundKind.TileBreak or SoundKind.TilePlace
             or SoundKind.ThornGrow or SoundKind.ThornCrumble
             or SoundKind.BirdCaw => 1,
-        SoundKind.HitConnect or SoundKind.Footstep or SoundKind.ShotBurst => 2,
+        SoundKind.HitConnect or SoundKind.SpikeHurt or SoundKind.Footstep or SoundKind.ShotBurst => 2,
         _ => 3,
     };
 

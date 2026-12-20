@@ -593,6 +593,24 @@
 /processorParam:Quality=Best
 /build:../Assets/Sounds/snapper_bite_02.ogg;Sounds/snapper_bite_02.xnb
 
+#begin ../Assets/Sounds/spike_hurt_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/spike_hurt_01.ogg;Sounds/spike_hurt_01.xnb
+
+#begin ../Assets/Sounds/spike_hurt_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/spike_hurt_02.ogg;Sounds/spike_hurt_02.xnb
+
+#begin ../Assets/Sounds/spike_hurt_03.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/spike_hurt_03.ogg;Sounds/spike_hurt_03.xnb
+
 #begin ../Assets/Sounds/spitter_fire_01.ogg
 /importer:OggImporter
 /processor:SoundEffectProcessor

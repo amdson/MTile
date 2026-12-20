@@ -50,7 +50,7 @@ public class AvalancheForecastTests(ITestOutputHelper output)
         var twin = Build(wallCol, crystal, out _);
 
         var predicted = new Dictionary<(int, int), AvalancheForecast.Claim>();
-        AvalancheForecast.Predict(sim, Waves(ball), default, default(PlayerInput), predicted);
+        AvalancheForecast.Predict(sim, Waves(ball), predicted);
         Assert.Equal(twin.Checksum(), sim.Checksum());   // the look-ahead left no trace
         Assert.NotEmpty(predicted);
 
@@ -77,7 +77,7 @@ public class AvalancheForecastTests(ITestOutputHelper output)
         sim.Chunks.OnTilePlaced += (pos, type) =>
             log.Emit(sim.Frame, new PresentationId(PresentationKind.TilePlace, (int)pos.X, (int)pos.Y), pos);
         var fc = new AvalancheForecast();
-        fc.Update(sim, default, default(PlayerInput), log);
+        fc.Update(sim, log);
         Assert.NotEmpty(fc.Cells);
         Assert.Empty(log.Pending);
         Assert.False(log.Muted);
@@ -100,7 +100,7 @@ public class ZzzAvalancheForecastCost(ITestOutputHelper output)
             var into = new System.Collections.Generic.Dictionary<(int, int), AvalancheForecast.Claim>();
             var sw = System.Diagnostics.Stopwatch.StartNew();
             AvalancheForecast.Predict(sim, new System.Collections.Generic.Dictionary<EntityId, AvalancheForecast.Claim>
-                { [ball.Id] = new(ball.BlockType, false) }, default, default(PlayerInput), into);
+                { [ball.Id] = new(ball.BlockType, false) }, into);
             output.WriteLine($"run {run}: {sw.Elapsed.TotalMilliseconds:F1} ms, {into.Count} cells");
             var step = System.Diagnostics.Stopwatch.StartNew();
             for (int i = 0; i < 60; i++) sim.Step(default, default);

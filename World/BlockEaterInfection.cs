@@ -16,7 +16,7 @@ namespace MTile;
 // loses that cell and everything it would have spread to from it), or cut a gap.
 //
 // Ownership lapse rule: an infection lives only on a cell that is STILL owned by an enemy
-// of the eater. If the cell's claim fades below BlockOwnership.MinStrength (or the cell
+// of the eater. If the cell finishes settling into real terrain (or the cell breaks or is
 // somehow ends up owned by the eater's own team), the infection dies out on that cell at
 // the next tick — the damage already dealt stays, nothing else happens. In practice the
 // fade (~3.3 min) is far slower than the eat times, so this only bites on old forts.

@@ -84,7 +84,10 @@ public struct ActionVars
     // BlockPaintAction spike mode (todo.txt #7): the hold started with Spike selected, so
     // the stroke paints spike tiles and the eruption is a crystal wave. Latched at the
     // press; switching material ends the hold.
-    public bool    SpikeMode;
+    public bool     SpikeMode;
+    // Per-gesture wave id for crystal shards spawned alongside manual RMB / Shift+RMB
+    // spike placements (BlockPaintAction / BlockPlaceAction). Lazily minted on first spike.
+    public EntityId SpikeWaveId;
     // BlockPlaceAction seed mode (Plans/PLANT_SEEDS_PLAN.md §3): the hold started on the
     // seed bar, so it plants instead of placing blocks. Latched at the press; swapping bars
     // ends the hold. SeedArmed: this hold began on an RMB press edge on the ground, on a site

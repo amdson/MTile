@@ -1907,7 +1907,7 @@ public class Game1 : Game
                     _simAccum.EndFrame();
                 }
                 if (_config.ShowAvalancheForecast && stepsRun > 0)
-                    _avalancheForecast.Update(_sim, input, (_botInput != null || _duelReplay != null || (_inputReplay != null && _inputReplay.SecondDriven)) ? _lastP2Input : null, _events);
+                    _avalancheForecast.Update(_sim, _events);
                 _chunkRenderer.Forecast = _config.ShowAvalancheForecast ? _avalancheForecast : null;
                 _prof.End(_sSim, tSim);
                 float simDt = stepsRun * Simulation.FixedDt;

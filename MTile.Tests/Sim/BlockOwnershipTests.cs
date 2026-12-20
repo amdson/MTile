@@ -7,11 +7,13 @@ using Xunit.Abstractions;
 namespace MTile.Tests.Sim;
 
 // Block ownership (Plans/BLOCK_OWNERSHIP_SPIKES.md §1). Player-placed cells are stamped
-// with their placer and placed frame; the claim fades at s = 0.5^(age / 60 s), is gone
-// below 0.1, clears when the cell breaks, and makes the owner's block grab treat the
-// cell's glue as (1 - s) of normal. Pinned here: placement paths stamp, the fade curve,
-// break clears, the grab advantage (own wall vs the same wall unowned / enemy-owned),
-// and rollback (snapshot/restore + identical checksums on replay).
+// with their placer and placed frame; ownership settles outside-in from real (unowned
+// solid) blocks into placed blocks over FadeDurationFrames (with SpreadLagFrames per tile
+// step inward), clears when the cell breaks, and makes the owner's block grab treat the
+// cell's glue as (1 - s) of normal. Pinned here: placement paths stamp, outside-in fade
+// propagation (walls, cavities, detached islands, order independence), region-edge outline
+// flags + concave corners, break clears, grab advantage, and rollback (snapshot/restore +
+// identical checksums on replay).
 public class BlockOwnershipTests(ITestOutputHelper output)
 {
     private const float Dt = 1f / 60f;
@@ -134,27 +136,225 @@ public class BlockOwnershipTests(ITestOutputHelper output)
         Assert.Equal(expected, owner);
     }
 
-    // ── Fade ────────────────────────────────────────────────────────────────────
+    // ── Outside-in fade ─────────────────────────────────────────────────────────
 
     [Fact]
-    public void Claim_HalvesAtSixtySeconds_GoneAfterAboutThreePointThreeMinutes()
+    public void Fade_RealAdjacentCell_HalvesAtMidpointAndSettlesAtDuration()
     {
         var map = FlatGround();
+        // (5, 3) sits inside the real stone floor row, touching real stone at (4, 3) and (6, 3).
         map.Ownership.Stamp(5, 3, BlockOwnership.Player1, map.TerrainFrame);
 
-        TickFrames(map, 60 * 60);
-        Assert.True(map.Ownership.TryGet(5, 3, map.TerrainFrame, out _, out float half));
-        Assert.InRange(half, 0.49f, 0.51f);
+        TickFrames(map, BlockOwnership.FadeDurationFrames / 2);
+        Assert.True(map.Ownership.TryGet(5, 3, map.TerrainFrame, out _, out float mid));
+        Assert.InRange(mid, 0.49f, 0.51f);
 
-        // 0.5^(t/60) = 0.1 at t ≈ 199.3 s. Still (barely) held at 199 s ...
-        TickFrames(map, 139 * 60);
-        Assert.True(map.Ownership.TryGet(5, 3, map.TerrainFrame, out _, out float edge));
-        Assert.InRange(edge, 0.1f, 0.102f);
+        TickFrames(map, BlockOwnership.FadeDurationFrames - BlockOwnership.FadeDurationFrames / 2 - 1);
+        Assert.True(map.Ownership.TryGet(5, 3, map.TerrainFrame, out _, out float nearEnd));
+        Assert.True(nearEnd > 0f && nearEnd < 0.01f);
 
-        // ... gone by 200 s, and pruned out of the table within one cadence.
-        TickFrames(map, 60 + BlockOwnership.PruneCadenceFrames);
+        TickFrames(map, 1);
         Assert.False(map.Ownership.TryGet(5, 3, map.TerrainFrame, out _, out _));
         Assert.Equal(0, map.Ownership.Count);
+    }
+
+    [Fact]
+    public void Fade_SpreadsOutsideInFromRealBlocks_NeverCreatesSpottyInterior()
+    {
+        var map = FlatGround();
+        // Build a 3-wide, 3-tall wall on top of the real floor (y = 3):
+        // y = 2 touches real ground (depth 1), y = 1 is depth 2, y = 0 is depth 3.
+        // Deliberately stamp upper rows with an OLDER PlacedFrame to prove fading ignores
+        // individual placement order and always sweeps cleanly from real blocks inward.
+        for (int x = 5; x <= 7; x++)
+        {
+            map.EditorSetCell(x, 0, TileState.Solid, TileType.Stone);
+            map.Ownership.Stamp(x, 0, BlockOwnership.Player1, frame: -500);
+            map.EditorSetCell(x, 1, TileState.Solid, TileType.Stone);
+            map.Ownership.Stamp(x, 1, BlockOwnership.Player1, frame: -250);
+            map.EditorSetCell(x, 2, TileState.Solid, TileType.Stone);
+            map.Ownership.Stamp(x, 2, BlockOwnership.Player1, frame: 0);
+        }
+
+        // Before SpreadLagFrames, only depth 1 (y = 2) fades; depths 2 and 3 stay at 1.0.
+        TickFrames(map, BlockOwnership.SpreadLagFrames - 1);
+        for (int x = 5; x <= 7; x++)
+        {
+            Assert.True(map.Ownership.TryGet(x, 2, map.TerrainFrame, out _, out float s1));
+            Assert.True(map.Ownership.TryGet(x, 1, map.TerrainFrame, out _, out float s2));
+            Assert.True(map.Ownership.TryGet(x, 0, map.TerrainFrame, out _, out float s3));
+            Assert.True(s1 < 0.9f, $"depth 1 should be fading, got {s1}");
+            Assert.Equal(1f, s2);
+            Assert.Equal(1f, s3);
+        }
+
+        // At FadeDurationFrames, depth 1 settles into real terrain; depth 2 is partway faded;
+        // depth 3 is strictly stronger than depth 2.
+        TickFrames(map, BlockOwnership.FadeDurationFrames - (BlockOwnership.SpreadLagFrames - 1));
+        for (int x = 5; x <= 7; x++)
+        {
+            Assert.False(map.Ownership.TryGet(x, 2, map.TerrainFrame, out _, out _));
+            Assert.True(map.Ownership.TryGet(x, 1, map.TerrainFrame, out _, out float s2));
+            Assert.True(map.Ownership.TryGet(x, 0, map.TerrainFrame, out _, out float s3));
+            Assert.True(s2 < s3, $"depth 2 ({s2}) must fade ahead of depth 3 ({s3})");
+        }
+
+        // SpreadLagFrames later, depth 2 settles while depth 3 still holds ownership.
+        TickFrames(map, BlockOwnership.SpreadLagFrames);
+        for (int x = 5; x <= 7; x++)
+        {
+            Assert.False(map.Ownership.TryGet(x, 1, map.TerrainFrame, out _, out _));
+            Assert.True(map.Ownership.TryGet(x, 0, map.TerrainFrame, out _, out _));
+        }
+
+        // One more SpreadLagFrames and depth 3 settles too.
+        TickFrames(map, BlockOwnership.SpreadLagFrames);
+        Assert.Equal(0, map.Ownership.Count);
+    }
+
+    [Fact]
+    public void Fade_FilledCavity_ShrinksOutsideInToCentre()
+    {
+        var map = new ChunkMap();
+        // 5x5 real stone frame with a 3x3 placed dirt fill inside (x,y in 1..3).
+        for (int x = 0; x <= 4; x++)
+            for (int y = 0; y <= 4; y++)
+            {
+                bool border = x == 0 || x == 4 || y == 0 || y == 4;
+                map.EditorSetCell(x, y, TileState.Solid, border ? TileType.Stone : TileType.Dirt);
+                if (!border) map.Ownership.Stamp(x, y, BlockOwnership.Player1, 0);
+            }
+
+        // After FadeDurationFrames, all 8 outer ring cells settle simultaneously while the
+        // center cell (2, 2) remains owned.
+        TickFrames(map, BlockOwnership.FadeDurationFrames);
+        for (int x = 1; x <= 3; x++)
+            for (int y = 1; y <= 3; y++)
+            {
+                bool owned = map.Ownership.TryGet(x, y, map.TerrainFrame, out _, out _);
+                if (x == 2 && y == 2) Assert.True(owned, "center cell must outlive the outer ring");
+                else                  Assert.False(owned, $"outer ring cell ({x},{y}) should have settled");
+            }
+
+        // SpreadLagFrames later, the center cell settles too.
+        TickFrames(map, BlockOwnership.SpreadLagFrames);
+        Assert.Equal(0, map.Ownership.Count);
+    }
+
+    [Fact]
+    public void Fade_DetachedIsland_HaltsInsteadOfOvertaking()
+    {
+        var map = new ChunkMap();
+        // Real anchor at (0, 0), bridge (1, 0) -> (2, 0) -> (3, 0).
+        map.EditorSetCell(0, 0, TileState.Solid, TileType.Stone);
+        for (int x = 1; x <= 3; x++)
+        {
+            map.EditorSetCell(x, 0, TileState.Solid, TileType.Stone);
+            map.Ownership.Stamp(x, 0, BlockOwnership.Player1, 0);
+        }
+
+        // Advance past SpreadLagFrames so (2, 0) has begun fading behind (1, 0).
+        TickFrames(map, BlockOwnership.SpreadLagFrames + 120);
+        Assert.True(map.Ownership.TryGet(2, 0, map.TerrainFrame, out _, out float s2Before));
+        Assert.True(map.Ownership.TryGet(3, 0, map.TerrainFrame, out _, out float s3Before));
+        Assert.True(s2Before < 1f);
+
+        // Sever the bridge at (1, 0): (2, 0) and (3, 0) are now floating in air with no real
+        // neighbour. Neither should advance further or overtake the other.
+        Assert.True(map.BreakCell(1, 0));
+        TickFrames(map, BlockOwnership.FadeDurationFrames * 2);
+        Assert.True(map.Ownership.TryGet(2, 0, map.TerrainFrame, out _, out float s2After));
+        Assert.True(map.Ownership.TryGet(3, 0, map.TerrainFrame, out _, out float s3After));
+        Assert.Equal(s2Before, s2After);
+        Assert.Equal(s3Before, s3After);
+    }
+
+    [Fact]
+    public void Fade_IsIndependentOfDictionaryInsertionOrder()
+    {
+        ChunkMap RunOrder(bool reverse)
+        {
+            var m = FlatGround();
+            var cells = new List<(int x, int y)>();
+            for (int y = 0; y <= 2; y++)
+                for (int x = 4; x <= 8; x++)
+                    cells.Add((x, y));
+            if (reverse) cells.Reverse();
+            foreach (var (x, y) in cells)
+            {
+                m.EditorSetCell(x, y, TileState.Solid, TileType.Stone);
+                m.Ownership.Stamp(x, y, BlockOwnership.Player1, 0);
+            }
+            TickFrames(m, BlockOwnership.FadeDurationFrames + BlockOwnership.SpreadLagFrames / 2);
+            return m;
+        }
+
+        var a = RunOrder(false);
+        var b = RunOrder(true);
+        Assert.Equal(Claims(a), Claims(b));
+        Assert.Equal(a.ChecksumTerrain(), b.ChecksumTerrain());
+    }
+
+    // ── Region-edge outline flags (ChunkRenderer pure helpers) ──────────────────
+
+    [Fact]
+    public void OutlineFlags_OutlineOnlySameMaterialSameOwnerPerimeter_AndConcaveCorners()
+    {
+        const int L = ChunkRenderer.EdgeLeft, T = ChunkRenderer.EdgeTop,
+                  R = ChunkRenderer.EdgeRight, B = ChunkRenderer.EdgeBottom;
+        var m = new ChunkMap();
+        // 3x3 P1 Stone at (2..4, 2..4), bordered on the right by P1 Dirt (5, 2..4),
+        // below by P2 Stone (2..4, 5), and on the left by Real (unowned) Stone (1, 2..4).
+        for (int x = 2; x <= 4; x++)
+        for (int y = 2; y <= 4; y++)
+        {
+            m.EditorSetCell(x, y, TileState.Solid, TileType.Stone);
+            m.Ownership.Stamp(x, y, BlockOwnership.Player1, 0);
+        }
+        for (int y = 2; y <= 4; y++)
+        {
+            m.EditorSetCell(5, y, TileState.Solid, TileType.Dirt);
+            m.Ownership.Stamp(5, y, BlockOwnership.Player1, 0);
+            m.EditorSetCell(1, y, TileState.Solid, TileType.Stone);   // unowned real terrain
+        }
+        for (int x = 2; x <= 4; x++)
+        {
+            m.EditorSetCell(x, 5, TileState.Solid, TileType.Stone);
+            m.Ownership.Stamp(x, 5, BlockOwnership.Player2, 0);
+        }
+
+        int now = m.TerrainFrame;
+        // Center cell (3, 3): completely interior -> no edges, no concave corners.
+        int centerFlags = ChunkRenderer.OwnershipEdgeFlags(m, 3, 3, TileZLayer.Mid, BlockOwnership.Player1, TileType.Stone, now);
+        Assert.Equal(0, centerFlags);
+        Assert.Equal(0, ChunkRenderer.OwnershipConcaveCorners(m, 3, 3, TileZLayer.Mid, BlockOwnership.Player1, TileType.Stone, centerFlags, now));
+
+        // Perimeter cells of the 3x3 P1 Stone block:
+        // Left against unowned Stone -> EdgeLeft; Top against air -> EdgeTop;
+        // Right against P1 Dirt (different material) -> EdgeRight; Bottom against P2 Stone -> EdgeBottom.
+        Assert.Equal(L | T, ChunkRenderer.OwnershipEdgeFlags(m, 2, 2, TileZLayer.Mid, BlockOwnership.Player1, TileType.Stone, now));
+        Assert.Equal(T,     ChunkRenderer.OwnershipEdgeFlags(m, 3, 2, TileZLayer.Mid, BlockOwnership.Player1, TileType.Stone, now));
+        Assert.Equal(T | R, ChunkRenderer.OwnershipEdgeFlags(m, 4, 2, TileZLayer.Mid, BlockOwnership.Player1, TileType.Stone, now));
+        Assert.Equal(L,     ChunkRenderer.OwnershipEdgeFlags(m, 2, 3, TileZLayer.Mid, BlockOwnership.Player1, TileType.Stone, now));
+        Assert.Equal(R,     ChunkRenderer.OwnershipEdgeFlags(m, 4, 3, TileZLayer.Mid, BlockOwnership.Player1, TileType.Stone, now));
+        Assert.Equal(L | B, ChunkRenderer.OwnershipEdgeFlags(m, 2, 4, TileZLayer.Mid, BlockOwnership.Player1, TileType.Stone, now));
+        Assert.Equal(B,     ChunkRenderer.OwnershipEdgeFlags(m, 3, 4, TileZLayer.Mid, BlockOwnership.Player1, TileType.Stone, now));
+        Assert.Equal(R | B, ChunkRenderer.OwnershipEdgeFlags(m, 4, 4, TileZLayer.Mid, BlockOwnership.Player1, TileType.Stone, now));
+
+        // Adjacent P1 Dirt strip (5, 2..4) gets its own separate outline (Left against P1 Stone).
+        Assert.Equal(L | R, ChunkRenderer.OwnershipEdgeFlags(m, 5, 3, TileZLayer.Mid, BlockOwnership.Player1, TileType.Dirt, now));
+
+        // L-shape at (10, 10), (10, 11), (11, 11) -> (10, 11) has concave TR corner (bit 1 = 2).
+        m.EditorSetCell(10, 10, TileState.Solid, TileType.Stone);
+        m.EditorSetCell(10, 11, TileState.Solid, TileType.Stone);
+        m.EditorSetCell(11, 11, TileState.Solid, TileType.Stone);
+        m.Ownership.Stamp(10, 10, BlockOwnership.Player1, 0);
+        m.Ownership.Stamp(10, 11, BlockOwnership.Player1, 0);
+        m.Ownership.Stamp(11, 11, BlockOwnership.Player1, 0);
+
+        int pivotFlags = ChunkRenderer.OwnershipEdgeFlags(m, 10, 11, TileZLayer.Mid, BlockOwnership.Player1, TileType.Stone, now);
+        Assert.Equal(L | B, pivotFlags);
+        Assert.Equal(1 << 1, ChunkRenderer.OwnershipConcaveCorners(m, 10, 11, TileZLayer.Mid, BlockOwnership.Player1, TileType.Stone, pivotFlags, now));
     }
 
     // ── Break clears; re-placing re-stamps ──────────────────────────────────────
@@ -279,7 +479,7 @@ public class BlockOwnershipTests(ITestOutputHelper output)
     {
         var rows = new List<string>();
         foreach (var kv in map.Ownership.Entries)
-            rows.Add($"{kv.Key.gtx},{kv.Key.gty}:{kv.Value.Owner}@{kv.Value.PlacedFrame}");
+            rows.Add($"{kv.Key.gtx},{kv.Key.gty}:{kv.Value.Owner}@{kv.Value.PlacedFrame}+{kv.Value.FadeFrames}");
         rows.Sort(StringComparer.Ordinal);
         return string.Join(";", rows);
     }
@@ -311,7 +511,7 @@ public class BlockOwnershipTests(ITestOutputHelper output)
         Assert.Equal(liveEnd, Claims(sim.Chunks));
     }
 
-    // The checksum actually sees ownership: same grid, different owner ⇒ different sum.
+    // The checksum actually sees ownership: same grid, different owner or fade ⇒ different sum.
     [Fact]
     public void Checksum_FoldsOwnership()
     {
@@ -319,9 +519,12 @@ public class BlockOwnershipTests(ITestOutputHelper output)
         ulong bare = sim.Checksum();
         sim.Chunks.Ownership.Stamp(2, 3, BlockOwnership.Player1, sim.Chunks.TerrainFrame);
         ulong p1 = sim.Checksum();
+        sim.Chunks.Ownership.Stamp(2, 3, BlockOwnership.Player1, sim.Chunks.TerrainFrame, fadeFrames: 120);
+        ulong p1Faded = sim.Checksum();
         sim.Chunks.Ownership.Stamp(2, 3, BlockOwnership.Player2, sim.Chunks.TerrainFrame);
         ulong p2 = sim.Checksum();
         Assert.NotEqual(bare, p1);
+        Assert.NotEqual(p1, p1Faded);
         Assert.NotEqual(p1, p2);
     }
 }

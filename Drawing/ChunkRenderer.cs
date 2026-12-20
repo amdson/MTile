@@ -20,6 +20,7 @@ public sealed partial class ChunkRenderer
     private RootBlightRenderer  _rootBlight;    // Root-blight doomed-cell art, created on first draw
     private readonly List<Point> _visibleSpikes = new();
     private readonly List<OverlayTile> _rotEdges = new();
+    private readonly List<(Vector2 pos, Vector2 size, Color color)> _ownCornerRects = new();
     // Optional grain atlas for tile fills; null → flat palette fills.
     public TileTextureAtlas Atlas;
     // Optional block-eater heart and crack masks (Drawing/ThornArt.cs).
@@ -90,7 +91,7 @@ public sealed partial class ChunkRenderer
         _blockEater.Draw(chunks, _camera, _graphicsDevice.Viewport, time, _light);
         // Root hairs closing over doomed blocks in blight zones (Drawing/RootBlightRenderer.cs).
         (_rootBlight ??= new RootBlightRenderer(_spriteBatch, _pixel)).Draw(chunks, _camera, _graphicsDevice.Viewport, time);
-        DrawCrystalWave(chunks);
+        DrawCrystalWave(chunks, time);
 
         foreach (var (r, color) in sim.Platforms)
             _spriteBatch.Draw(_pixel, new Rectangle(
@@ -449,43 +450,217 @@ public sealed partial class ChunkRenderer
         _spriteBatch.Draw(_pixel, new Rectangle(r,           b - arm + 1, 1,   arm - 1), c);
     }
 
-    // Placeholder owner colours for the block-ownership ring (P1 cyan, P2 orange).
+    // Owner colours for the block-ownership outline (P1 cyan, P2 orange).
     private static readonly Color OwnerP1 = new(90, 200, 255);
     private static readonly Color OwnerP2 = new(255, 140, 60);
 
-    // Block ownership overlay (Plans/BLOCK_OWNERSHIP_SPIKES.md §1): a hollow ring in the
-    // owner's colour inset inside each owned solid cell, alpha = the claim's strength, so
-    // a wall visibly cools from "yours" to plain terrain over a few minutes. Pure render:
-    // reads the sim's table, writes nothing. Layer z only, in that layer's look.
+    // Subtlety and inset of the region-edge ownership outline. In ink mode the stroke
+    // uses the same hand-wobbled TerrainInk edge/corner sprites inset slightly inside
+    // each tile so it hugs the inside of dark air contours and never collides across a
+    // seam between two adjacent player/material regions.
+    private const float OwnershipOutlineAlpha = 0.72f;
+    private const float OwnershipInsetTexels  = 2.5f;
+    private const int   OwnershipInsetClip    = 2;
+    private const float OwnershipCornerHalfW  = 1.3f;
+
+    // Corner diagonal offsets matching corner indices 0:TL, 1:TR, 2:BR, 3:BL.
+    private static readonly int[] CornerDiagDx = { -1,  1,  1, -1 };
+    private static readonly int[] CornerDiagDy = { -1, -1,  1,  1 };
+
+    private static bool SameOwnershipRegion(ChunkMap chunks, int nx, int ny, TileZLayer z,
+                                            byte owner, TileType type, int now)
+    {
+        if (chunks.GetCellState(nx, ny, z) != TileState.Solid) return false;
+        if (z == TileZLayer.Mid && CellOverlayRenderer.Splitting(chunks, nx, ny)) return false;
+        if (chunks.GetCellType(nx, ny, z) != type) return false;
+        return chunks.Ownership.TryGet(nx, ny, z, now, out byte nOwner, out _) && nOwner == owner;
+    }
+
+    // Edge bits (EdgeLeft/Top/Right/Bottom) of an owned cell's region boundary: set on
+    // every cardinal side that does NOT meet a solid cell of the same material, layer,
+    // and owner. Interior cells of a region return 0 and draw nothing.
+    public static int OwnershipEdgeFlags(ChunkMap chunks, int gtx, int gty, TileZLayer z,
+                                         byte owner, TileType type, int now)
+    {
+        int flags = 0;
+        if (!SameOwnershipRegion(chunks, gtx - 1, gty, z, owner, type, now)) flags |= EdgeLeft;
+        if (!SameOwnershipRegion(chunks, gtx, gty - 1, z, owner, type, now)) flags |= EdgeTop;
+        if (!SameOwnershipRegion(chunks, gtx + 1, gty, z, owner, type, now)) flags |= EdgeRight;
+        if (!SameOwnershipRegion(chunks, gtx, gty + 1, z, owner, type, now)) flags |= EdgeBottom;
+        return flags;
+    }
+
+    // Concave inner-corner bitmask (bit c = 1 << c for 0:TL, 1:TR, 2:BR, 3:BL): set when
+    // both adjacent cardinal neighbours ARE in the same ownership region, but the diagonal
+    // neighbour is NOT, so the inset strokes along the two neighbouring cells need a tiny
+    // corner connector here.
+    public static int OwnershipConcaveCorners(ChunkMap chunks, int gtx, int gty, TileZLayer z,
+                                              byte owner, TileType type, int ownFlags, int now)
+    {
+        int mask = 0;
+        for (int c = 0; c < 4; c++)
+        {
+            if ((ownFlags & SideBit[(c + 3) & 3]) != 0 || (ownFlags & SideBit[c]) != 0) continue;
+            if (!SameOwnershipRegion(chunks, gtx + CornerDiagDx[c], gty + CornerDiagDy[c], z, owner, type, now))
+                mask |= 1 << c;
+        }
+        return mask;
+    }
+
+    // Block ownership overlay: outlines ONLY the perimeter of contiguous same-material
+    // regions placed by a given player, in the player's colour, alpha tracking the cell's
+    // outside-in settling strength. Pure render: reads the sim's table, writes nothing.
     private void DrawOwnership(ChunkMap chunks, TileZLayer layer)
     {
         if (chunks.Ownership.Count == 0) return;
-        var viewport = _graphicsDevice.Viewport;
-        float halfW = viewport.Width / (2f * _camera.Zoom);
-        float halfH = viewport.Height / (2f * _camera.Zoom);
-        float minX = _camera.Position.X - halfW - Chunk.TileSize, maxX = _camera.Position.X + halfW;
-        float minY = _camera.Position.Y - halfH - Chunk.TileSize, maxY = _camera.Position.Y + halfH;
         int now = chunks.TerrainFrame;
+        if (Ink != null) DrawOwnershipInk(chunks, layer, now);
+        else             DrawOwnershipClassic(chunks, layer, now);
+    }
 
-        int inset = Math.Max(1, Chunk.TileSize / 5);
-        int size  = TileDrawSize - 2 * inset;
+    private void DrawOwnershipInk(ChunkMap chunks, TileZLayer layer, int now)
+    {
+        const float T = Chunk.TileSize;
+        const int K = TerrainInk.InkTexels, RK = TerrainInk.CornerInk;
+        const float arcC = TerrainInk.CornerPad + RK;
+        const float arcOffset = (K * 0.5f - RK) * InkScale;
+        const float arcScale  = InkScale * (RK - OwnershipInsetTexels) / RK;
+        const float insetW  = OwnershipInsetTexels * InkScale;
+        const float halfW   = OwnershipCornerHalfW * InkScale;
+        const float strokeW = 2f * halfW;
+        const float vStubH  = insetW - halfW;
+
+        _ownCornerRects.Clear();
+        foreach (var kv in chunks.Ownership.Entries)
+        {
+            var (gtx, gty, z) = kv.Key;
+            if (z != layer) continue;
+            if (gtx < _visMinX || gtx > _visMaxX || gty < _visMinY || gty > _visMaxY) continue;
+            // Solid only: a Sprouting cell already wears its owner's colour via the sprout look.
+            if (chunks.GetCellState(gtx, gty, z) != TileState.Solid) continue;
+            if (z == TileZLayer.Mid && CellOverlayRenderer.Splitting(chunks, gtx, gty)) continue;
+            if (!chunks.Ownership.TryGet(gtx, gty, z, now, out byte owner, out float s)) continue;
+
+            var type = chunks.GetCellType(gtx, gty, z);
+            int ownFlags = OwnershipEdgeFlags(chunks, gtx, gty, z, owner, type, now);
+            int concave  = OwnershipConcaveCorners(chunks, gtx, gty, z, owner, type, ownFlags, now);
+            if (ownFlags == 0 && concave == 0) continue;
+
+            var col = TerrainLayerLook.Mark(owner == BlockOwnership.Player2 ? OwnerP2 : OwnerP1, z)
+                    * (s * OwnershipOutlineAlpha);
+
+            if (ownFlags != 0)
+            {
+                int airFlags;
+                if (z == TileZLayer.Mid)
+                {
+                    airFlags = 0;
+                    if (!_light.IsSolid(gtx - 1, gty)) airFlags |= EdgeLeft;
+                    if (!_light.IsSolid(gtx, gty - 1)) airFlags |= EdgeTop;
+                    if (!_light.IsSolid(gtx + 1, gty)) airFlags |= EdgeRight;
+                    if (!_light.IsSolid(gtx, gty + 1)) airFlags |= EdgeBottom;
+                    if (chunks.Charge.IsCharged(gtx, gty)) airFlags |= TileCharged;
+                }
+                else
+                {
+                    airFlags = LayerEdgeFlags(_light, gtx, gty, z);
+                }
+
+                uint h = z == TileZLayer.Mid ? TerrainInk.Hash(gtx, gty, 0x51EDu) : LayerHash(gtx, gty, z);
+                var centre = new Vector2(gtx * T + T * 0.5f, gty * T + T * 0.5f);
+
+                for (int side = 0; side < 4; side++)
+                {
+                    if ((ownFlags & SideBit[side]) == 0) continue;
+                    int c0 = side, c1 = (side + 1) & 3;
+                    bool roundS  = Rounded(airFlags, c0);
+                    bool roundE  = Rounded(airFlags, c1);
+                    bool squareS = !roundS && (ownFlags & SideBit[(side + 3) & 3]) != 0;
+                    bool squareE = !roundE && (ownFlags & SideBit[(side + 1) & 3]) != 0;
+                    int clipS = roundS ? RK : (squareS ? OwnershipInsetClip : 0);
+                    int clipE = roundE ? RK : (squareE ? OwnershipInsetClip : 0);
+
+                    var es = TerrainInk.Edge((int)((h >> (8 + 2 * side)) & 3));
+                    es.X += clipS; es.Width -= clipS + clipE;
+                    _spriteBatch.Draw(Ink.Texture, centre, es, col, side * MathHelper.PiOver2,
+                        new Vector2(K * 0.5f - clipS, TerrainInk.EdgeRow + K * 0.5f - OwnershipInsetTexels),
+                        InkScale, SpriteEffects.None, 0f);
+                }
+
+                for (int c = 0; c < 4; c++)
+                {
+                    if (!Rounded(airFlags, c)) continue;
+                    var arcPos = new Vector2(centre.X + CornerDiagDx[c] * arcOffset,
+                                             centre.Y + CornerDiagDy[c] * arcOffset);
+                    _spriteBatch.Draw(Ink.Texture, arcPos, TerrainInk.Corner((int)((h >> (20 + c)) & 1)), col,
+                        c * MathHelper.PiOver2, new Vector2(arcC, arcC), arcScale, SpriteEffects.None, 0f);
+                }
+            }
+
+            if (concave != 0)
+            {
+                float wx = gtx * T, wy = gty * T;
+                for (int c = 0; c < 4; c++)
+                {
+                    if ((concave & (1 << c)) == 0) continue;
+                    bool right = c == 1 || c == 2;
+                    bool bot   = c == 2 || c == 3;
+                    float hx = right ? wx + T - insetW - halfW : wx;
+                    float hy = bot   ? wy + T - insetW - halfW : wy + insetW - halfW;
+                    _ownCornerRects.Add((new Vector2(hx, hy), new Vector2(insetW + halfW, strokeW), col));
+                    if (vStubH > 0f)
+                    {
+                        float vx = right ? wx + T - insetW - halfW : wx + insetW - halfW;
+                        float vy = bot   ? wy + T - insetW + halfW : wy;
+                        _ownCornerRects.Add((new Vector2(vx, vy), new Vector2(strokeW, vStubH), col));
+                    }
+                }
+            }
+        }
+
+        // Flush concave corner connectors in one batch on `_pixel` so the ink loop stays on one texture.
+        for (int i = 0; i < _ownCornerRects.Count; i++)
+        {
+            var (pos, size, col) = _ownCornerRects[i];
+            _spriteBatch.Draw(_pixel, pos, null, col, 0f, Vector2.Zero, size, SpriteEffects.None, 0f);
+        }
+    }
+
+    private void DrawOwnershipClassic(ChunkMap chunks, TileZLayer layer, int now)
+    {
+        int size = TileDrawSize;
         if (size < 3) return;
         foreach (var kv in chunks.Ownership.Entries)
         {
             var (gtx, gty, z) = kv.Key;
             if (z != layer) continue;
-            float x = gtx * Chunk.TileSize, y = gty * Chunk.TileSize;
-            if (x < minX || x > maxX || y < minY || y > maxY) continue;
-            // Solid only: a Sprouting cell already wears its owner's colour via the sprout look.
+            if (gtx < _visMinX || gtx > _visMaxX || gty < _visMinY || gty > _visMaxY) continue;
             if (chunks.GetCellState(gtx, gty, z) != TileState.Solid) continue;
             if (z == TileZLayer.Mid && CellOverlayRenderer.Splitting(chunks, gtx, gty)) continue;
             if (!chunks.Ownership.TryGet(gtx, gty, z, now, out byte owner, out float s)) continue;
-            var c = TerrainLayerLook.Mark(owner == BlockOwnership.Player2 ? OwnerP2 : OwnerP1, z) * s;
-            int left = (int)x + inset, top = (int)y + inset;
-            _spriteBatch.Draw(_pixel, new Rectangle(left,            top,            size, 1),    c);
-            _spriteBatch.Draw(_pixel, new Rectangle(left,            top + size - 1, size, 1),    c);
-            _spriteBatch.Draw(_pixel, new Rectangle(left,            top + 1,        1,    size - 2), c);
-            _spriteBatch.Draw(_pixel, new Rectangle(left + size - 1, top + 1,        1,    size - 2), c);
+
+            var type = chunks.GetCellType(gtx, gty, z);
+            int ownFlags = OwnershipEdgeFlags(chunks, gtx, gty, z, owner, type, now);
+            int concave  = OwnershipConcaveCorners(chunks, gtx, gty, z, owner, type, ownFlags, now);
+            if (ownFlags == 0 && concave == 0) continue;
+
+            var c = TerrainLayerLook.Mark(owner == BlockOwnership.Player2 ? OwnerP2 : OwnerP1, z)
+                  * (s * OwnershipOutlineAlpha);
+            int left = gtx * Chunk.TileSize, top = gty * Chunk.TileSize;
+            bool hasTop = (ownFlags & EdgeTop) != 0, hasBot = (ownFlags & EdgeBottom) != 0;
+            if (hasTop) _spriteBatch.Draw(_pixel, new Rectangle(left, top, size, 1), c);
+            if (hasBot) _spriteBatch.Draw(_pixel, new Rectangle(left, top + size - 1, size, 1), c);
+            int vy = top + (hasTop ? 1 : 0);
+            int vh = size - (hasTop ? 1 : 0) - (hasBot ? 1 : 0);
+            if (vh > 0)
+            {
+                if ((ownFlags & EdgeLeft)  != 0) _spriteBatch.Draw(_pixel, new Rectangle(left, vy, 1, vh), c);
+                if ((ownFlags & EdgeRight) != 0) _spriteBatch.Draw(_pixel, new Rectangle(left + size - 1, vy, 1, vh), c);
+            }
+            if ((concave & 1) != 0) _spriteBatch.Draw(_pixel, new Rectangle(left, top, 1, 1), c);
+            if ((concave & 2) != 0) _spriteBatch.Draw(_pixel, new Rectangle(left + size - 1, top, 1, 1), c);
+            if ((concave & 4) != 0) _spriteBatch.Draw(_pixel, new Rectangle(left + size - 1, top + size - 1, 1, 1), c);
+            if ((concave & 8) != 0) _spriteBatch.Draw(_pixel, new Rectangle(left, top + size - 1, 1, 1), c);
         }
     }
 
@@ -531,33 +706,48 @@ public sealed partial class ChunkRenderer
     // Each seeded crystal is a shard standing on its substrate face (the ground, or the
     // crystal that seeded it), drawn with the SAME length curve the contact system tests
     // (CrystalWave.LengthAt), so what you see is what pushes and what bites:
-    //   seed  — a small pale shard (roots sit here for the whole warning);
-    //   flash — blinks white while growing to full length (forming: pushes, no damage);
-    //   grown — full length, bright, the side's colour mixed into ice; fades out over
-    //           its last third, then vanishes. Pending and broken crystals draw nothing.
+    //   pending — faint crystal-ice slot with breathing corner brackets (same look as a
+    //             pending block sprout) so manual RMB / Shift+RMB spike strokes read just
+    //             like placing normal blocks until the crystal wave ripples through them;
+    //   seed    — a small pale shard (roots sit here for the whole warning);
+    //   flash   — blinks white while growing to full length (forming: pushes, no damage);
+    //   grown   — full length, bright, the side's colour mixed into ice; fades out over
+    //             its last third, then vanishes. Broken crystals draw nothing.
     private static readonly Color CrystalIce = new(190, 235, 255);
 
-    private void DrawCrystalWave(ChunkMap chunks)
+    private void DrawCrystalWave(ChunkMap chunks, float time)
     {
         if (chunks.Crystals.Count == 0) return;
         var viewport = _graphicsDevice.Viewport;
         float halfW = viewport.Width  / (2f * _camera.Zoom) + 2 * Chunk.TileSize;
         float halfH = viewport.Height / (2f * _camera.Zoom) + 2 * Chunk.TileSize;
         int now = chunks.TerrainFrame;
+        int bracket = Math.Max(2, Chunk.TileSize / 3);
         foreach (var (cell, c) in chunks.Crystals.Entries)
         {
-            if (c.Pending || c.Broken) continue;
+            if (c.Broken) continue;
             var (gtx, gty) = cell;
             float left = gtx * Chunk.TileSize, top = gty * Chunk.TileSize;
             if (MathF.Abs(left - _camera.Position.X) > halfW || MathF.Abs(top - _camera.Position.Y) > halfH)
                 continue;
+
+            var side = Color.Lerp(CrystalIce, TilePalette.SpikeColor(c.Side.Team), 0.35f);
+            if (c.Pending)
+            {
+                float wave = 0.5f + 0.5f * MathF.Sin(
+                    time * GhostPulseHz * MathHelper.TwoPi + (gtx + gty) * GhostPhasePerCell);
+                float a = MathHelper.Lerp(GhostAlphaLo, GhostAlphaHi, wave);
+                _spriteBatch.Draw(_pixel, new Rectangle((int)left, (int)top, TileDrawSize, TileDrawSize),
+                    side * GhostFillAlpha);
+                Brackets((int)left, (int)top, TileDrawSize, bracket, side * a);
+                continue;
+            }
 
             var life = c.Lifecycle;
             int elapsed = now - c.SeededFrame;
             var phase = life.PhaseAt(elapsed);
             if (phase == CrystalPhase.Gone) continue;
             float length = CrystalWave.LengthAt(in life, elapsed);
-            var side = Color.Lerp(CrystalIce, TilePalette.SpikeColor(c.Side.Team), 0.35f);
             Color color;
             float halfWidth = CrystalWave.HalfWidth;
             if (phase == CrystalPhase.Seed)

@@ -15,10 +15,10 @@ public class PlantBlockEaterTests
     private const float Dt = 1f / 60f;
     private const byte P1 = BlockOwnership.Player1, P2 = BlockOwnership.Player2;
 
-    private static void Solid(ChunkMap m, int gtx, int gty, TileType type, byte owner, int placedFrame = 0)
+    private static void Solid(ChunkMap m, int gtx, int gty, TileType type, byte owner, int placedFrame = 0, int fadeFrames = 0)
     {
         m.EditorSetCell(gtx, gty, TileState.Solid, type);
-        if (owner != BlockOwnership.None) m.Ownership.Stamp(gtx, gty, owner, placedFrame);
+        if (owner != BlockOwnership.None) m.Ownership.Stamp(gtx, gty, owner, placedFrame, fadeFrames);
     }
 
     private static void Tick(ChunkMap m, int frames)
@@ -233,9 +233,11 @@ public class PlantBlockEaterTests
     public void OwnershipLapse_KillsTheInfectionOnThatCell_BlockSurvives()
     {
         var m = new ChunkMap();
-        // A claim ~10 frames from fading below MinStrength (age 11959 frames).
-        Solid(m, 0, 0, TileType.Stone, P2, placedFrame: -11950);
-        Solid(m, 1, 0, TileType.Stone, P2, placedFrame: 0);
+        // Natural stone at (-1, 0) feeds outside-in settling into (0, 0), which is 10 frames
+        // from finishing its fade into real terrain.
+        Solid(m, -1, 0, TileType.Stone, BlockOwnership.None);
+        Solid(m,  0, 0, TileType.Stone, P2, fadeFrames: BlockOwnership.FadeDurationFrames - 10);
+        Solid(m,  1, 0, TileType.Stone, P2);
         Assert.True(m.TryPlantBlockEater(0, 0, P1));
         Tick(m, 20);
         Assert.False(m.BlockEater.Has(0, 0));

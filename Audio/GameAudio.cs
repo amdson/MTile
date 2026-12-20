@@ -351,7 +351,8 @@ public sealed class GameAudio
         TntChargeAndRelease(p, index);
         BuildLoops(p, index);
         PeelTension(p, index);
-        HitConnect(p, index);
+        HitConnect(sim, p, index);
+        SpikeHurt(sim, p, index);
         ArmorHit(p, index);
         CrushDamage(p, index);
         Throw(p, index);
@@ -527,12 +528,14 @@ public sealed class GameAudio
 
     // CombatState already stamps the frame of the last hit and its impulse, so the sound
     // needs no event: the stamp IS the identity. Louder hits are louder and lower.
-    private void HitConnect(PlayerCharacter p, int index)
+    private void HitConnect(Simulation sim, PlayerCharacter p, int index)
     {
         var c = p.Combat;
         if (c == null || c.LastHitFrame <= 0) return;
         // RegisterThrown routes through OnHitRegistered; Throw() below owns its sound.
         if (c.LastThrowFrame == c.LastHitFrame) return;
+        // Ground/wall spike contact owns its distinct hurt noise in SpikeHurt() below.
+        if (sim != null && sim.SpikeLastHitFrame(p.Id) == c.LastHitFrame) return;
         int age = p.Frame - c.LastHitFrame;
         if (age < 0 || age > StampWindowFrames) return;
 
@@ -563,6 +566,34 @@ public sealed class GameAudio
         }
 
         _mixer.Fire(new SoundId(SoundKind.HitConnect, index, c.LastHitFrame),
+                    simFrame: c.LastHitFrame,
+                    gain:     gain,
+                    pitch:    pitch,
+                    pos:      p.Body.Position);
+    }
+
+    // Ground/wall spike damage contact: SpikeContactSystem stamps the exact frame in its
+    // snapshotted cooldown table, and Combat.LastHitFrame matches only when the hit actually
+    // landed (not parried, invulnerable, or superarmored). Rollback-safe via the same frame stamp.
+    private void SpikeHurt(Simulation sim, PlayerCharacter p, int index)
+    {
+        var c = p.Combat;
+        if (sim == null || c == null || c.LastHitFrame <= 0) return;
+        if (sim.SpikeLastHitFrame(p.Id) != c.LastHitFrame) return;
+        int age = p.Frame - c.LastHitFrame;
+        if (age < 0 || age > StampWindowFrames) return;
+
+        float t     = MathF.Min(c.LastHitImpulse / 675f, 1f);
+        float gain  = 0.84f + 0.16f * t;
+        float pitch = 0.02f - 0.08f * t + Jitter(c.LastHitFrame * 11 + index * 17);
+
+        if (c.LastBlockFrame == c.LastHitFrame)
+        {
+            gain *= c.LastBlockLeak;
+            if (gain < 0.08f) return;
+        }
+
+        _mixer.Fire(new SoundId(SoundKind.SpikeHurt, index, c.LastHitFrame),
                     simFrame: c.LastHitFrame,
                     gain:     gain,
                     pitch:    pitch,
