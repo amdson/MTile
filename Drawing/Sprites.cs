@@ -262,36 +262,6 @@ public static class Sprites
         return sprite;
     }
 
-    // Warlord: the duelist boss. A heavy octagonal shell over a second plate, two
-    // forward-raked horns off the crown, and a single slit eye that pulses. The
-    // silhouette has to say *big and coming for you* — unlike the Bastion it has no
-    // struts, because nothing about it is bolted down.
-    public static AnimatedSprite Warlord(float radius)
-    {
-        var shell = new Color(150, 60, 50);
-        var plate = new Color(90, 35, 35);
-        var horn  = new Color(240, 225, 200);
-        var eye   = new Color(255, 200, 80);
-
-        Pose Frame(float glow) => new Pose()
-            .Ring(Vector2.Zero, radius,         shell, 8, 2.5f)
-            .Ring(Vector2.Zero, radius * 0.62f, plate, 8, 1.5f)
-            // Horns: from the upper shell, raked up and out.
-            .Line(new Vector2(-radius * 0.55f, -radius * 0.75f), new Vector2(-radius * 0.95f, -radius * 1.35f), horn, 2f)
-            .Line(new Vector2( radius * 0.55f, -radius * 0.75f), new Vector2( radius * 0.95f, -radius * 1.35f), horn, 2f)
-            // Slit eye: a short horizontal bar that brightens on the pulse.
-            .Line(new Vector2(-radius * 0.3f, -radius * 0.15f), new Vector2(radius * 0.3f, -radius * 0.15f),
-                  Color.Lerp(eye, Color.White, glow), 2f + glow);
-
-        var anim = new SpriteAnimation(
-            new[] { Frame(0f), Frame(0.35f), Frame(0.7f), Frame(0.35f) },
-            frameDuration: 0.2f, loop: true);
-
-        var sprite = new AnimatedSprite();
-        sprite.Play(anim);
-        return sprite;
-    }
-
     // Prism: the ray boss, drawn as a player-proportioned stick figure — head at the
     // player's head height, feet on the floor, a lens diamond at the chest. One
     // SpriteAnimation per (pose, facing); PrismEnemy.SyncSprite picks the pose from its

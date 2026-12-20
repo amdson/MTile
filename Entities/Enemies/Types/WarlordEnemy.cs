@@ -313,8 +313,11 @@ internal static class WarlordHits
 public class WarlordCleaveAction : EnemyActionState
 {
     protected virtual float   Windup        => 0.42f;
-    protected virtual float   Hit1Active    => 0.10f;
-    protected virtual float   Gap           => 0.36f;   // hit-1 start → hit-2 start
+    // Public so the render-side figure (WarlordSprite.PoseFor) can split the active
+    // phase into hit 1 / the gap / hit 2 the same way Update does.
+    public const float DefaultHit1Active = 0.10f, DefaultGap = 0.36f;
+    protected virtual float   Hit1Active    => DefaultHit1Active;
+    protected virtual float   Gap           => DefaultGap;   // hit-1 start → hit-2 start
     protected virtual float   Hit2Active    => 0.12f;
     protected virtual float   Recovery      => 0.75f;
 
@@ -556,7 +559,9 @@ public class WarlordLeapAction : EnemyActionState
     protected virtual float   Windup         => 0.50f;
     protected virtual float   MaxAir         => 1.60f;
     protected virtual float   MinAir         => 0.15f;
-    protected virtual float   Slam           => 0.15f;
+    // Public so WarlordSprite.PoseFor can find the slam inside the active phase.
+    public const float DefaultSlam = 0.15f;
+    protected virtual float   Slam           => DefaultSlam;
     protected virtual float   Recovery       => 0.65f;
 
     protected virtual float   FlightTime     => 0.60f;
@@ -947,7 +952,21 @@ public sealed class WarlordEnemy : EnemyEntity
         Armor              = 2f;
         Body.FrictionScale = 0.12f;
         Color              = CalmColor;
-        Sprite             = Sprites.Warlord(Radius);
+        Sprite             = new WarlordSprite(Radius);
+    }
+
+    // Render-only: copies the boss's state onto its code-built figure (WarlordSprite.PoseFor).
+    public override void SyncSprite()
+    {
+        if (Sprite is not WarlordSprite s) { base.SyncSprite(); return; }
+        s.Position = Body.Position;
+        int action = CurrentActionIndex;
+        int facing = action >= 0 ? CurrentActionVars.LockedFacing : Facing;
+        if (facing == 0) facing = s.State.Facing;
+        bool airborne = action < 0 && CurrentMovement is WarlordAirborneState;
+        var pose = WarlordSprite.PoseFor(action, in CurrentActionVars, airborne, Exhausted,
+                                         Body.Velocity, s.State.Time, out float progress);
+        s.Sync(pose, progress, facing, Enraged, Body.Velocity.X);
     }
 
     public override void Update(float dt, PlayerCharacter player, HitboxWorld hitboxes, IEntitySpawner spawner)
