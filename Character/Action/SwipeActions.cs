@@ -210,19 +210,19 @@ public class UpSwipeAction : SwipeStrikeAction
                    MovementConfig.Current.StabLaunchDecay, KnockbackHint, SwipeColor, sweetSpot: false);
     }
 
-    // The explosive snap reuses the hammer's twin-plunge + shock-crescent sheet turned
-    // upside down: two ribbons rising into a crescent at the top of the box.
-    public const string UpEffect = AirHammerAction.HammerEffect;
-    private const float FxSeconds = 10f / 60f;
+    // The explosive snap: a blast of force rising off the fists. Sheets authored blasting
+    // toward -Y, pivot at the fists' release point just above the body centre. Alternates
+    // in vfx.json: swipe_up_b (bow-wave dome + ground ring), swipe_up_c (clap starburst).
+    public const string UpEffect = "swipe_up_a";
+    private const float FxSeconds = 18f / 60f;
     public override string SwingEffect => UpEffect;
 
     public override void Telegraph(TelegraphList t, PhysicsBody body, in ActionVars vars)
     {
         if (!SwingFxProgress(vars.TimeInState, HitStart, FxSeconds, out float progress)) return;
         int facing = vars.Facing == 0 ? 1 : vars.Facing;
-        var pos = body.Position + new Vector2(facing * ForwardOffset, -TopOffset * 0.85f);
-        // Rotated π, so mirror for the RIGHT-facing case to keep the crescent's lean forward.
-        t.Sprite(UpEffect, null, progress, pos, MathF.PI, Color.White, mirror: facing > 0);
+        var pos = body.Position + new Vector2(facing * ForwardOffset, -PlayerCharacter.Radius * 0.85f);
+        t.Sprite(UpEffect, null, progress, pos, 0f, Color.White, mirror: facing < 0);
     }
 }
 
@@ -316,10 +316,12 @@ public class BackSwipeAction : SwipeStrikeAction
                    SwipeColor, sweetSpot: false);
     }
 
-    // The snap reads as the burst's directional explosive fan, pivoted just out from the
-    // body along the strike.
-    public const string BackEffect = "burst_wave";
-    private const float FxSeconds = 12f / 60f;
+    // The snap: a dense core burst hugging the fists (the sweet spot) with a shock front
+    // running out to full range. Sheets authored blasting toward +X, pivot at the fists.
+    // Alternates in vfx.json: swipe_back_a (sonic-boom rings), swipe_back_c (spin-whip),
+    // swipe_blast (plain bowed shock front).
+    public const string BackEffect = "swipe_back_b";
+    private const float FxSeconds = 18f / 60f;
     public override string SwingEffect => BackEffect;
 
     public override void Telegraph(TelegraphList t, PhysicsBody body, in ActionVars vars)
@@ -329,6 +331,6 @@ public class BackSwipeAction : SwipeStrikeAction
         var   aim   = vars.StabDir;
         bool  flipX = aim.X < 0f;   // BurstAction's convention: mirror instead of rotating past ±90°
         float rot   = flipX ? MathF.Atan2(-aim.Y, -aim.X) : MathF.Atan2(aim.Y, aim.X);
-        t.Sprite(BackEffect, null, progress, body.Position + aim * PlayerCharacter.Radius, rot, Color.White, mirror: flipX);
+        t.Sprite(BackEffect, null, progress, body.Position + aim * (PlayerCharacter.Radius * 0.5f), rot, Color.White, mirror: flipX);
     }
 }

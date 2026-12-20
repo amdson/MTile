@@ -61,6 +61,7 @@ public static class SoundManifest
         ("sweet_spot_ping", 1),
         ("swing", 5),
         ("swing_heavy", 4),
+        ("swipe_thrump", 3),
         ("terrain_strike", 4),
         ("thorn_crumble", 4),
         ("thorn_grow", 4),

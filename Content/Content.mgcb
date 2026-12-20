@@ -689,6 +689,24 @@
 /processorParam:Quality=Best
 /build:../Assets/Sounds/swing_heavy_04.ogg;Sounds/swing_heavy_04.xnb
 
+#begin ../Assets/Sounds/swipe_thrump_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/swipe_thrump_01.ogg;Sounds/swipe_thrump_01.xnb
+
+#begin ../Assets/Sounds/swipe_thrump_02.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/swipe_thrump_02.ogg;Sounds/swipe_thrump_02.xnb
+
+#begin ../Assets/Sounds/swipe_thrump_03.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/swipe_thrump_03.ogg;Sounds/swipe_thrump_03.xnb
+
 #begin ../Assets/Sounds/terrain_strike_01.ogg
 /importer:OggImporter
 /processor:SoundEffectProcessor

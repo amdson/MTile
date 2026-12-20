@@ -1,0 +1,285 @@
+{
+ "frames": [
+  {
+   "filename": "fx_swipe_up_c 0",
+   "frame": {
+    "x": 2,
+    "y": 2,
+    "w": 142,
+    "h": 88
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 73,
+    "y": 151,
+    "w": 142,
+    "h": 88
+   },
+   "sourceSize": {
+    "w": 288,
+    "h": 304
+   },
+   "duration": 17
+  },
+  {
+   "filename": "fx_swipe_up_c 1",
+   "frame": {
+    "x": 146,
+    "y": 2,
+    "w": 168,
+    "h": 182
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 58,
+    "y": 58,
+    "w": 168,
+    "h": 182
+   },
+   "sourceSize": {
+    "w": 288,
+    "h": 304
+   },
+   "duration": 17
+  },
+  {
+   "filename": "fx_swipe_up_c 2",
+   "frame": {
+    "x": 316,
+    "y": 2,
+    "w": 240,
+    "h": 200
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 24,
+    "y": 38,
+    "w": 240,
+    "h": 200
+   },
+   "sourceSize": {
+    "w": 288,
+    "h": 304
+   },
+   "duration": 33
+  },
+  {
+   "filename": "fx_swipe_up_c 3",
+   "frame": {
+    "x": 558,
+    "y": 2,
+    "w": 264,
+    "h": 179
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 12,
+    "y": 29,
+    "w": 264,
+    "h": 179
+   },
+   "sourceSize": {
+    "w": 288,
+    "h": 304
+   },
+   "duration": 33
+  },
+  {
+   "filename": "fx_swipe_up_c 4",
+   "frame": {
+    "x": 824,
+    "y": 2,
+    "w": 252,
+    "h": 165
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 18,
+    "y": 23,
+    "w": 252,
+    "h": 165
+   },
+   "sourceSize": {
+    "w": 288,
+    "h": 304
+   },
+   "duration": 33
+  },
+  {
+   "filename": "fx_swipe_up_c 5",
+   "frame": {
+    "x": 1078,
+    "y": 2,
+    "w": 254,
+    "h": 161
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 17,
+    "y": 20,
+    "w": 254,
+    "h": 161
+   },
+   "sourceSize": {
+    "w": 288,
+    "h": 304
+   },
+   "duration": 33
+  },
+  {
+   "filename": "fx_swipe_up_c 6",
+   "frame": {
+    "x": 1334,
+    "y": 2,
+    "w": 258,
+    "h": 115
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 15,
+    "y": 19,
+    "w": 258,
+    "h": 115
+   },
+   "sourceSize": {
+    "w": 288,
+    "h": 304
+   },
+   "duration": 33
+  },
+  {
+   "filename": "fx_swipe_up_c 7",
+   "frame": {
+    "x": 1594,
+    "y": 2,
+    "w": 262,
+    "h": 98
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 13,
+    "y": 26,
+    "w": 262,
+    "h": 98
+   },
+   "sourceSize": {
+    "w": 288,
+    "h": 304
+   },
+   "duration": 33
+  },
+  {
+   "filename": "fx_swipe_up_c 8",
+   "frame": {
+    "x": 1858,
+    "y": 2,
+    "w": 274,
+    "h": 100
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 7,
+    "y": 15,
+    "w": 274,
+    "h": 100
+   },
+   "sourceSize": {
+    "w": 288,
+    "h": 304
+   },
+   "duration": 33
+  },
+  {
+   "filename": "fx_swipe_up_c 9",
+   "frame": {
+    "x": 2134,
+    "y": 2,
+    "w": 276,
+    "h": 97
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 6,
+    "y": 9,
+    "w": 276,
+    "h": 97
+   },
+   "sourceSize": {
+    "w": 288,
+    "h": 304
+   },
+   "duration": 33
+  },
+  {
+   "filename": "fx_swipe_up_c 10",
+   "frame": {
+    "x": 2412,
+    "y": 2,
+    "w": 278,
+    "h": 94
+   },
+   "rotated": false,
+   "trimmed": true,
+   "spriteSourceSize": {
+    "x": 5,
+    "y": 8,
+    "w": 278,
+    "h": 94
+   },
+   "sourceSize": {
+    "w": 288,
+    "h": 304
+   },
+   "duration": 50
+  }
+ ],
+ "meta": {
+  "app": "scripts/build-swipe-fx-explore.py",
+  "image": "fx_swipe_up_c.png",
+  "format": "RGBA8888",
+  "size": {
+   "w": 2692,
+   "h": 204
+  },
+  "scale": "1",
+  "frameTags": [
+   {
+    "name": "fx_swipe_up_c",
+    "from": 0,
+    "to": 10,
+    "direction": "forward"
+   }
+  ],
+  "slices": [
+   {
+    "name": "pivot",
+    "color": "#0000ffff",
+    "keys": [
+     {
+      "frame": 0,
+      "bounds": {
+       "x": 144,
+       "y": 208,
+       "w": 1,
+       "h": 1
+      },
+      "pivot": {
+       "x": 0,
+       "y": 0
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

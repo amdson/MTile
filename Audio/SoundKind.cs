@@ -46,6 +46,7 @@ public enum SoundKind
     AirHammer,
     DashSlash,
     WhipKick,
+    SwipeThrump,  // UpSwipe / BackSwipe: the two-fist blast of force
 
     Dash,           // DashState entry
     TerrainStrike,  // PresentationKind.TerrainStrike — an attack hit terrain
@@ -151,7 +152,7 @@ public static class SoundKinds
         SoundKind.ClankMetal => SoundKind.GuardParry,
         SoundKind.ClankBlast => SoundKind.ChargedBlast,
         SoundKind.ClodBurst  => SoundKind.ChargedBlast,
-        SoundKind.SwingHeavy or SoundKind.Stab or SoundKind.AirHammer or SoundKind.DashSlash or SoundKind.WhipKick => SoundKind.Swing,
+        SoundKind.SwingHeavy or SoundKind.Stab or SoundKind.AirHammer or SoundKind.DashSlash or SoundKind.WhipKick or SoundKind.SwipeThrump => SoundKind.Swing,
         SoundKind.GuardRetaliate => SoundKind.SwingHeavy,
         SoundKind.Pulse          => SoundKind.Eruption,
         SoundKind.Burst          => SoundKind.ChargedBlast,
