@@ -22,8 +22,10 @@ namespace MTile;
 // A hit evicts the action (RecoveryAction's flinch bid), so DoorEntered is never set and
 // nothing fires. A null destination is a sealed door: drawn boarded up, never offers entry.
 //
-// Drawn render-side by Drawing/DoorRenderer.cs (a dark opening in a block-look
-// frame of plank or dirt tiles; render-only); the door declares no telegraph. No floating label unless ShowLabel.
+// Looks: a doorway built out of blocks. BuildFrame puts a one-block rectangular frame of
+// background-layer (non-colliding, inert) Doorframe masonry round the opening;
+// Drawing/DoorRenderer.cs fills the opening dark. A sealed door is walled up with the same
+// blocks; the door declares no telegraph. No floating label unless ShowLabel.
 //
 // TutorialData use: Cell = top-left tile; Size = w x h tiles; Text = destination stage;
 // B1 = show the floating destination label (opt-in, default off); I1 = times fired.
@@ -107,6 +109,35 @@ public sealed class StagePortal : TutorialGateProp
     // so every visit puts the door on the same cell. A door under the spawn is harmless:
     // entry needs a deliberate Up press. Call right after constructing the Simulation,
     // before the first Step (and before moving the player into an arrival door).
+    // ── The block doorway ──────────────────────────────────────────────────────
+    // Spawn a door and build its frame. Call while setting a stage up (Populate / PlaceReturn).
+    public static StagePortal Place(Simulation sim, int gtx, int gty, string destination)
+    {
+        var portal = Create(gtx, gty, destination);
+        portal.BuildFrame(sim.Chunks);
+        sim.SpawnEntity(portal);
+        return portal;
+    }
+
+    // A one-block frame (left, right, top, corners included) of background-layer Doorframe
+    // blocks round the opening; a sealed door's opening is filled too. Background blocks
+    // never collide and Doorframe neither drags nor offers a cling, so the player walks in
+    // front untouched. Only empty background cells in loaded chunks are written.
+    public void BuildFrame(ChunkMap chunks)
+    {
+        if (chunks == null) return;
+        for (int x = Cell.X - 1; x <= Cell.X + Size.X; x++)
+            for (int y = Cell.Y - 1; y < Cell.Y + Size.Y; y++)
+            {
+                bool opening = x >= Cell.X && x < Cell.X + Size.X && y >= Cell.Y;
+                if (opening && !Sealed) continue;
+                var chunk = new Point((int)MathF.Floor((float)x / Chunk.Size), (int)MathF.Floor((float)y / Chunk.Size));
+                if (!chunks.TryGet(chunk, out _)) continue;
+                if (chunks.GetCellState(x, y, TileZLayer.Background) != TileState.Empty) continue;
+                chunks.EditorSetCell(x, y, TileState.Solid, TileType.Doorframe, TileZLayer.Background);
+            }
+    }
+
     public static StagePortal PlaceReturn(Simulation sim, string destination)
     {
         var chunks = sim.Chunks;
@@ -119,9 +150,7 @@ public sealed class StagePortal : TutorialGateProp
             if (TryDoorOnGround(chunks, sx + d, sy, out cell)) { found = true; break; }
         if (!found && !TryDoorOnGround(chunks, sx, sy, out cell))
             cell = new Point(sx - DoorWidth / 2, sy - DoorHeight + 2);
-        var portal = Create(cell.X, cell.Y, destination);
-        sim.SpawnEntity(portal);
-        return portal;
+        return Place(sim, cell.X, cell.Y, destination);
     }
 
     private static readonly int[] ReturnOffsets = { -5, 5, -6, 6, -4, 4, -7, 7, -8, 8 };

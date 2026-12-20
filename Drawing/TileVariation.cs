@@ -103,6 +103,7 @@ public static class TileVariation
         TileType.Obsidian    => 0.60f,
         TileType.Magma       => 0.50f,
         TileType.Glowstone   => 0.35f,
+        TileType.Doorframe   => 0.75f,
         // Spikes are tinted by owning team; that read has to stay exact.
         _                    => 0f,
     };

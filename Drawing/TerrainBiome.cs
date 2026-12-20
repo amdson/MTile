@@ -170,6 +170,7 @@ public sealed class BiomeSkin
         TileType.Leaves      => 5,
         TileType.Planks      => 6,
         TileType.Cobblestone => 7,
+        TileType.Doorframe   => 7,   // the cobblestone texture
         TileType.Mud         => 8,
         TileType.Gravel      => 9,
         TileType.Brick       => 10,

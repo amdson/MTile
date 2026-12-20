@@ -51,7 +51,7 @@ public static partial class Stages
     private static void PopulateHome(Simulation g)
     {
         foreach (var p in HomePortals)
-            g.SpawnEntity(StagePortal.Create(p.X, p.Y, p.Destination));
+            StagePortal.Place(g, p.X, p.Y, p.Destination);
         // A practice dummy on the west meadow, between the tutorial and Endless Hills doors.
         g.SpawnEntity(SpringDummy.OnTile(-34, 0));
     }

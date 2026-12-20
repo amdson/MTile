@@ -47,5 +47,6 @@
   "Ore":         { "MaxHP": 16.0, "BuildCost": 5.0, "ZFriction": 0.50, "ZClimbable": true },
   "Obsidian":    { "MaxHP": 40.0, "BuildCost": 10.0, "ZFriction": 0.50, "ZClimbable": true },
   "Magma":       { "MaxHP": 12.0, "BuildCost": 4.0, "ZFriction": 0.50, "ZClimbable": true },
-  "Glowstone":   { "MaxHP": 12.0, "BuildCost": 4.0, "ZFriction": 0.50, "ZClimbable": true }
+  "Glowstone":   { "MaxHP": 12.0, "BuildCost": 4.0, "ZFriction": 0.50, "ZClimbable": true },
+  "Doorframe":   { "MaxHP": 14.0, "BuildCost": 4.5, "ZFriction": 0.0,  "ZClimbable": false }
 }

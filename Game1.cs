@@ -2097,7 +2097,7 @@ public class Game1 : Game
             _chunkRenderer.Draw(_sim, terrainTime);
             _chunkRenderer.DrawOverlays(_sim.Chunks, _prims, _camera.GetDrawTransform(_screenCenter), terrainTime);
             _blobShadows.Draw(_sim);
-            _doors.Draw(_draw, _sim, _chunkRenderer.Light, _chunkRenderer.Skin);
+            _doors.Draw(_draw, _sim);
         }
 
         long tEnt = _prof.Begin();

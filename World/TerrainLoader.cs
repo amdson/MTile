@@ -183,6 +183,7 @@ public static class TerrainLoader
             case 'O': type = TileType.Ore;         return true;
             case 'K': type = TileType.Obsidian;    return true;
             case 'A': type = TileType.Magma;       return true;
+            case 'J': type = TileType.Doorframe;   return true;   // inert door-frame masonry
             case 'Y': type = TileType.Glowstone;   return true;   // light source
             default:  type = default;              return false;
         }

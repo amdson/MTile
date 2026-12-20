@@ -570,4 +570,24 @@ public class HomeStageTravelTests
         Assert.True(Door(sim, "forest").ShowLabel);
         Assert.Equal("Forest", StagePortals.Marker(door).Text);
     }
+
+    // The doorway is blocks: a one-block frame of Doorframe on the background layer (never
+    // colliding), nothing in an open door's opening, a sealed one walled up.
+    [Fact]
+    public void Doorways_AreFramedInBackgroundBlocks()
+    {
+        var sim = HomeStageTerrainTests.NewHome();
+        var ch = sim.Chunks;
+        foreach (var d in sim.Entities.OfType<StagePortal>())
+            for (int x = d.Cell.X - 1; x <= d.Cell.X + d.Size.X; x++)
+                for (int y = d.Cell.Y - 1; y < d.Cell.Y + d.Size.Y; y++)
+                {
+                    bool opening = x >= d.Cell.X && x < d.Cell.X + d.Size.X && y >= d.Cell.Y;
+                    bool block = !opening || d.Sealed;
+                    Assert.Equal(block ? TileState.Solid : TileState.Empty, ch.GetCellState(x, y, TileZLayer.Background));
+                    if (opening) Assert.NotEqual(TileState.Solid, ch.GetCellState(x, y));   // still walkable
+                }
+        Assert.False(MaterialStrengths.IsZClimbable(TileType.Doorframe));
+        Assert.Equal(0f, MaterialStrengths.ZFrictionFor(TileType.Doorframe));
+    }
 }

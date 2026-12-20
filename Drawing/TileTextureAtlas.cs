@@ -74,7 +74,7 @@ public sealed class TileTextureAtlas
         // (much darker) palette tint, not by a different grain.
         int patch = type is TileType.Stone or TileType.Hardened or TileType.Root
             or TileType.Cobblestone or TileType.Brick or TileType.Ore
-            or TileType.Obsidian or TileType.Magma or TileType.Glowstone ? 0 : _patchCount - 1;
+            or TileType.Obsidian or TileType.Magma or TileType.Glowstone or TileType.Doorframe ? 0 : _patchCount - 1;
         // Avalanche the coords before slicing offsets out of them. The bare
         // multiply-xor this replaced had ox and oy drawn from overlapping bits of one
         // weakly-mixed word, so cells along some diagonals landed on the same or

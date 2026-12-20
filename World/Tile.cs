@@ -134,6 +134,10 @@ public enum TileType : byte
     // whichever layer it sits. Bare bones: stone's rules, a warm tint on the neutral wash.
     // Authored with 'Y'; render-only as far as light goes, so the sim treats it as rock.
     Glowstone,
+    // Door-frame masonry (Entities/StagePortal.cs BuildFrame): looks like Cobblestone, but
+    // inert off the mid plane — no drag and not climbable — so a doorway's background frame
+    // never tugs at a passing body. Not placeable. Authored with 'J'.
+    Doorframe,
 }
 
 // Enum-wide facts about TileType that several subsystems need to agree on. Lives here
@@ -144,14 +148,14 @@ public static class TileTypes
     // Width of every fixed-size per-material array in the codebase (material tallies,
     // the orb texture table). TileType is a contiguous byte enum starting at 0, so this
     // is its cardinality — asserted against Enum.GetValues by TileTypeTests.
-    public const int Count = 18;
+    public const int Count = 19;
 
     // Can the player select this material in the block picker and build with it? The
     // gate lives on PlayerCharacter.ActiveBlockType, which every placement verb
     // (build, paint, mass deposit, eruption ball) reads, so one guard covers them all.
     // Natural Wood is trunk wood and lives only on z = -1 (D9); built wood will be its own
     // type, so the picker can't select it.
-    public static bool IsPlaceable(TileType t) => !IsUnbreakableWall(t) && t != TileType.Wood;
+    public static bool IsPlaceable(TileType t) => !IsUnbreakableWall(t) && t != TileType.Wood && t != TileType.Doorframe;
 
     // Can a block grab take this material? Non-grabbable cells are never admitted to a
     // peel group and are skipped by the legacy drag-rip, so they neither come loose nor

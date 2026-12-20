@@ -49,6 +49,7 @@ public static class StageSaver
         TileType.Obsidian    => 'K',
         TileType.Magma       => 'A',
         TileType.Glowstone   => 'Y',
+        TileType.Doorframe   => 'J',
         _                    => 'X',
     };
 

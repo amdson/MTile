@@ -686,7 +686,7 @@ public class MovementConfig
     public float PeelWeight(TileType t) => t switch
     {
         TileType.Stone or TileType.Cobblestone or TileType.Brick
-            or TileType.Ore or TileType.Magma or TileType.Glowstone => PeelWeightStone,
+            or TileType.Ore or TileType.Magma or TileType.Glowstone or TileType.Doorframe => PeelWeightStone,
         TileType.Wood or TileType.Planks      => (PeelWeightStone + PeelWeightDirt) * 0.5f,
         TileType.Dirt or TileType.Mud         => PeelWeightDirt,
         TileType.Sand or TileType.Gravel      => PeelWeightSand,

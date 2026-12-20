@@ -41,6 +41,7 @@ public static class TilePalette
         TileType.Ore         => new Color(136, 128, 110),
         TileType.Obsidian    => new Color( 44,  36,  58),
         TileType.Magma       => new Color(156,  72,  40),
+        TileType.Doorframe   => new Color(126, 122, 116),   // = Cobblestone
         TileType.Glowstone   => new Color(255, 222, 132),
         _                    => Color.Gray,
     };
