@@ -3,7 +3,7 @@ using Microsoft.Xna.Framework;
 namespace MTile;
 
 // Draws every StagePortal as a doorway that looks built out of blocks: a one-block frame
-// (left, right, top) of plank or dirt tiles in the terrain's own tile texture, lit like the
+// (left, right, top; outer top corners left off, the opening's top corners filled in) of plank or dirt tiles in the terrain's own tile texture, lit like the
 // terrain, round a flat dark opening. A sealed door's opening is blocked up with the same
 // tiles. Render-only — no tile is written, so the frame never collides, drags or climbs.
 // Game1 calls Draw right after the terrain pass and before entities and players, so a
@@ -13,6 +13,7 @@ public sealed class DoorRenderer
     private static readonly Color Dark = new(10, 8, 10);
     private const float SealedShade = 0.62f;   // blocked-up tiles sit back from the frame
     private const float SeamAlpha   = 0.35f;
+    private const float FrameShade  = 0.68f;   // the whole frame, darker than the terrain's own tiles
 
     public void Draw(DrawContext ctx, Simulation sim, TerrainLightField light = null, BiomeSkin skin = null)
     {
@@ -31,11 +32,16 @@ public sealed class DoorRenderer
                 for (int y = c.Y - 1; y < c.Y + s.Y; y++)
                 {
                     bool opening = x >= c.X && x < c.X + s.X && y >= c.Y;
+                    bool edgeCol = x == c.X - 1 || x == c.X + s.X;
+                    if (edgeCol && y == c.Y - 1) continue;                    // no outer top corners
+                    // The opening's two top corners are frame blocks, so it is arched, not a rectangle.
+                    bool innerCorner = opening && y == c.Y && s.X >= 3 && (x == c.X || x == c.X + s.X - 1);
+                    if (innerCorner) opening = false;
                     if (opening && !door.Sealed) continue;
                     if (chunks.GetCellState(x, y) == TileState.Solid) continue;   // real terrain is the frame here
                     float bright = TileVariation.Brightness(type, x, y)
                                  * (light != null ? light.LayerShadeAt(x, y) : 1f)
-                                 * (opening ? SealedShade : 1f);
+                                 * (opening ? SealedShade : 1f) * FrameShade;
                     var dest = new Rectangle(x * T, y * T, T, T);
                     if (skin != null && skin.IsPainted(type))
                         ctx.SpriteBatch.Draw(skin.Texture, dest, skin.Source(type, x, y), Scale(Color.White, bright));
