@@ -39,6 +39,9 @@ public static partial class Stages
                 var dummy = g.SecondaryPlayers.Count > 0
                     ? g.SecondaryPlayers[0].Player
                     : g.AddSecondaryPlayer(home).Player;
+                // A spring dummy 12 tiles behind the player spawn: the same hits read on a
+                // post that whips back instead of a body that flies.
+                g.SpawnEntity(SpringDummy.OnTile(ToyDummyWidth / 2 - 16, ToyDummyFloor));
                 int resetFrames = SimFrames.FromSeconds(ToyDummyResetSeconds, Simulation.FixedDt);
                 g.AddTicker(_ =>
                 {

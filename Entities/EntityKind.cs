@@ -204,6 +204,11 @@ public enum EntityKind
     // quadratic-Bezier swoop dives (high knockback, swattable via blade clank, 2 HP).
     // See Entities/Enemies/Types/DiveBirdEnemy.cs.
     DiveBird,
+
+    // Free-practice training dummy: a weighted bag on a stiff spring post that wobbles
+    // back after every hit, shows accumulated damage, breaks at zero and regenerates.
+    // See Entities/SpringDummy.cs.
+    SpringDummy,
 }
 
 public static class EntityKinds
