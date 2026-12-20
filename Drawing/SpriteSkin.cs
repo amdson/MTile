@@ -506,9 +506,11 @@ public sealed class SpriteSkin : IDisposable
     // brighten it.
     // `light` (optional) shades each vertex by the terrain light at its world position, so
     // the character darkens with the stage; null draws the artwork unlit.
+    // `shade` (0..1) darkens the whole skin on top of that — the walk into a doorway's dark
+    // (EnterDoorAction.DarkenFor); 1 = untouched.
     public void Draw(Matrix cameraTransform, SkeletonPose pose, in Affine2 root, bool fill = true,
                      float flash = 0f, IReadOnlyList<string> front = null,
-                     TerrainLightField light = null)
+                     TerrainLightField light = null, float shade = 1f)
     {
         OrderLayers(front);
         if (pose.Count != _skeleton.Count)
@@ -545,11 +547,10 @@ public sealed class SpriteSkin : IDisposable
 
             // Sample terrain light once per layer (~1 tile wide) rather than per vertex.
             Color col = layer.BaseColor;
-            if (light != null)
-            {
-                float b = light.BrightnessAtWorld(root.TransformPoint(centerRig));
+            float b = light != null ? light.BrightnessAtWorld(root.TransformPoint(centerRig)) : 1f;
+            b *= Math.Clamp(shade, 0f, 1f);
+            if (b < 1f)
                 col = new Color((byte)(col.R * b), (byte)(col.G * b), (byte)(col.B * b), col.A);
-            }
             for (int i = 0; i < layer.Verts.Length; i++)
             {
                 Vector2 p = root.TransformPoint(layer.RigLocal[i]);

@@ -3,23 +3,35 @@ using Microsoft.Xna.Framework;
 
 namespace MTile;
 
-// A stage-travel opening (Stages/HomeStage.cs). A tile-rect region: when the PRIMARY player
-// walks into it, raise IEntitySpawner.RequestStage(destination) → Simulation.OnStageTravel;
-// Game1 loads that stage at the start of its next update. The sim never loads a stage
-// itself, so the portal is deterministic and snapshot-safe like any other gate prop — but
+// A stage-travel doorway (Stages/HomeStage.cs). A tile-rect opening the PRIMARY player
+// enters deliberately: standing on the floor with its body centre inside the opening and
+// pressing Up starts EnterDoorAction (Character/Action/DoorActions.cs), a short step into
+// the dark; when that action completes the door raises IEntitySpawner.RequestStage(dest)
+// → Simulation.OnStageTravel and Game1 loads the stage at the start of its next update.
+// Walking through, or standing in, a door does nothing. The sim never loads a stage
+// itself, so the door is deterministic and snapshot-safe like any other gate prop — but
 // Game1 only listens offline: in a netplay session the doors are scenery.
 //
-// Fires on ENTRY, not on presence: the portal arms once the player has been outside it
-// for a frame and it has existed ArmFrames, and disarms when it fires. So a return portal
-// beside (or under) the arrival spawn never bounces a player straight back.
-// A null destination is a sealed door: drawn, never fires (the home hub's spare slot).
+// The door ↔ action handshake is two snapshotted fields on the player's
+// PlayerAbilityState, both written by plain value assignment:
+//   • every step the body centre is inside an OPEN door, the door sets DoorwayFrames = 2
+//     (PlayerCharacter.Update counts it down first thing, so it reads "in a doorway as of
+//     last step") — EnterDoorAction's precondition is that flag + a fresh Up press edge;
+//   • EnterDoorAction's last frame sets DoorEntered; the door the player is still standing
+//     in sees it in this same step (entities update after players), clears it and fires.
+// A hit evicts the action (RecoveryAction's flinch bid), so DoorEntered is never set and
+// nothing fires. A null destination is a sealed door: drawn boarded up, never offers entry.
+//
+// Drawn render-side by Drawing/DoorRenderer.cs (a dark opening set in a wood or dirt
+// surround); the door declares no telegraph. No floating label unless ShowLabel.
 //
 // TutorialData use: Cell = top-left tile; Size = w x h tiles; Text = destination stage;
-// B0 = armed; I0 = age in frames; I1 = times fired.
+// B1 = show the floating destination label (opt-in, default off); I1 = times fired.
 public sealed class StagePortal : TutorialGateProp
 {
-    public const int ArmFrames = 60;
     public const int DoorWidth = 3, DoorHeight = 4;   // tiles; the body is ~1 x 3
+    // DoorwayFrames value a door writes each step: >0 after PlayerCharacter's countdown.
+    public const int DoorwayTtl = 2;
 
     public override EntityKind Kind => EntityKind.StagePortal;
 
@@ -27,8 +39,9 @@ public sealed class StagePortal : TutorialGateProp
     public Point  Size        => T.Size;
     public string Destination => T.Text;
     public bool   Sealed      => string.IsNullOrEmpty(T.Text);
-    public bool   Armed       => T.B0;
     public int    TimesFired  => T.I1;
+    // Opt-in floating destination label (Game1 builds it from StagePortals.Marker).
+    public bool   ShowLabel   { get => T.B1; set => T.B1 = value; }
     public BoundingBox Region => TutorialGates.CellRect(T.Cell, T.Size);
 
     public StagePortal(int gtx, int gty, int widthTiles, int heightTiles, string destination)
@@ -46,32 +59,58 @@ public sealed class StagePortal : TutorialGateProp
     public static StagePortal FromState(in EntityData d)
         => new(d.Tutorial.Cell.X, d.Tutorial.Cell.Y, d.Tutorial.Size.X, d.Tutorial.Size.Y, d.Tutorial.Text);
 
+    // Body centre inside the opening (edges inclusive).
+    public bool ContainsCentre(Vector2 p)
+    {
+        var b = Region;
+        return p.X >= b.Left && p.X <= b.Right && p.Y >= b.Top && p.Y <= b.Bottom;
+    }
+
     public override void Update(float dt, PlayerCharacter player, HitboxWorld hitboxes, IEntitySpawner spawner)
     {
-        if (T.I0 < int.MaxValue) T.I0++;
-        if (player == null || !player.IsAlive) return;
-        bool inside = TutorialGates.Overlaps(player.Body.Bounds, Region);
-        if (!inside)
+        if (player == null || !player.IsAlive || Sealed) return;
+        if (!ContainsCentre(player.Body.Position)) return;
+        var ab = player.Abilities;
+        if (ab.DoorEntered)
         {
-            if (T.I0 >= ArmFrames) T.B0 = true;
+            ab.DoorEntered = false;
+            T.I1++;
+            spawner?.RequestStage(T.Text);
             return;
         }
-        if (!T.B0 || Sealed) return;
-        T.B0 = false;
-        T.I1++;
-        spawner?.RequestStage(T.Text);
+        ab.DoorwayFrames = DoorwayTtl;
+    }
+
+    // ── Arrival ────────────────────────────────────────────────────────────────
+    // Where a player stands IN this door: centred, feet on the door's floor row (the row
+    // under the opening), at rest. What Game1 does on arrival through a door.
+    public Vector2 StandPosition
+    {
+        get
+        {
+            var b = Region;
+            return new Vector2(b.CenterX, b.Bottom - PlayerCharacter.StandingHeight * 0.5f - 1f);
+        }
+    }
+
+    public static void PutPlayerIn(PlayerCharacter player, StagePortal door)
+    {
+        player.Body.Position = door.StandPosition;
+        player.Body.Velocity = Vector2.Zero;
     }
 
     // ── Return door ────────────────────────────────────────────────────────────
-    // Spawn a portal to `destination` on the ground a few tiles beside the primary
-    // player's (already safe) spawn: the first offset whose 3 x 4 doorway is open air over
-    // three solid cells. Falls back to the ground straight under the spawn — still safe,
-    // because the arming rule above ignores a player who starts inside the door.
-    // Call right after constructing the Simulation, before the first Step.
+    // Spawn a portal to `destination` on the ground a few tiles beside the stage's authored
+    // (already made safe) spawn, sim.RespawnPoint: the first offset whose 3 x 4 doorway is
+    // open air over three solid cells, else the ground straight under the spawn. A pure
+    // function of the stage's terrain and spawn, never of where the player happens to be,
+    // so every visit puts the door on the same cell. A door under the spawn is harmless:
+    // entry needs a deliberate Up press. Call right after constructing the Simulation,
+    // before the first Step (and before moving the player into an arrival door).
     public static StagePortal PlaceReturn(Simulation sim, string destination)
     {
         var chunks = sim.Chunks;
-        var at = sim.Player.Body.Position;
+        var at = sim.RespawnPoint;
         int sx = (int)MathF.Floor(at.X / Chunk.TileSize);
         int sy = (int)MathF.Floor(at.Y / Chunk.TileSize);
         Point cell = default;
@@ -108,50 +147,6 @@ public sealed class StagePortal : TutorialGateProp
         return false;
     }
 
-    // ── Render (read-only) ─────────────────────────────────────────────────────
-    // A stone arch around the region with a dark, slowly swirling opening; a sealed door
-    // is the same arch filled with a plain slab. The destination label is a floating
-    // marker Game1 builds from Destination (StagePortals.Label), not drawn here.
-    private static readonly Color Stone     = new(122, 116, 104, 235);
-    private static readonly Color StoneEdge = new(70, 64, 58, 255);
-    private static readonly Color Void      = new(24, 14, 46, 215);
-    private static readonly Color Glow      = new(170, 140, 255, 150);
-    private static readonly Color Mote      = new(230, 215, 255, 200);
-    private static readonly Color Slab      = new(92, 88, 82, 240);
-
-    public override void Telegraph(TelegraphList t)
-    {
-        var b = Region;
-        float post = 3f;
-        // Opening.
-        t.Box(b.Left, b.Top, b.Width, b.Height, Sealed ? Slab : Void);
-        if (!Sealed)
-        {
-            float phase = T.I0 / 60f;
-            var c = new Vector2(b.CenterX, b.CenterY + b.Height * 0.08f);
-            float r = MathF.Min(b.Width, b.Height) * 0.38f;
-            t.Ring(c, r * (0.85f + 0.08f * MathF.Sin(phase * 2.1f)), Glow, 20, 1.2f);
-            t.Ring(c, r * (0.45f + 0.06f * MathF.Sin(phase * 2.9f + 1f)), Glow, 14, 1f);
-            for (int i = 0; i < 4; i++)
-            {
-                float a = phase * 1.6f + i * MathHelper.PiOver2;
-                float rr = r * (0.3f + 0.6f * ((phase * 0.5f + i * 0.25f) % 1f));
-                t.Disc(c + new Vector2(MathF.Cos(a), MathF.Sin(a)) * rr, 0.9f, Mote);
-            }
-            TutorialGates.Outline(t, b, Glow, 1f);
-        }
-        else
-        {
-            // Mortar lines across the slab.
-            for (int i = 1; i < T.Size.Y; i++)
-            {
-                float y = b.Top + i * Chunk.TileSize;
-                t.Line(new Vector2(b.Left, y), new Vector2(b.Right, y), StoneEdge, 0.8f);
-            }
-        }
-        // Arch: two posts and a lintel, just outside the region.
-        t.OutlinedBox(b.Left - post, b.Top, post, b.Height, Stone, StoneEdge);
-        t.OutlinedBox(b.Right, b.Top, post, b.Height, Stone, StoneEdge);
-        t.OutlinedBox(b.Left - post - 1f, b.Top - post, b.Width + 2f * post + 2f, post, Stone, StoneEdge);
-    }
+    // Drawn by Drawing/DoorRenderer.cs from Region / Sealed; nothing to declare here.
+    public override void Telegraph(TelegraphList t) { }
 }

@@ -42,6 +42,14 @@ public class PlayerAbilityState
     // a move that just failed to deliver must not re-fire every frame on the same corner.
     public Vector2 FailedLip;
     public int     FailedLipDir;
+    // Doorway handshake with StagePortal (Entities/StagePortal.cs). DoorwayFrames: an open
+    // door sets it to StagePortal.DoorwayTtl every step this player's body centre is in its
+    // opening; PlayerCharacter.Update counts it down first thing, so > 0 there means "in a
+    // doorway as of last step" (EnterDoorAction's precondition). DoorEntered: set on
+    // EnterDoorAction's last frame; the door the player stands in raises its travel request
+    // in the same step and clears it (PlayerCharacter.Update clears a stale one).
+    public int  DoorwayFrames;
+    public bool DoorEntered;
 
     // -1 or +1. Last non-zero Intent.CurrentHorizontal; persisted across standstills
     // so a standstill slash still has a side to swing toward. Refreshed by
@@ -98,6 +106,8 @@ public class PlayerAbilityState
         DropChainDir    = o.DropChainDir;
         FailedLip       = o.FailedLip;
         FailedLipDir     = o.FailedLipDir;
+        DoorwayFrames    = o.DoorwayFrames;
+        DoorEntered      = o.DoorEntered;
         Facing           = o.Facing;
         PassiveAirFrames = o.PassiveAirFrames;
         Condition.CopyFrom(o.Condition);
