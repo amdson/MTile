@@ -113,7 +113,7 @@ public class TerrainLayerCombatTests(ITestOutputHelper output)
         Assert.True(d.IsSolidCell(2, 2));
     }
 
-    // TNT, a charged block's blast and the siege pod's blast disc all clear a stacked
+    // TNT and the siege pod's blast disc both clear a stacked
     // cell top to bottom: leaves never shield the dirt behind them from a blast.
     [Fact]
     public void Blasts_ClearEveryLayerOfAStackedCell()
@@ -133,7 +133,6 @@ public class TerrainLayerCombatTests(ITestOutputHelper output)
         foreach (var (name, blast) in new (string, Action<ChunkMap>)[]
         {
             ("tnt",     m => TntExplosive.Crater(m, at, 3f * T, 30f, 14f, 1f)),
-            ("charged", m => ChargedBlast.Crater(m, at)),
             ("disc",    m => TileReach.DamageDisc(m, at - new Vector2(0f, T), 2f * T, 30f)),
         })
         {

@@ -6,7 +6,7 @@ namespace MTile;
 // The block-eater plant (Plans/PLANT_SEEDS_PLAN.md §4.5): a sparse per-cell "infection"
 // table. An eater is planted on a Solid block owned (BlockOwnership) by a team OTHER than
 // the planter's; it chews the cell through ChunkMap.DamageCell — so OnTileBroken, the
-// journal, charged blasts and any damage reinforcement behave as for every other damage
+// journal and any damage reinforcement behave as for every other damage
 // source — and on a cadence spreads to 4-neighbour Solid cells owned by another team.
 // Unowned (natural / faded) terrain and the eater's own team's blocks are firebreaks, so a
 // one-cell gap stops it. Hardened is never infected. It is the one plant that does not

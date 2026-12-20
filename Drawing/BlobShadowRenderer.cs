@@ -118,7 +118,6 @@ public sealed class BlobShadowRenderer
             case EntityKind.WizardOrb:
             case EntityKind.StormBeam:
             case EntityKind.StormIce:
-            case EntityKind.ChargedBlast:
             case EntityKind.RayEmitter:
             case EntityKind.PullPoint:
             // Tutorial fixtures and their shots: no body with weight to shadow. The

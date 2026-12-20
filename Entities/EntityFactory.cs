@@ -153,8 +153,6 @@ public static class EntityFactory
             EntityKind.HoverTarget   => HoverTarget.FromState(in d, body.Position),
             // Anchor rides in EntityData.SpringDummy; the rest comes back through RestoreState.
             EntityKind.SpringDummy   => new SpringDummy(d.SpringDummy.Anchor),
-            // Fuse position (Age) and the fired flag come back through RestoreState.
-            EntityKind.ChargedBlast  => new ChargedBlast(body.Position, d.HitId),
             // Fuse, charge, owner, and detonated flag come back through RestoreState.
             EntityKind.TntExplosive  => TntExplosive.FromState(in d, body.Position, body.Velocity),
             // Plants (Entities/Plants): the site/owner come back from EntityData.Plant, the

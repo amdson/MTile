@@ -224,7 +224,6 @@ public class TerrainZLayerTests
         const int X = 5, Y = 10;
         Assert.True(m.TryPlantThornPatch(X, Y - 1, 0));            // a thorn on the dirt's top face
         Assert.True(m.Thorns.Reinforces(X, Y));
-        m.Charge.Set(X, Y);
         m.Rot.Entries[(X, Y)] = new ThornRot.Cell { Team = 1, InfectedFrame = 3 };
         m.DamageCell(X, Y, 0.1f);
         float midDmg = m.Damage.Get(X, Y);
@@ -242,27 +241,12 @@ public class TerrainZLayerTests
         Assert.False(m.Ownership.TryGet(X, Y, TileZLayer.Foreground, m.TerrainFrame, out _, out _));
 
         Assert.True(m.IsSolidCell(X, Y));
-        Assert.True(m.Charge.IsCharged(X, Y));
-        Assert.Empty(m.ChargedBreaks);
         Assert.True(m.Rot.Has(X, Y));
         Assert.Equal(midDmg, m.Damage.Get(X, Y));
         Assert.True(m.Ownership.TryGet(X, Y, m.TerrainFrame, out byte owner, out _));
         Assert.Equal(BlockOwnership.Player1, owner);
         Assert.Equal(TileState.Spike, m.GetCellState(X, Y - 1));
         Assert.True(m.Thorns.Reinforces(X, Y));
-    }
-
-    [Fact]
-    public void HarvestOffMid_NeverCarriesCharge()
-    {
-        var m = Stack();
-        m.Charge.Set(5, 5);
-        Assert.True(m.HarvestCellAtLayer(5, 5, TileZLayer.Foreground, out bool charged));
-        Assert.False(charged);
-        Assert.True(m.Charge.IsCharged(5, 5));
-        Assert.True(m.HarvestCellAtLayer(5, 5, TileZLayer.Mid, out charged));
-        Assert.True(charged);
-        Assert.Empty(m.ChargedBreaks);
     }
 
     [Fact]

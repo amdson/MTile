@@ -80,7 +80,7 @@ public sealed class ParagonBot : IRemoteInputSource, IAttackPacedBot
         {
             // Reflex defense (preempts any non-reflex maneuver cleanly)
             new EscapeGrabManeuver(),
-            new ApexClodDodge(_sense) { ParryCharged = true },
+            new ApexClodDodge(_sense),
             new ApexParry(_sense) { ProjectileLead = 3.5f, TrackCore = true },
             new ApexSiegeDodge(),
             new ApexTntReact(_sense),

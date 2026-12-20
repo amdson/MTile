@@ -130,5 +130,5 @@ such as `Pivot-spacing`. With `ROSTER_CHALLENGER=Pivot,Pivot-spacing` and
 `ROSTER_BOTS=Pivot,Pivot-spacing,Apex,Ranger,Vanguard`, leave
 `ROSTER_CHAL_VS_CHAL` unset to compare both against the field on tuning seeds.
 Pivot accepts `spacing`, `terrain`, `close`, `pursuit`, `punish`, `slash`, `dig`,
-`drag`, `repeat`, `read`, `parry`, `lead` and `core`. Run the regressions with
+`drag`, `repeat`, `read`, `lead` and `core`. Run the regressions with
 `python3 scripts/test-group.py bot -c Release`.

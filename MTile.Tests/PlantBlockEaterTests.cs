@@ -222,7 +222,7 @@ public class PlantBlockEaterTests
             [(2, 5)] = new() { Team = P1, HeartGtx = 0, HeartGty = 5, From = BlockEaterInfection.FromLeft },
         });
         Assert.True(m.DamageCell(0, 5, 100f));                      // a hit
-        Assert.True(m.HarvestCell(1, 5, out _));                     // a grab peel
+        Assert.True(m.BreakCell(1, 5));                             // a grab peel
         Assert.True(m.EditorSetCell(2, 5, TileState.Empty, TileType.Dirt));   // an edit
         Assert.Equal(0, m.BlockEater.Count);
     }

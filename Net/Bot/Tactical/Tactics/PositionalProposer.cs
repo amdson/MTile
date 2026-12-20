@@ -45,7 +45,7 @@ public sealed class PositionalProposer : IProposer
         bool oppOnSatellite = onVoid && grid != null && grid.OppOnSatellite;
         if (oppOff || oppOnSatellite)
         {
-            // Walk right up to the facing lip (1.5 tiles inside the rim) so ClodThrow, BlockCharge,
+            // Walk right up to the facing lip (1.5 tiles inside the rim) so ClodThrow
             // and AvalancheEdgePush have unobstructed downward sightlines across the gap!
             // Allow jumping while still >2.2 tiles from the lip so a 2-tile clod crater never traps us
             // back from the rim, then plant feet cleanly at the lip to throw clods without bouncing.

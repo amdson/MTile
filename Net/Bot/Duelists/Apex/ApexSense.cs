@@ -73,7 +73,6 @@ public sealed class ApexSense
     // ── Live visible projectiles (seen for >= ReactionFrames) ──────────────
     public Entity  IncomingProj;       // SpitProjectile or LobbedAreaProjectile
     public bool    IncomingProjIsSpit;
-    public bool    IncomingClodCharged;
     public float   ProjEtaFrames = float.MaxValue;
     public Vector2 ProjOrigin;         // shield aim point (oncoming vector for direct hit, blast center for splash)
     public Point?  ClodInterceptCell;  // open cell >=54 px away on the incoming clod's trajectory for 1-block Foam intercept
@@ -180,7 +179,6 @@ public sealed class ApexSense
         //    seen for >= ReactionFrames (6f) so reaction timing stays strictly human-fair.
         IncomingProj        = null;
         IncomingProjIsSpit  = false;
-        IncomingClodCharged = false;
         ProjEtaFrames       = float.MaxValue;
         ClodInterceptCell   = null;
         foreach (var e in v.Sim.Entities)
@@ -231,7 +229,6 @@ public sealed class ApexSense
                     ProjEtaFrames       = eta;
                     IncomingProj        = e;
                     IncomingProjIsSpit  = true;
-                    IncomingClodCharged = false;
                     ProjOrigin          = e.Body.Position;
                     ClodInterceptCell   = null;
                 }
@@ -244,18 +241,16 @@ public sealed class ApexSense
                 var p   = e.Body.Position;
                 var vel = e.Body.Velocity;
                 const float dt = Simulation.FixedDt;
-                float radMul = 1f + 0.35f * clod!.ChargedBlocks;
-                // True outer splash reach: ring radius (48*radMul) + segment half-size (9*radMul)
-                // + player hurtbox radius + small safety margin (~73 px for a plain clod).
-                float blastR = 48f * radMul + 9f * radMul + PlayerCharacter.Radius + 4f;
-                if (clod.ContactPending)
+                // True outer splash reach: ring radius (48) + segment half-size (9)
+                // + player hurtbox radius + small safety margin (~73 px).
+                float blastR = 48f + 9f + PlayerCharacter.Radius + 4f;
+                if (clod!.ContactPending)
                 {
                     if (Vector2.Distance(p, v.Me) <= blastR + 4f && 0.5f < ProjEtaFrames)
                     {
                         ProjEtaFrames       = 0.5f;
                         IncomingProj        = e;
                         IncomingProjIsSpit  = false;
-                        IncomingClodCharged = clod.ChargedBlocks > 0;
                         ProjOrigin          = p;
                         ClodInterceptCell   = null;
                     }
@@ -292,7 +287,6 @@ public sealed class ApexSense
                             ProjEtaFrames       = k;
                             IncomingProj        = e;
                             IncomingProjIsSpit  = false;
-                            IncomingClodCharged = clod.ChargedBlocks > 0;
                             // Core hit knockback follows vel (so shield aims at -vel); splash
                             // knockback radiates from p (so shield aims directly at p).
                             ProjOrigin = directHit && vel.LengthSquared() > 900f

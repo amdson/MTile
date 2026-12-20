@@ -763,7 +763,7 @@ public sealed class ApexRetreat : BotManeuver
 }
 
 // ── Clod Throw (Shift + LMB on terrain → paint → yank toward the target) ──────────────
-// Paints a few exposed surface cells (preferring charged tiles, soft dirt/sand, or
+// Paints a few exposed surface cells (preferring soft dirt/sand, or
 // opposing cover walls — never under our own feet or allied plant roots), then yanks the
 // cursor out of the ground ALONG THE THROW LINE. The clod auto-throws the moment it
 // breaks out (GrabAutoThrowOnBreakout): its direction is the crater→cursor pull line
@@ -787,7 +787,6 @@ public sealed class ApexClodThrow : BotManeuver
     public float UpReach   = 110f;
     public float DownReach = 90f;
 
-    private const float ChargedLobSlack  = 45f;    // px past MaxRange a charged clod is still lobbed from
     private const int   SoftPaintFrames  = 9;
     private const int   StonePaintFrames = 9;
     private const int   MaxYankFrames    = 16;
@@ -823,29 +822,23 @@ public sealed class ApexClodThrow : BotManeuver
         if (_s.IncomingProj != null && _s.ProjEtaFrames <= 10f) return 0f;
         float adx = MathF.Abs(v.Dx);
         bool hasPlantTarget = TryFindPlantTarget(v, out var plantPos, out bool isSiege);
-        if (!hasPlantTarget && (adx < MinRange || adx > MaxRange + ChargedLobSlack || v.Dy < -UpReach || v.Dy > DownReach))
+        if (!hasPlantTarget && (adx < MinRange || adx > MaxRange || v.Dy < -UpReach || v.Dy > DownReach))
             return 0f;
         // Never start peeling if the opponent is already right in melee range.
         if (adx < 72f && MathF.Abs(v.Dy) < 34f) return 0f;
-        if (!FindSite(v, out var siteA, out var siteB, out _, out _, out bool hasCharged, out bool isStone)) return 0f;
+        if (!FindSite(v, out var siteA, out var siteB, out _, out _, out bool isStone)) return 0f;
 
         // The throw line from the crater must exist (in ballistic range) and the cursor
         // must find open air along it, or the yank never pulls.
         float speed = ClodSpeed(4, isStone ? TileType.Stone : TileType.Dirt);
         var aimAt = hasPlantTarget && (adx < MinRange || adx > MaxRange) ? plantPos : _s.TargetPos;
         if (!Ballistic(siteB, aimAt, speed, out var launchDir, out _) || (!hasPlantTarget && adx > MaxRange))
-        {
-            // Just out of reach: only a charged clod is worth a full 45-degree lob that
-            // lands short, because its blast still covers the gap.
-            if (!hasCharged || hasPlantTarget) return 0f;
-            launchDir = new Vector2(v.Toward * 0.7071f, -0.7071f);
-        }
+            return 0f;
         if (!ThrowLineClear(v, siteB, launchDir)) return 0f;
 
         // Ring-out pressure: the core hit launches, so a clod at someone off stage or with
         // their back to the rim is the strongest thing we can throw.
         if (_s.TargetOffStage && _s.EdgePin) return 1.80f;
-        if (hasCharged) return 1.72f;   // charged tile nearby -> huge burst nuke!
         if (_s.EdgePin && _s.TargetBack < ApexSense.PinnedPx) return 1.66f;
         // Let ApexGarden plant its first SiegePod/Spitter when safe at range (unless fighting a
         // clod-thrower on a fast/soft terrain site where immediate mega-clods dominate tempo).
@@ -899,7 +892,7 @@ public sealed class ApexClodThrow : BotManeuver
         _t = 0;
         _snipePlant = TryFindPlantTarget(v, out _plantPos, out bool isSiege)
                    && (isSiege || MathF.Abs(v.Dx) > MaxRange || MathF.Abs(v.Dx) < MinRange);
-        if (!FindSite(v, out _blockA, out _blockB, out _blockC, out _, out _, out bool isStone))
+        if (!FindSite(v, out _blockA, out _blockB, out _blockC, out _, out bool isStone))
         {
             _blockA = _blockB = _blockC = v.Me;
             _paintLen = SoftPaintFrames;
@@ -1067,10 +1060,10 @@ public sealed class ApexClodThrow : BotManeuver
     // beneath our own feet or an allied plant root, with an open-air pull anchor ~86 px away
     // and up to 3 surface waypoints for multi-block peeling.
     private bool FindSite(BotView v, out Vector2 blockA, out Vector2 blockB, out Vector2 blockC,
-                                 out Vector2 pullPos, out bool isCharged, out bool isStone)
+                                 out Vector2 pullPos, out bool isStone)
     {
         blockA = blockB = blockC = pullPos = default;
-        isCharged = false; isStone = false;
+        isStone = false;
 
         var chunks = v.Sim.Chunks;
         var meCell = BotView.Cell(v.Me);
@@ -1080,7 +1073,7 @@ public sealed class ApexClodThrow : BotManeuver
         float bestScore = float.NegativeInfinity;
         int bestGx = 0, bestGy = 0;
         Vector2 bestPull = default;
-        bool bestCharged = false, bestStone = false;
+        bool bestStone = false;
         float maxReachSq = (PullPointEntity.GrabReach - 10f) * (PullPointEntity.GrabReach - 10f);
 
         for (int dx = -6; dx <= 6; dx++)
@@ -1108,7 +1101,6 @@ public sealed class ApexClodThrow : BotManeuver
                 if (Vector2.DistanceSquared(center, v.Me) > maxReachSq) continue;
                 if (!TryFindPullAnchor(v, center, gx, gy, out var anchor)) continue;
 
-                bool charged = chunks.Charge.IsCharged(gx, gy);
                 byte meOwner = BlockOwnership.OwnerFor(v.Self.Faction);
                 float ownStr = chunks.Ownership.StrengthFor(gx, gy, meOwner, chunks.TerrainFrame);
                 float score = type switch
@@ -1118,7 +1110,6 @@ public sealed class ApexClodThrow : BotManeuver
                     TileType.Dirt => 24f,
                     _             => 10f,   // Stone is heavier/slower to peel, still solid if nothing softer
                 };
-                if (charged) score += 100f;
                 score += 30f * ownStr;                                // own-built tiles peel almost instantly!
                 if (gy < floorY) score += 18f;                        // rip down raised walls / cover
                 // Prefer cells whose forward-up diagonal is open air (clean peel, zero push-blocking).
@@ -1136,7 +1127,6 @@ public sealed class ApexClodThrow : BotManeuver
                     bestGx      = gx;
                     bestGy      = gy;
                     bestPull    = anchor;
-                    bestCharged = charged;
                     bestStone   = type == TileType.Stone;
                 }
             }
@@ -1148,7 +1138,6 @@ public sealed class ApexClodThrow : BotManeuver
         blockB    = blockA;
         blockC    = blockA;
         pullPos   = bestPull;
-        isCharged = bestCharged;
         isStone   = bestStone;
 
         // Pick up to 2 adjacent exposed grabbable neighbors for a 3-waypoint paint sweep
@@ -1226,13 +1215,12 @@ public sealed class ApexClodThrow : BotManeuver
 
 // ── Clod Dodge (jump + air-dash clear of incoming clod blast when parry can't run) ─────
 // Fires when an opposing flying clod (aged >= 6f) is about to hit or splash us AND either
-// we're airborne, guard is broken/on cooldown, or it's a lethal charged clod. Dashes up
+// we're airborne or guard is broken/on cooldown. Dashes up
 // and away from the predicted blast center to clear the 48 px explosion radius.
 public sealed class ApexClodDodge : BotManeuver
 {
     private readonly ApexSense _s;
     public ApexClodDodge(ApexSense s) => _s = s;
-    internal bool ParryCharged;
 
     private int     _t;
     private Vector2 _dashAim;
@@ -1247,10 +1235,9 @@ public sealed class ApexClodDodge : BotManeuver
         if (_s.ProjEtaFrames > 10f) return 0f;
         var c = v.Self.Combat;
         if (c.GrabbedActive || c.StunActive) return 0f;
-        // Prefer ApexParry when grounded with guard available (unless it's a lethal charged
-        // clod where evading outside the blast is even safer than risking a 1f parry miss).
+        // Prefer ApexParry when grounded with guard available.
         bool canParry = v.Grounded && !c.GuardBroken && !c.GuardOnCooldown(v.SelfFrame);
-        if (canParry && (ParryCharged || !_s.IncomingClodCharged)) return 0f;
+        if (canParry) return 0f;
         if (!v.Grounded && v.Self.Abilities.HasDashed) return 0f;
         return 2.18f;
     }
@@ -1286,199 +1273,5 @@ public sealed class ApexClodDodge : BotManeuver
         }
         if (_s.IncomingProj == null && _t >= 5) return false;
         return _t < 10;
-    }
-}
-
-// ── Block Charge (hold RMB in terrain → retire → double-RMB to charge a surface tile) ──
-// Turns surplus Build reservoir at safe mid/long range into a charged surface block right
-// beside us; on the very next frame ApexClodThrow sees the charged tile (score 1.62) and
-// whips a 2.56–3.52+ HP, 65 px-radius demolition clod. Interruptible by every defensive
-// maneuver and respects the <= 12 presses/s cap (>= 5f between RMB rising edges).
-public sealed class ApexBlockCharge : BotManeuver
-{
-    private readonly ApexSense  _s;
-    private readonly ApexGarden _garden;
-    public ApexBlockCharge(ApexSense s, ApexGarden garden) { _s = s; _garden = garden; }
-
-    private enum Phase { Prep, Charge, Release, Click1, Gap, Click2 }
-    private Phase   _phase;
-    private int     _t;
-    private Point   _cell;
-    private Vector2 _center;
-
-    public override int  Cooldown       => 180;
-    public override bool OwnsLocomotion => false;
-
-    public override float Score(BotView v)
-    {
-        if (!v.Grounded || v.Self.SeedBarActive) return 0f;
-        var c = v.Self.Combat;
-        if (c.BlocksAttack || c.GuardCharged || c.HitstunActive || c.StunActive || c.GrabbedActive) return 0f;
-        if (ApexSiegeDodge.IsImminentDanger(v, v.Me)) return 0f;
-        if (ApexSense.IsImminentTntDanger(v, v.Me)) return 0f;
-        if (_s.IncomingProj != null && _s.ProjEtaFrames <= 18f) return 0f;
-        float adx = MathF.Abs(v.Dx);
-        // Only spend 1.5s charging a tile at true long range (>= 180 px) where fast uncharged
-        // clods can't punish the charge tempo!
-        if (adx > 270f || adx < 180f) return 0f;   // inside ApexClodThrow's reach, or the charge is never thrown
-        if (_s.TargetOffStage) return 0f;          // they are recovering: guard the rim, don't set up
-        if (_s.Closing(v) > 55f) return 0f;
-        if (v.Self.Abilities.Meters.Build < 115f || _garden.SavingForPriorityPlant(v)) return 0f;
-        if (_s.Planting && !HasOwnPlant(v)) return 0f;   // with a garden on, it comes first
-        if (HasChargedTileInReach(v)) return 0f;
-        return TryFindChargeCell(v, out _, out _) ? 1.47f : 0f;
-    }
-
-    public override void Begin(BotView v)
-    {
-        _t = 0;
-        if (!TryFindChargeCell(v, out _cell, out _center))
-        {
-            _phase = Phase.Click2;
-            _t = 99;
-            return;
-        }
-        _phase = v.Self.SpikesSelected ? Phase.Prep : Phase.Charge;
-    }
-
-    public override bool Step(BotView v, ref PlayerInput input)
-    {
-        if (MathF.Abs(v.Dx) < 92f || v.Self.SeedBarActive
-            || v.Self.Combat.HitstunActive || v.Self.Combat.StunActive)
-        {
-            input.RightClick = false;
-            return false;
-        }
-        _t++;
-        switch (_phase)
-        {
-            case Phase.Prep:
-                input.Num1 = true;
-                input.RightClick = false;
-                if (!v.Self.SpikesSelected || _t >= 2) { _phase = Phase.Charge; _t = 0; }
-                return true;
-
-            case Phase.Charge:
-                if (v.Self.Abilities.Meters.EruptMove >= BuildMeters.BlockChargeMin + 4f)
-                {
-                    input.RightClick = false;
-                    _phase = Phase.Release;
-                    _t = 0;
-                    return true;
-                }
-                if (_t > 125 || v.Self.Abilities.Meters.Build < 20f)
-                {
-                    input.RightClick = false;
-                    return false;
-                }
-                if (!v.Solid(_cell))
-                {
-                    if (!TryFindChargeCell(v, out _cell, out _center)) { input.RightClick = false; return false; }
-                }
-                input.Shift = false;
-                input.LeftClick = false;
-                input.RightClick = true;
-                input.MouseWorldPosition = _center;
-                return true;
-
-            case Phase.Release:
-                input.RightClick = false;
-                input.MouseWorldPosition = _center;
-                if (_t >= 5)
-                {
-                    if (!v.Solid(_cell) || Vector2.Distance(_center, v.Me) > PullPointEntity.GrabReach - 10f)
-                    {
-                        if (!TryFindChargeCell(v, out _cell, out _center)) return false;
-                    }
-                    if (v.Self.Abilities.Meters.BankedCharge < BuildMeters.BlockChargeMin) return false;
-                    _phase = Phase.Click1;
-                    _t = 0;
-                }
-                return true;
-
-            case Phase.Click1:
-                input.Shift = false;
-                input.RightClick = true;
-                input.MouseWorldPosition = _center;
-                if (_t >= 2) { _phase = Phase.Gap; _t = 0; }
-                return true;
-
-            case Phase.Gap:
-                input.RightClick = false;
-                input.MouseWorldPosition = _center;
-                if (_t >= 3) { _phase = Phase.Click2; _t = 0; }
-                return true;
-
-            default: // Click2
-                if (_t > 2) { input.RightClick = false; return false; }
-                input.Shift = false;
-                input.RightClick = true;
-                input.MouseWorldPosition = _center;
-                if (v.Sim.Chunks.Charge.IsCharged(_cell.X, _cell.Y)) { input.RightClick = false; return false; }
-                return _t < 2;
-        }
-    }
-
-    public override void Abort(BotView v, ref PlayerInput input) => input.RightClick = false;
-
-    private static bool HasOwnPlant(BotView v)
-    {
-        foreach (var e in v.Sim.Entities)
-            if (e is PlantEntity p && !p.IsDead && p.Owner == v.Self.Id) return true;
-        return false;
-    }
-
-    private static bool HasChargedTileInReach(BotView v)
-    {
-        var chunks = v.Sim.Chunks;
-        var meCell = BotView.Cell(v.Me);
-        float maxR2 = (PullPointEntity.GrabReach - 10f) * (PullPointEntity.GrabReach - 10f);
-        for (int dx = -6; dx <= 6; dx++)
-        for (int dy = -5; dy <= 5; dy++)
-        {
-            int gx = meCell.X + dx, gy = meCell.Y + dy;
-            if (!chunks.Charge.IsCharged(gx, gy)) continue;
-            if (!v.Solid(gx, gy)) continue;
-            if (Vector2.DistanceSquared(BotView.CellCenter(new Point(gx, gy)), v.Me) <= maxR2)
-                return true;
-        }
-        return false;
-    }
-
-    private static bool TryFindChargeCell(BotView v, out Point cell, out Vector2 center)
-    {
-        cell = default; center = default;
-        var chunks = v.Sim.Chunks;
-        var meCell = BotView.Cell(v.Me);
-        int floorY = BarrierPlanner.GroundRow(v, meCell.X, meCell.Y, 6);
-        if (floorY < 0) floorY = meCell.Y + 2;
-        float maxR2 = (PullPointEntity.GrabReach - 14f) * (PullPointEntity.GrabReach - 14f);
-        float best = float.NegativeInfinity;
-
-        for (int dx = -5; dx <= 5; dx++)
-        {
-            int gx = meCell.X + dx;
-            for (int gy = floorY - 3; gy <= floorY; gy++)
-            {
-                if (Math.Abs(dx) <= 1 && gy >= floorY) continue;
-                if (!v.Solid(gx, gy)) continue;
-                var type = chunks.GetCellType(gx, gy);
-                if (!TileTypes.IsGrabbable(type) || chunks.Charge.IsCharged(gx, gy)) continue;
-                if (v.Solid(gx, gy - 1) && v.Solid(gx - 1, gy) && v.Solid(gx + 1, gy)) continue;
-                var c = BotView.CellCenter(new Point(gx, gy));
-                if (Vector2.DistanceSquared(c, v.Me) > maxR2) continue;
-                float s = type switch
-                {
-                    TileType.Sand => 30f,
-                    TileType.Foam => 26f,
-                    TileType.Dirt => 24f,
-                    _             => 10f,
-                };
-                if (Math.Sign(dx) == v.Toward) s += 8f;
-                s -= Math.Abs(dx);
-                if (s > best) { best = s; cell = new Point(gx, gy); center = c; }
-            }
-        }
-        return best > float.NegativeInfinity;
     }
 }

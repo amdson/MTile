@@ -18,8 +18,8 @@ namespace MTile;
 //      the muzzle, pushed outward.
 //   2. LANCE — a narrow beam along the aim that carries a DAMAGE BUDGET (in "dirt-cell
 //      units", LanceBudget) down the line. Walking outward, every solid cell it meets takes
-//      what it needs to break THROUGH ChunkMap.DamageCell (so OnTileBroken, the journal,
-//      charged-block chains and any damage scaling DamageCell applies all happen as for any
+//      what it needs to break THROUGH ChunkMap.DamageCell (so OnTileBroken, the journal
+//      and any damage scaling DamageCell applies all happen as for any
 //      other hit), the lance pays for that out of the budget and goes on with the rest; the
 //      cell that the remaining budget can't break keeps the partial damage and is where the
 //      lance stops. The budget is spent on the mid plane only: leaves (+1) in the cells

@@ -173,13 +173,13 @@ public class SpikeOverlayCrystalTests(ITestOutputHelper output)
         Assert.False(chunks.SpikeSeeds.Has(5, Spot));
         Assert.Equal(0f, chunks.Damage.Get(5, FloorRow));
 
-        // Breaking, harvesting or editing away the supporting block takes a seed with it.
+        // Breaking or editing away the supporting block takes a seed with it.
         Assert.True(chunks.TryRequestSpike(7, Spot, Teams.Player));
         Assert.True(chunks.BreakCell(7, FloorRow));
         Assert.Equal(TileState.Empty, chunks.GetCellState(7, Spot));
         Assert.False(chunks.SpikeSeeds.Has(7, Spot));
         Assert.True(chunks.TryRequestSpike(8, Spot, Teams.Player));
-        Assert.True(chunks.HarvestCell(8, FloorRow, out _));
+        Assert.True(chunks.BreakCell(8, FloorRow));
         Assert.False(chunks.SpikeSeeds.Has(8, Spot));
         Assert.True(chunks.TryRequestSpike(9, Spot, Teams.Player));
         Assert.True(chunks.EditorSetCell(9, FloorRow, TileState.Empty, TileType.Stone));

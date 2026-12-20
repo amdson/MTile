@@ -82,8 +82,7 @@ There are two entry points: `Step(PlayerInput)` for solo and `Step(p0, p1)` for 
 7. Player respawn on death (deterministic, inside `Step`; fires `OnPlayerRespawn`) — primary, then secondaries.
 8. `PreStep` on entities, then players (hitstop/rooted bodies are parked here) → spike pre-step capture → `LaunchSystem.StepSwept`, which wraps `PhysicsWorld.StepSwept` with the launch decay/reflect bookkeeping.
 9. Spike and crystal contact passes (`_spikes.Apply`, `_crystals.Apply`). These land after the respawn check, so a player they kill is dead for the next frame's tickers.
-10. Charged blocks broken this frame become `ChargedBlast` entities.
-11. Sweep up dead entities.
+10. Sweep up dead entities.
 
 `Checksum()` is a cheap order-stable FNV-1a fingerprint over the players' pose/velocity/health, the entity set (index, pose/velocity, health) in World order, the id counters, and terrain plus its sparse tables. Enemy AI state (FSM indices, vars, scratch) is not in it. It's the netcode desync guard, not a snapshot — a mismatch between peers at the same frame is a hard desync.
 
@@ -437,7 +436,7 @@ Also in the shell: a `TimeScale` slow-mo accumulator, a freeze-frame corrector i
 
 xUnit. Categories:
 - `PhysicsTests`, `GroundFrictionTests`, `MovingPlatformTests`, `JumpingStateTests` — physics/movement units.
-- `Sim/` — scenario-driven simulation tests with deterministic ascii-terrain + scripted input (`SimRunner`, `SimTerrain`, `InputScript`, `SimReport` CSV diffing). `SimRunner` follows `Simulation.Step`'s phase order but is a **partial** mirror: `Run` has no hurtboxes, entities or combat, and `RunMulti` (multiple players sharing terrain + combat registries) leaves out terrain streaming, stage tickers, `Impact.Tick`, respawn, spikes, crystals and charged blasts. For the whole loop, drive a real `Simulation`.
+- `Sim/` — scenario-driven simulation tests with deterministic ascii-terrain + scripted input (`SimRunner`, `SimTerrain`, `InputScript`, `SimReport` CSV diffing). `SimRunner` follows `Simulation.Step`'s phase order but is a **partial** mirror: `Run` has no hurtboxes, entities or combat, and `RunMulti` (multiple players sharing terrain + combat registries) leaves out terrain streaming, stage tickers, `Impact.Tick`, respawn, spikes and crystals. For the whole loop, drive a real `Simulation`.
 - `SnapshotRoundTripTests` — the rollback gate: snapshot at frame K, run to N, restore K, re-run to N, assert identical traces (incl. terrain — a ball chipping the floor and a foam build straddling the snapshot both replay bit-for-bit). Alongside it: `RollbackHarnessTests`, `InputCodecTests`, `RtcConnectionTests`, `TwoPlayerStepTests`.
 - `Animation/` — ~25 files covering the solver (`AnimSolverTests`, `FixedPointSolverTests`, `NoPenetrationSolverTests`, `ParkourGripSolverTests`, `ActionAimSolverTests`), blending/overlays, rig/IK, and sprite skin. Files prefixed `Zzz` are slow soak tests, named to run last.
 

@@ -66,7 +66,6 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
 
     public TileType OrbType;    // material seed for the ball (press-time block type; dominant harvest after)
     public int      HarvestBlocks;  // blocks taken at break-out — >0 ⇔ this grab took something (recovery gate)
-    public int      ChargedBlocks;  // how many of those were charged tiles — the ball's blast scaling
     public EntityId BallId;     // the ball spawned at break-out, EntityId.None until then
     public EntityId ThrowerId;  // entity that initiated the grab (forwarded to the spawned clod)
     public float    HandoffTime;   // seconds since the action released the point
@@ -129,7 +128,7 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
         // allocation on the sim path, and a fixed winner-scan order.
         Span<int> counts = stackalloc int[TileTypeCount];
         Span<(int Gtx, int Gty)> harvested = stackalloc (int, int)[64];
-        int taken = 0, charged = 0;
+        int taken = 0;
         for (int dy = -span; dy <= span; dy++)
         for (int dx = -span; dx <= span; dx++)
         {
@@ -138,17 +137,14 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
             if (chunks.GetCellState(gtx, gty) != TileState.Solid) continue;
             var type = chunks.GetCellType(gtx, gty);
             if (!TileTypes.IsGrabbable(type)) continue;   // hardened rock isn't harvestable
-            // Harvested, not destroyed: a charged tile's charge goes into the clod
-            // rather than detonating here (ChunkMap.HarvestCell).
-            if (!chunks.HarvestCell(gtx, gty, out bool wasCharged)) continue;
+            if (!chunks.BreakCell(gtx, gty)) continue;
             counts[(int)type]++;
-            if (wasCharged) charged++;
             if (taken < harvested.Length) harvested[taken] = (gtx, gty);
             taken++;
         }
         if (taken == 0) return false;
         var shape = ClodShape.Build(harvested[..Math.Min(taken, harvested.Length)]);
-        SpawnBall(spawner, site, taken, DominantType(counts), charged, shape);
+        SpawnBall(spawner, site, taken, DominantType(counts), shape);
         return true;
     }
 
@@ -228,21 +224,20 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
 
     // The harvest becomes a ball: either launched straight toward the mouse on break-out
     // (GrabAutoThrowOnBreakout) or born at rest tracking this point for carry-and-swipe.
-    private void SpawnBall(IEntitySpawner spawner, Vector2 at, int blocks, TileType type, int charged, ClodShapeMask shape = default)
+    private void SpawnBall(IEntitySpawner spawner, Vector2 at, int blocks, TileType type, ClodShapeMask shape = default)
     {
         OrbType       = type;
         HarvestBlocks = blocks;
-        ChargedBlocks = charged;
         var cfg = MovementConfig.Current;
         LobbedAreaProjectile ball;
         if (cfg.GrabAutoThrowOnBreakout)
         {
             var launchVel = ComputeAutoThrowVelocity(at, blocks, type, cfg);
-            ball = LobbedAreaProjectile.MakeAutoThrown(at, launchVel, blocks, type, spawner.HitIds.Next(), Faction, charged, shape, ThrowerId);
+            ball = LobbedAreaProjectile.MakeAutoThrown(at, launchVel, blocks, type, spawner.HitIds.Next(), Faction, shape, ThrowerId);
         }
         else
         {
-            ball = LobbedAreaProjectile.MakeTracking(at, blocks, type, spawner.HitIds.Next(), Faction, Id, charged, shape, ThrowerId);
+            ball = LobbedAreaProjectile.MakeTracking(at, blocks, type, spawner.HitIds.Next(), Faction, Id, shape, ThrowerId);
         }
         ball.Team = Team;      // the ball fights for whoever pulled it
         spawner.SpawnEntity(ball);
@@ -554,17 +549,13 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
     {
         Span<int> counts = stackalloc int[TileTypeCount];
         Span<(int Gtx, int Gty)> harvested = stackalloc (int, int)[PeelMemberBuffer.Capacity];
-        int taken = 0, charged = 0;
+        int taken = 0;
         for (int i = 0; i < _group.Count; i++)
         {
             ref var m = ref _group.Members[i];
             var type = chunks.GetCellType(m.Gtx, m.Gty);
-            // Harvested, as in RipBlocks: a charged tile peeled into the clod carries
-            // its charge with it instead of going off here — it is what turns the throw
-            // from a splat into a demolition charge (LobbedAreaProjectile).
-            if (!chunks.HarvestCell(m.Gtx, m.Gty, out bool wasCharged)) continue;
+            if (!chunks.BreakCell(m.Gtx, m.Gty)) continue;
             counts[(int)type]++;
-            if (wasCharged) charged++;
             if (taken < harvested.Length) harvested[taken] = (m.Gtx, m.Gty);
             taken++;
         }
@@ -572,7 +563,7 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
         _group.Strain = 0f;
         if (taken == 0) return;
         var shape = ClodShape.Build(harvested[..Math.Min(taken, harvested.Length)]);
-        SpawnBall(spawner, com, taken, DominantType(counts), charged, shape);
+        SpawnBall(spawner, com, taken, DominantType(counts), shape);
     }
 
     // Block ownership (Plans/BLOCK_OWNERSHIP_SPIKES.md §1): a cell the grabbing player
@@ -616,7 +607,6 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
         s.SwipeVel      = SwipeVel;
         s.TileType      = OrbType;
         s.HarvestBlocks = HarvestBlocks;
-        s.ChargedBlocks = ChargedBlocks;
         s.LinkedId      = BallId;
         s.HandoffTime   = HandoffTime;
         s.ThrowerId     = ThrowerId;
@@ -631,7 +621,6 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
         SwipeVel      = s.SwipeVel;
         OrbType       = s.TileType;
         HarvestBlocks = s.HarvestBlocks;
-        ChargedBlocks = s.ChargedBlocks;
         BallId        = s.LinkedId;
         HandoffTime   = s.HandoffTime;
         ThrowerId     = s.ThrowerId;

@@ -138,14 +138,6 @@ public class BlockPaintAction : ActionState
         // dry, so a press in open air with a live charge used to spend it by accident.
         vars.ChargeGesture = BlockEruptionHelpers.IsCursorInSolid(ctx)
                           || ab.Meters.ChargeLocksPaint;
-
-        // Second click of a double-click, on a block, with a full meter banked: spend the
-        // whole charge to mark that block instead. Rides this action's Enter rather than
-        // living in an ActionState of its own because it is instantaneous — no duration to
-        // animate, no slot to hold — and the hold it arrives on is already this action's.
-        // A charged block still starts a charging hold from here, so a player who keeps
-        // the button down after the second click begins refilling immediately.
-        BlockEruptionHelpers.TryChargeBlock(ctx, ab);
     }
 
     public override void Update(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
@@ -213,8 +205,7 @@ public class BlockPaintAction : ActionState
         if (vars.SpikeMode)
         {
             // The crystal wave: the same release, a crystal ball. Priced in meter units
-            // (CrystalWave.UnitsPerCrystal), not by material, and charged blocks are not
-            // recruited — the wave is a sweep, not a mound.
+            // (CrystalWave.UnitsPerCrystal), not by material.
             if (!ab.Meters.CrystalWaveReady) return;
             float crystals = ab.Meters.ConsumeCrystalMass();
             if (crystals <= 0f) return;
@@ -223,12 +214,7 @@ public class BlockPaintAction : ActionState
             return;
         }
 
-        // Charged blocks around the launch site cash themselves into this eruption. Done
-        // only once every other gate has passed, so a release that doesn't erupt never
-        // silently discharges the wall the player was saving.
-        int   recruited = BlockEruptionHelpers.RecruitChargedBlocks(ctx.Chunks, launchPos);
-        float mass = ab.Meters.ConsumeEruptionMass(ctx.ActiveBlockType,
-                                                   recruited * BuildMeters.EruptMax);
+        float mass = ab.Meters.ConsumeEruptionMass(ctx.ActiveBlockType);
         if (mass <= 0f) return;
         ctx.Spawner.SpawnEntity(new MassBall(
             launchPos, vars.BallVel, mass, ctx.ActiveBlockType, ctx.Faction) { Team = ctx.Team });
@@ -794,110 +780,6 @@ internal static class BlockEruptionHelpers
             gtx = _x; gty = _y;
             return true;
         }
-    }
-
-    // ── Block charge (double-RMB on a block, paid for with the whole meter) ──────
-    //
-    // The second spend for a banked avalanche charge. The first is the eruption (release
-    // a fast stroke); this one is the opposite gesture in every way — stationary, aimed
-    // at one cell, and all-or-nothing — so it is worth the whole meter and a gate well
-    // above the eruption's.
-    //
-    // Detected off the Controller ring rather than a latched timer, for the same reason
-    // everything else in the sim is: a rollback that rewinds the input rewinds the
-    // gesture with it, and there is no half-armed double-click left stranded across a
-    // reconcile. The ring is 32 frames, so the whole window has to fit inside that.
-
-    // Max frames the first click may be held. A double-click is two CLICKS: this is what
-    // rejects the far more common sequence of a long charging hold, a release, and one
-    // ordinary press — which is otherwise indistinguishable from click-release-click.
-    private const int DoubleClickHoldFrames = 12;   // 0.2s
-    // Max release gap between the two clicks.
-    private const int DoubleClickGapFrames  = 12;   // 0.2s
-
-    // True on the exact frame RMB goes down for the second time in a double-click.
-    public static bool IsRightDoubleClick(EnvironmentContext ctx)
-    {
-        var ctrl = ctx.Controller;
-        if (ctrl == null) return false;
-        if (!ctx.Input.RightClick) return false;
-        if (ctrl.GetPrevious(1).RightClick) return false;      // not a press edge
-
-        // Walk back through the gap, then through the first click's hold. Running off
-        // either budget means this press isn't the second half of a double-click.
-        int i = 1;
-        for (; i <= DoubleClickGapFrames; i++)
-            if (ctrl.GetPrevious(i).RightClick) break;
-        if (i > DoubleClickGapFrames) return false;            // gap too long / no prior press
-
-        // i is now the newest down-frame of the first click; look for where that press
-        // began. Finding its rising edge inside the budget means it was a click.
-        int end = i + DoubleClickHoldFrames;
-        for (i++; i <= end; i++)
-            if (!ctrl.GetPrevious(i).RightClick) return true;  // first click ended in time
-        return false;                                          // it was a hold, not a click
-    }
-
-    // Spend the full avalanche meter to charge the solid cell under the cursor. No-op
-    // (and no spend) if the gesture isn't a double-click, the cell isn't solid, the cell
-    // is already charged, or the meter is short. Returns true if a block was charged.
-    //
-    // No reach gate, deliberately: building the charge has none either — you can bury the
-    // cursor in any wall on screen and hold — so gating the spend would make the meter
-    // fillable at range and spendable only up close.
-    public static bool TryChargeBlock(EnvironmentContext ctx, PlayerAbilityState ab)
-    {
-        if (ctx.Chunks == null || ab?.Meters == null) return false;
-        if (!IsRightDoubleClick(ctx)) return false;
-
-        var (gtx, gty) = CursorCell(ctx);
-        if (ctx.Chunks.GetCellState(gtx, gty) != TileState.Solid) return false;
-        if (ctx.Chunks.Charge.IsCharged(gtx, gty)) return false;   // don't pay twice
-        if (!ab.Meters.TrySpendForBlockCharge()) return false;
-
-        ctx.Chunks.Charge.Set(gtx, gty);
-        return true;
-    }
-
-    // ── Charged-block recruitment (the eruption's side of the bargain) ───────────
-    //
-    // An eruption fired near charged blocks pulls their charge into itself. This is the
-    // second use for a charge and the only way an eruption gets bigger than the meter:
-    // each recruited block throws a WHOLE EruptMax into the pot on top of whatever was
-    // banked, so a wall staged with two charges erupts three meters wide.
-    //
-    // The blocks DISCHARGE but are not broken. An eruption is a building verb — having
-    // it eat the wall the player spent four seconds charging would fight the thing it
-    // is for — and the tint going out is the feedback that the charge was spent.
-    //
-    // Scanned row-major over the bounding square in ascending cell order, so the count
-    // (and therefore the ball's mass) is identical on both peers and across a rollback
-    // replay.
-    // Px, deliberately independent of tile size (4.5 tiles at the old 16px grid).
-    private const float EruptRecruitRadiusPx = 72f;
-
-    // Discharge every charged cell within the recruit radius of `at`; returns how many.
-    // Callers multiply by BuildMeters.EruptMax to get the charge units contributed.
-    public static int RecruitChargedBlocks(ChunkMap chunks, Vector2 at)
-    {
-        if (chunks == null) return 0;
-
-        int   cx     = (int)MathF.Floor(at.X / Chunk.TileSize);
-        int   cy     = (int)MathF.Floor(at.Y / Chunk.TileSize);
-        int   span   = (int)MathF.Ceiling(EruptRecruitRadiusPx / Chunk.TileSize);
-        float r2     = EruptRecruitRadiusPx * EruptRecruitRadiusPx;
-
-        int taken = 0;
-        for (int dy = -span; dy <= span; dy++)
-        for (int dx = -span; dx <= span; dx++)
-        {
-            int gtx = cx + dx, gty = cy + dy;
-            if (!chunks.Charge.IsCharged(gtx, gty)) continue;
-            if (Vector2.DistanceSquared(CellCenter(gtx, gty), at) > r2) continue;
-            chunks.Charge.Clear(gtx, gty);
-            taken++;
-        }
-        return taken;
     }
 }
 

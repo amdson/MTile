@@ -35,10 +35,6 @@ public sealed partial class ChunkRenderer
     private const int TileGutter   = (Chunk.TileSize + 15) / 16;
     internal const int TileDrawSize = Chunk.TileSize - TileGutter;
 
-    // How far a charged tile's fill is pulled toward white. Charge is binary, so this is
-    // one constant and not a ramp — the tint has to read as a state, not a quantity.
-    private const float ChargeTint = 0.7f;
-
     public ChunkRenderer(SpriteBatch spriteBatch, Texture2D pixel, Camera camera,
                          GraphicsDevice graphicsDevice)
     {
@@ -559,7 +555,6 @@ public sealed partial class ChunkRenderer
                     if (!_light.IsSolid(gtx, gty - 1)) airFlags |= EdgeTop;
                     if (!_light.IsSolid(gtx + 1, gty)) airFlags |= EdgeRight;
                     if (!_light.IsSolid(gtx, gty + 1)) airFlags |= EdgeBottom;
-                    if (chunks.Charge.IsCharged(gtx, gty)) airFlags |= TileCharged;
                 }
                 else
                 {
@@ -832,10 +827,10 @@ public sealed partial class ChunkRenderer
     // How dark a fully damaged tile's fill gets (unchanged from the flat look).
     private const float DamageDarkness = 0.7f;
     // What the top band lerps toward — warm rather than pure white, so it reads as light
-    // falling on the material and not as the charged-tile white.
+    // falling on the material.
     private static readonly Color CapLight = new(255, 242, 214);
 
-    internal const int EdgeLeft = 1, EdgeTop = 2, EdgeRight = 4, EdgeBottom = 8, TileCharged = 16;
+    internal const int EdgeLeft = 1, EdgeTop = 2, EdgeRight = 4, EdgeBottom = 8;
 
     private readonly TerrainLightField _light = new();
     // This frame's light field (valid after Draw) — for lighting things that stand in the
@@ -883,10 +878,6 @@ public sealed partial class ChunkRenderer
         // as a faint grid inside one body; edges against a non-solid cell get the strong
         // silhouette colour, on all four sides (the fill pass cuts itself back on an
         // exposed left/top, which the right/bottom gutter alone never outlined).
-        //
-        // Charged tiles invert it: a white border instead of a dark one, on every side.
-        // The fill tint alone can't carry the state for every material — foam's base
-        // color is already near-white — so the border does the work the fill can't.
         for (int tx = tx0; tx <= tx1; tx++)
             for (int ty = ty0; ty <= ty1; ty++)
             {
@@ -909,14 +900,12 @@ public sealed partial class ChunkRenderer
                 if (!_light.IsSolid(gtx, gty - 1)) flags |= EdgeTop;
                 if (!_light.IsSolid(gtx + 1, gty)) flags |= EdgeRight;
                 if (!_light.IsSolid(gtx, gty + 1)) flags |= EdgeBottom;
-                bool charged = chunk.ChargedCount > 0 && (chunk.Flags[tx, ty] & CellFlags.Charged) != 0;
-                if (charged) flags |= TileCharged;
                 _tileFlags[i] = (byte)(flags | 128);
 
                 int x = gtx * T, y = gty * T;
                 _spriteBatch.Draw(_pixel, new Rectangle(x, y, T, T),
-                    charged ? Color.White : Color.Lerp(color, Color.Black, InteriorLineDarkness));
-                if (charged || (flags & (EdgeLeft | EdgeTop | EdgeRight | EdgeBottom)) == 0) continue;
+                    Color.Lerp(color, Color.Black, InteriorLineDarkness));
+                if ((flags & (EdgeLeft | EdgeTop | EdgeRight | EdgeBottom)) == 0) continue;
                 var sil = Color.Lerp(baseColor, Color.Black, SilhouetteDarkness);
                 if ((flags & EdgeLeft)   != 0) _spriteBatch.Draw(_pixel, new Rectangle(x, y, S, T), sil);
                 if ((flags & EdgeRight)  != 0) _spriteBatch.Draw(_pixel, new Rectangle(x + T - S, y, S, T), sil);
@@ -938,12 +927,6 @@ public sealed partial class ChunkRenderer
                 int gtx = baseX + tx, gty = baseY + ty;
                 var type = chunk.Tiles[tx, ty].Type;
                 var color = _tileColor[i];
-                // Charge tints AFTER damage so a charged tile that's also cracked still
-                // reads as charged — the two are independent states, and the one the
-                // player spent a whole meter on is the one that has to survive the mix.
-                // It goes over the cap bands too, for the same reason.
-                bool charged = (flags & TileCharged) != 0;
-
                 int cellX = gtx * T, cellY = gty * T;
                 int x0 = cellX + ((flags & EdgeLeft) != 0 ? S : 0);
                 int y0 = cellY + ((flags & EdgeTop)  != 0 ? S : 0);
@@ -953,13 +936,13 @@ public sealed partial class ChunkRenderer
                 if ((flags & EdgeTop) != 0 && y1 - y0 > CapBandPx)
                 {
                     FillStrip(new Rectangle(x0, y0, x1 - x0, CapBandPx), cellX, cellY, src,
-                        Color.Lerp(color, CapLight, CapHighlight), charged);
+                        Color.Lerp(color, CapLight, CapHighlight));
                     y0 += CapBandPx;
                 }
                 if ((flags & EdgeBottom) != 0 && y1 - y0 > CapBandPx)
                 {
                     FillStrip(new Rectangle(x0, y1 - CapBandPx, x1 - x0, CapBandPx), cellX, cellY, src,
-                        Color.Lerp(color, Color.Black, CapShadow), charged);
+                        Color.Lerp(color, Color.Black, CapShadow));
                     y1 -= CapBandPx;
                 }
                 if (SideFaceShadow > 0f)
@@ -967,25 +950,24 @@ public sealed partial class ChunkRenderer
                     var side = Color.Lerp(color, Color.Black, SideFaceShadow);
                     if ((flags & EdgeLeft) != 0 && x1 - x0 > TileGutter)
                     {
-                        FillStrip(new Rectangle(x0, y0, TileGutter, y1 - y0), cellX, cellY, src, side, charged);
+                        FillStrip(new Rectangle(x0, y0, TileGutter, y1 - y0), cellX, cellY, src, side);
                         x0 += TileGutter;
                     }
                     if ((flags & EdgeRight) != 0 && x1 - x0 > TileGutter)
                     {
-                        FillStrip(new Rectangle(x1 - TileGutter, y0, TileGutter, y1 - y0), cellX, cellY, src, side, charged);
+                        FillStrip(new Rectangle(x1 - TileGutter, y0, TileGutter, y1 - y0), cellX, cellY, src, side);
                         x1 -= TileGutter;
                     }
                 }
-                FillStrip(new Rectangle(x0, y0, x1 - x0, y1 - y0), cellX, cellY, src, color, charged);
+                FillStrip(new Rectangle(x0, y0, x1 - x0, y1 - y0), cellX, cellY, src, color);
             }
     }
 
     // One strip of a tile's fill. `src` is the tile's whole grain patch (cell-sized,
     // 1:1 with pixels); the strip samples the part of it that it covers, so cutting a
     // fill into strips never shifts the grain.
-    private void FillStrip(Rectangle dest, int cellX, int cellY, Rectangle src, Color color, bool charged)
+    private void FillStrip(Rectangle dest, int cellX, int cellY, Rectangle src, Color color)
     {
-        if (charged) color = Color.Lerp(color, Color.White, ChargeTint);
         if (Atlas != null)
             _spriteBatch.Draw(Atlas.Texture, dest,
                 new Rectangle(src.X + dest.X - cellX, src.Y + dest.Y - cellY, dest.Width, dest.Height), color);

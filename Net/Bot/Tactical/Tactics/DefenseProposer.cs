@@ -46,7 +46,7 @@ public sealed class DefenseProposer : IProposer
         _escapeGrab = new EscapeGrabManeuver();
         _siegeDodge = new ApexSiegeDodge();
         _tntReact   = new ApexTntReact(sense);
-        _clodDodge  = new ApexClodDodge(sense) { ParryCharged = true };
+        _clodDodge  = new ApexClodDodge(sense);
         _coverWall  = new ApexCoverWall(sense);
         _parry      = new ApexParry(sense) { TrackCore = true, ProjectileLead = 3.5f };
         _foamClear  = new ApexFoamClear(sense);

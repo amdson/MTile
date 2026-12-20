@@ -36,7 +36,7 @@ public sealed class TntExplosive : Entity, ITelegraphSource
     // ── Charge-scaled detonation power (Charge ∈ [0, 1]) ────────────────────────
     public const float MinBlastRadius        = 56f;     // ~5.1 tiles uncharged
     public const float MaxBlastRadius        = 92f;     // ~8.4 tiles fully charged
-    public const float MinBodyDamage         = 1.6f;    // out of 5 HP uncharged (> ChargedBlast 1.5)
+    public const float MinBodyDamage         = 1.6f;    // out of 5 HP uncharged
     public const float MaxBodyDamage         = 3.0f;    // 60% of a player's HP bar at full charge
     public const float OuterRimDamageScale   = 0.75f;   // outer ring [0.65R..1.0R] damage factor
     public const float MinBlastKnockback     = 540f;    // impulse (px/s · mass-units)

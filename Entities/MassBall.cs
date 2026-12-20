@@ -52,9 +52,7 @@ public class MassBall : Projectile
     public override EntityKind Kind => EntityKind.MassBall;
 
     // Build mass left to leak, in tile-equivalents. Read-only view for tests and
-    // feedback — a supercharged eruption (charged blocks recruited at launch,
-    // BlockEruptionHelpers.RecruitChargedBlocks) is simply one of these carrying a
-    // number well past what a full meter alone could buy.
+    // feedback.
     public float BuildMass => _mass;
     // The material it builds (render-side fill forecast reads it).
     public TileType BlockType => _tileType;

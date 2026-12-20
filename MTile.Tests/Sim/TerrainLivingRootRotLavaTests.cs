@@ -494,7 +494,7 @@ public class TerrainLivingRootRotLavaTests
     public void DenseChunkAttributes_LargeScale_ZeroIdleSnapshotCopy_AndExactJournalRewind()
     {
         // Populate 10,240 cells (40 chunks = 8×5 chunks) with simultaneous LivingRoot + Rot,
-        // plus Charged flags and multi-layer Damage, and verify dense chunk storage,
+        // plus multi-layer Damage, and verify dense chunk storage,
         // zero-allocation idle snapshot captures, O(1) incremental TerrainHash parity,
         // and exact journal rewind across existing and lazily-created chunks.
         var c = new ChunkMap();
@@ -526,8 +526,6 @@ public class TerrainLivingRootRotLavaTests
         Assert.Equal(0, c.LivingRoots.BrokenCount);
         Assert.Equal(0, c.RotOverlay.DecayingCount);
 
-        c.Charge.Set(10, 10);
-        c.Charge.Set(90, 40);
         c.Damage.ApplyDamage(10, 10, TileZLayer.Mid, 0.5f, 2f);
         c.Damage.ApplyDamage(10, 10, TileZLayer.Background, 0.3f, 2f);
         c.Damage.ApplyDamage(90, 40, TileZLayer.Foreground, 0.25f, 1f);
@@ -546,8 +544,6 @@ public class TerrainLivingRootRotLavaTests
         // Mutate across existing chunks AND a brand-new unloaded chunk (99, 99).
         c.LivingRoots.Remove(10, 10);
         c.RotOverlay.Remove(90, 40);
-        c.Charge.Clear(10, 10);
-        c.Charge.Set(200, 200);
         c.LivingRoots.Add(200, 200, TileType.Sand, regenFrames: 18);
         c.RotOverlay.Add(200, 200);
         c.Damage.Clear(10, 10, TileZLayer.Mid);
@@ -559,12 +555,9 @@ public class TerrainLivingRootRotLavaTests
         c.RestoreTerrain(snap);
         Assert.Equal(W * H, c.LivingRoots.Count);
         Assert.Equal(W * H, c.RotOverlay.Count);
-        Assert.Equal(2, c.Charge.Count);
         Assert.Equal(3, c.Damage.Count);
         Assert.True(c.LivingRoots.Has(10, 10));
         Assert.True(c.RotOverlay.Has(90, 40));
-        Assert.True(c.Charge.IsCharged(10, 10));
-        Assert.False(c.Charge.IsCharged(200, 200));
         Assert.False(c.IsChunkLoadedAt(200, 200));
         Assert.Equal(0.5f, c.Damage.Get(10, 10, TileZLayer.Mid));
         Assert.Equal(0.3f, c.Damage.Get(10, 10, TileZLayer.Background));
@@ -586,10 +579,9 @@ public class TerrainLivingRootRotLavaTests
         c[Point.Zero] = ch;
         c.RecomputeTerrainHash();
 
-        // State A: living root + rot + charge + damage across all 3 layers.
+        // State A: living root + rot + damage across all 3 layers.
         c.LivingRoots.Add(4, 5, TileType.Stone, regenFrames: 22);
         c.RotOverlay.Add(4, 5);
-        c.Charge.Set(4, 5);
         c.Damage.ApplyDamage(4, 5, TileZLayer.Mid, 0.7f, 2f);
         c.Damage.ApplyDamage(4, 5, TileZLayer.Background, 0.4f, 2f);
         c.Damage.ApplyDamage(4, 5, TileZLayer.Foreground, 0.2f, 2f);
@@ -599,7 +591,6 @@ public class TerrainLivingRootRotLavaTests
         // State B: everything cleared.
         c.LivingRoots.Remove(4, 5);
         c.RotOverlay.Remove(4, 5);
-        c.Charge.Clear(4, 5);
         c.Damage.Clear(4, 5, TileZLayer.Mid);
         c.Damage.Clear(4, 5, TileZLayer.Background);
         c.Damage.Clear(4, 5, TileZLayer.Foreground);
@@ -614,7 +605,6 @@ public class TerrainLivingRootRotLavaTests
         Assert.Equal(TileType.Stone, lr.OriginalType);
         Assert.Equal(22, lr.RegenFrames);
         Assert.True(c.RotOverlay.Has(4, 5));
-        Assert.True(c.Charge.IsCharged(4, 5));
         Assert.Equal(0.7f, c.Damage.Get(4, 5, TileZLayer.Mid));
         Assert.Equal(0.4f, c.Damage.Get(4, 5, TileZLayer.Background));
         Assert.Equal(0.2f, c.Damage.Get(4, 5, TileZLayer.Foreground));
@@ -623,14 +613,12 @@ public class TerrainLivingRootRotLavaTests
         Assert.Equal(hashB, c.TerrainHash);
         Assert.Equal(0, c.LivingRoots.Count);
         Assert.Equal(0, c.RotOverlay.Count);
-        Assert.Equal(0, c.Charge.Count);
         Assert.Equal(0, c.Damage.Count);
 
         c.RestoreDense(capA);
         Assert.Equal(hashA, c.TerrainHash);
         Assert.Equal(1, c.LivingRoots.Count);
         Assert.Equal(1, c.RotOverlay.Count);
-        Assert.Equal(1, c.Charge.Count);
         Assert.Equal(3, c.Damage.Count);
     }
 }

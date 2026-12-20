@@ -2,7 +2,7 @@
 
 Flagship diverse grandmaster bot combining the strongest components across MTile's roster:
 
-- **Micro-defense & reflexes:** `EscapeGrabManeuver`, `ApexParry` (3.5f projectile lead, core tracking), `ApexClodDodge` (parry-charged), `ApexSiegeDodge`, and `ApexTntReact` with clean preemption over setup maneuvers.
+- **Micro-defense & reflexes:** `EscapeGrabManeuver`, `ApexParry` (3.5f projectile lead, core tracking), `ApexClodDodge`, `ApexSiegeDodge`, and `ApexTntReact` with clean preemption over setup maneuvers.
 - **Void & fissure mobility:** Dedicated `AstraCrossing` chasm jumps (timed double-jump + midair dash) and dirt bridge extension, guarded by `VoidGuard` + `SpikeGuard` + projectile/attack-aware crossing checks.
 - **Diverse offensive toolkit:**
   - `ParagonCrystalStrip`: 3–4 cell forward-rippling Shift+RMB crystal spike waves (with upward aerial tip against jumping/elevated targets, working over existing ground spikes).

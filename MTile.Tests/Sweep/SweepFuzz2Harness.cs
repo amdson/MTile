@@ -823,10 +823,10 @@ public static class SweepFuzz2
                 else _lastDrop[i] = int.MinValue / 2;
                 if (p.Facing != 1 && p.Facing != -1) Add(f, "facing", $"P{i + 1} facing {p.Facing}");
                 var m = p.Abilities.Meters;
-                if (m.Build < -1e-3f || m.BuildMove < -1e-3f || m.EruptMove < -1e-3f || m.BankedCharge < -1e-3f
+                if (m.Build < -1e-3f || m.BuildMove < -1e-3f || m.EruptMove < -1e-3f
                     || m.Build > BuildMeters.BuildMax + 1e-3f || m.BuildMove > BuildMeters.MoveMax + 1e-3f || m.EruptMove > BuildMeters.EruptMax + 1e-3f
-                    || !float.IsFinite(m.Build + m.BuildMove + m.EruptMove + m.BankedCharge))
-                    Add(f, "meters-range", $"P{i + 1} build {m.Build} move {m.BuildMove} erupt {m.EruptMove} banked {m.BankedCharge}");
+                    || !float.IsFinite(m.Build + m.BuildMove + m.EruptMove))
+                    Add(f, "meters-range", $"P{i + 1} build {m.Build} move {m.BuildMove} erupt {m.EruptMove}");
 
                 // burial: centre cell (the pilot's), and body extent (SAT depth into any one solid cell)
                 int gx = (int)MathF.Floor(b.Position.X / Chunk.TileSize), gy = (int)MathF.Floor(b.Position.Y / Chunk.TileSize);

@@ -10,7 +10,7 @@ namespace MTile;
 // the lintel. Once open it never closes.
 //
 // Tiles go through ChunkMap.EditorSetCell: journaled (rolls back with the terrain), no
-// OnTileBroken, no debris, no charged-blast queue, no damage to anyone.
+// OnTileBroken, no debris, no damage to anyone.
 //
 // TutorialData use: Channel; Cell = top-left tile; Size = w x h tiles;
 // B0 = opened (latched); I0 = rows cleared so far; I1 = frames until the next row.

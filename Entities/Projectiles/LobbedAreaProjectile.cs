@@ -83,37 +83,15 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
     // TILE damage of the burst (what it chips off terrain). Flat: a clod's terrain bite
     // doesn't grow with its size — the mound it deposits does.
     private const float ExplosionDamage   = TileDamage.TileMaxHP * 0.8f;
-    // BODY damage scales with what's in the clod, and charge counts twice:
-    //   (BodyDamagePerBlock · (plain + ChargedBlockWeight · charged)) · (1 + ChargedBodyMul · charged)
-    // Additive — a charged block is worth ChargedBlockWeight plain ones in the sum —
-    // and multiplicative — each one also scales the whole clod. The carry bleed eats
-    // plain blocks, never charged ones. With the player's 5 HP:
-    //   4 plain 0.8 · 9 plain 1.8 · 1c+4p 2.56 · 2c+4p 5.28 · 3c alone 6.72 ·
-    //   3c+2p 7.84 · 3c+4p 8.96 · 4c+5p 14.3 · 6c+3p 25.0   (uncapped)
-    // No guard special case: a perfect parry still absorbs it, but a held guard leaks
-    // up to 75% (CombatState.ResolveGuard), so anything over ~6.7 kills through one —
-    // which three charged blocks always clear.
+    // BODY damage scales with what's in the clod: BodyDamagePerBlock · blocks.
+    // With the player's 5 HP: 4 blocks 0.8 · 9 blocks 1.8.
     private const float BodyDamagePerBlock = 0.2f;
-    private const float ChargedBlockWeight = 4f;
-    private const float ChargedBodyMul     = 0.6f;
     // The core hit, at the blast's center — the radial segments ring the center at
     // ExplosionRadius, so without this the body actually struck (which sits AT the
     // center) is the one thing the explosion misses. Half-size tracks the drawn orb so
     // the contact fuse and the damage it deals cover the same region, floored so a
     // nearly-crumbled clod still connects.
     private const float CoreMinHalfSize   = 10f;
-    // ── Charged clods (World/TileCharge.cs) ──────────────────────────────────────
-    // A charged tile costs a whole avalanche meter — two seconds of committed holding —
-    // so a clod with even one in it is a deliberately expensive object and the payoff
-    // has to read as such. Damage leads, knockback and reach follow more gently: the
-    // point is that a charged clod BREAKS things, not that it launches them to orbit.
-    private const float ChargedDamagePerBlock    = 1.5f;   // TILE damage: ×2.5 at one, ×4 at two
-    private const float ChargedKnockbackPerBlock = 0.6f;
-    private const float ChargedRadiusPerBlock    = 0.35f;
-    // How far a charged clod's orb is pulled toward white. Same language as the tile
-    // tint in ChunkRenderer, so "this thing is charged" reads identically on the ground
-    // and in the air.
-    private const float ChargedTint              = 0.7f;
     private const float BodyRadius        = 5f;
     // Drawn radius at full charge; scales with √(blocks remaining) like the old held orb.
     private const float OrbMaxRadius      = PlayerCharacter.Radius * 0.9f;
@@ -142,10 +120,6 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
     private bool     _tracking;
     private EntityId _pointId;
     private int      _harvest;
-    // Charged tiles that went into this clod (grab path only). Fixed at break-out —
-    // the bleed eats Budget, never this, so a clod carried until it is nearly gone
-    // still detonates like the charge it was packed with.
-    private int      _charged;
     private float    _carryTime;
     private float    _chaseTime;
     private Vector2  _spawnPos;
@@ -168,7 +142,6 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
     public EntityId      PointId        => _pointId;
     public int           Budget         => _budget;
     public int           HarvestBlocks  => _harvest;
-    public int           ChargedBlocks  => _charged;
     public TileType      TileType       => _tileType;
     public ClodShapeMask ShapeMask      => _shapeMask;
     public float         SpinAngle      => _spinAngle;
@@ -192,7 +165,6 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
         s.Tracking      = _tracking;
         s.LinkedId      = _pointId;
         s.HarvestBlocks = _harvest;
-        s.ChargedBlocks = _charged;
         s.CarryTime     = _carryTime;
         s.ChaseTime     = _chaseTime;
         s.SpawnPos      = _spawnPos;
@@ -214,7 +186,6 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
         _tracking  = s.Tracking;
         _pointId   = s.LinkedId;
         _harvest   = s.HarvestBlocks;
-        _charged   = s.ChargedBlocks;
         _carryTime   = s.CarryTime;
         _chaseTime   = s.ChaseTime;
         _spawnPos    = s.SpawnPos;
@@ -228,7 +199,7 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
         _selfHarmArmed  = s.SelfHarmArmed;
     }
 
-    public LobbedAreaProjectile(Vector2 pos, Vector2 launchVelocity, int budget, TileType tileType, int hitId, Faction owner, int charged = 0, ClodShapeMask shape = default, EntityId throwerId = default)
+    public LobbedAreaProjectile(Vector2 pos, Vector2 launchVelocity, int budget, TileType tileType, int hitId, Faction owner, ClodShapeMask shape = default, EntityId throwerId = default)
         : base(new PhysicsBody(Polygon.CreateRegular(BodyRadius, 6), pos), health: 0.1f, lifetime: LifeSeconds, owner: owner)
     {
         var cfg          = MovementConfig.Current;
@@ -239,7 +210,6 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
         Sprite        = new MassOrbSprite(tileType, Sprites.Ball(BodyRadius).Pose, BodyRadius);
         _budget       = budget;
         _harvest      = budget;
-        _charged      = charged;
         _tileType     = tileType;
         _hitId        = hitId;
         _spawnPos     = pos;
@@ -253,20 +223,18 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
     // behind _spawnPos without self-detonating on frame 1 (entities still detonate it).
     public static LobbedAreaProjectile MakeAutoThrown(
         Vector2 pos, Vector2 launchVelocity, int blocks, TileType tileType,
-        int hitId, Faction owner, int charged = 0, ClodShapeMask shape = default, EntityId throwerId = default)
+        int hitId, Faction owner, ClodShapeMask shape = default, EntityId throwerId = default)
     {
-        return new LobbedAreaProjectile(pos, launchVelocity, blocks, tileType, hitId, owner, charged, shape, throwerId)
+        return new LobbedAreaProjectile(pos, launchVelocity, blocks, tileType, hitId, owner, shape, throwerId)
         {
             _craterGrace = true,
         };
     }
 
     // A block grab's ball: born at rest, weightless, following `point` until detach.
-    // `charged` is how many of the harvested tiles were charged — the peel counts them
-    // before it breaks the cells, since BreakCell clears the flag.
-    public static LobbedAreaProjectile MakeTracking(Vector2 pos, int blocks, TileType tileType, int hitId, Faction owner, EntityId point, int charged = 0, ClodShapeMask shape = default, EntityId throwerId = default)
+    public static LobbedAreaProjectile MakeTracking(Vector2 pos, int blocks, TileType tileType, int hitId, Faction owner, EntityId point, ClodShapeMask shape = default, EntityId throwerId = default)
     {
-        var ball = new LobbedAreaProjectile(pos, Vector2.Zero, blocks, tileType, hitId, owner, charged, shape, throwerId)
+        var ball = new LobbedAreaProjectile(pos, Vector2.Zero, blocks, tileType, hitId, owner, shape, throwerId)
         {
             _tracking    = true,
             _pointId     = point,
@@ -664,29 +632,17 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
     // (and, for the charge-lob only, catch the bodies around it too).
     private void Detonate(HitboxWorld hitboxes, IEntitySpawner spawner, bool bodyHit)
     {
-        // Charged tiles in the clod scale the whole burst, uncapped: a clod packed
-        // with a whole charged wall is a nuke, and the player paid for every block.
-        int   charged = _charged;
-        float dmgMul  = 1f + ChargedDamagePerBlock    * charged;
-        float kbMul   = 1f + ChargedKnockbackPerBlock * charged;
-        float radMul  = 1f + ChargedRadiusPerBlock    * charged;
         // Only a grabbed clod (HarvestBlocks > 0) scales; the charge-lob's budget runs to
         // 50 and keeps the old flat hit.
-        float bodyDmg = _harvest > 0 ? BodyDamage(_budget, charged) : ExplosionDamage * dmgMul;
+        float bodyDmg = _harvest > 0 ? BodyDamage(_budget) : ExplosionDamage;
 
         // 1) Eruption mound at the burst site — but ONLY for an ordinary clod. Chunks
         // come from the spawner (Game1 implements both IEntitySpawner and
         // IChunkProvider). Mid-air, the mass field has nothing to support a sprout, so
         // it seeks terrain or dies out — a body hit doesn't leave a mound hanging in
         // the sky.
-        //
-        // A charged clod spends its material on the blast instead: it detonates rather
-        // than splatting, so it leaves a crater where a plain one leaves a mound. That
-        // is the trade the player buys with the meter, and it is the one rule that
-        // makes "charged" legible at the moment of impact — the same object either
-        // builds or destroys depending on what went into it.
         var chunks = (spawner as IChunkProvider)?.Chunks;
-        if (chunks != null && _budget > 0 && charged == 0)
+        if (chunks != null && _budget > 0)
         {
             // Material was captured at launch, so the mound is made of whatever the
             // player had selected when they threw.
@@ -698,12 +654,12 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
         }
 
         // 2) Damage. A grabbed clod hits with its core alone — what the clod itself
-        // touches — sized as a launcher or a shove by ClodSize. The charge-lob keeps its
+        // touches — sized as a launcher or a shove by its block count. The charge-lob keeps its
         // area burst: the core plus the radial-shove segments StickyGrenade uses, all on
         // _hitId so CombatSystem's (HitId, Target) dedupe gives each victim one hit.
         bool  isClod     = _harvest > 0;
-        bool  launches   = !isClod || ClodSize(_budget, charged) >= MovementConfig.Current.GrabClodLaunchMinBlocks;
-        float coreKb     = CoreKnockback * kbMul * (launches ? 1f : SmallClodKnockbackScale);
+        bool  launches   = !isClod || _budget >= MovementConfig.Current.GrabClodLaunchMinBlocks;
+        float coreKb     = CoreKnockback * (launches ? 1f : SmallClodKnockbackScale);
         float coreDecay  = !launches ? 0f : isClod ? BigClodLaunchDecay : CoreLaunchDecay;
         float coreStun   = !isClod ? -1f : launches ? BigClodHitstunSeconds : SmallClodHitstunSeconds;
         if (hitboxes != null)
@@ -718,17 +674,15 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
                 : new Vector2(0f, -1f);
             float core = MathF.Max(CoreMinHalfSize, DrawRadius);
             var   selfHarmTarget = _selfHarmArmed ? _throwerId : EntityId.None;
-            // A plain clod's core is EntitiesOnly: the segments already carry the tile
-            // damage, and the center cell is where the mound above is being deposited —
-            // chipping it here would just fight the deposit. A charged clod deposits
-            // nothing, so that reason is gone and the core cuts terrain too, which is
-            // what actually punches the crater at the point of impact.
+            // The core is EntitiesOnly: the segments already carry the tile damage, and
+            // the center cell is where the mound above is being deposited — chipping it
+            // here would just fight the deposit.
             hitboxes.Publish(new Hitbox(
                 new BoundingBox(center.X - core, center.Y - core, center.X + core, center.Y + core),
-                _hitId, ExplosionDamage * dmgMul,
+                _hitId, ExplosionDamage,
                 coreDir * coreKb,
                 Faction, Id, Color.Goldenrod,
-                targets: charged > 0 ? HitTargets.All : HitTargets.EntitiesOnly,
+                targets: HitTargets.EntitiesOnly,
                 bodyDamage: bodyDmg,
                 origin: center,
                 launchDecay: coreDecay,
@@ -736,13 +690,10 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
                 hitstopSecondsOverride: BurstHitstopSeconds,
                 selfHarmTarget: selfHarmTarget));
 
-            // The ring grows with the charge, and the segments grow with it — the boxes
-            // are spaced 2πR/N apart, so scaling R alone would just open gaps in the
-            // blast and let bodies stand between the segments of a bigger explosion.
             // A grabbed clod's ring is TilesOnly: it still chips the terrain around the
             // landing exactly as before, but no longer reaches bodies.
-            float ringRadius = ExplosionRadius * radMul;
-            float segHalf    = SegmentHalfSize * radMul;
+            float ringRadius = ExplosionRadius;
+            float segHalf    = SegmentHalfSize;
             var   ringTargets = isClod ? HitTargets.TilesOnly : HitTargets.All;
             for (int i = 0; i < ExplosionSegments; i++)
             {
@@ -753,8 +704,8 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
                     segCenter.X - segHalf, segCenter.Y - segHalf,
                     segCenter.X + segHalf, segCenter.Y + segHalf);
                 hitboxes.Publish(new Hitbox(
-                    region, _hitId, ExplosionDamage * dmgMul,
-                    dir * (ExplosionKnockback * kbMul),
+                    region, _hitId, ExplosionDamage,
+                    dir * ExplosionKnockback,
                     Faction, Id, Color.Goldenrod,
                     targets: ringTargets,
                     bodyDamage: bodyDmg,
@@ -771,18 +722,9 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
     }
 
     // Body damage of a burst holding `blocks` blocks (the live budget, after any carry
-    // bleed), `charged` of them charged (capped, never bled). Charged blocks are part
-    // of the harvest, so they're moved from the plain count to the weighted one; a
-    // carry that bled the budget below the charge still pays the charge in full. See
-    // the constants for the curve.
-    public static float BodyDamage(int blocks, int charged)
-        => BodyDamagePerBlock * ClodSize(blocks, charged) * (1f + ChargedBodyMul * charged);
-
-    // A clod's size in plain-block units — the additive half of BodyDamage, and what
-    // MovementConfig.GrabClodLaunchMinBlocks is compared against (a charged block
-    // counts ChargedBlockWeight plain ones).
-    public static float ClodSize(int blocks, int charged)
-        => Math.Max(0, blocks - charged) + ChargedBlockWeight * charged;
+    // bleed). See the constants for the curve.
+    public static float BodyDamage(int blocks)
+        => BodyDamagePerBlock * Math.Max(0, blocks);
 
     // Clod mass + zone-of-control model.
     // Mass = max(1, blocks) * PeelWeight(tileType). Within GrabControlZoneRadius of
@@ -988,9 +930,7 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
         if (Sprite is not MassOrbSprite orb) return;
         orb.Radius    = DrawRadius;
         orb.ShapeMask = _shapeMask;
-        orb.Tint      = _charged > 0
-            ? Color.Lerp(TilePalette.BaseColor(_tileType), Color.White, ChargedTint)
-            : TilePalette.BaseColor(_tileType);
+        orb.Tint      = TilePalette.BaseColor(_tileType);
         orb.Rotation  = _spinAngle;
         orb.Spin      = 0f;
     }
