@@ -11,7 +11,7 @@ namespace MTile.Tests.Sweep;
 // Two-player BUILD fuzz on a real Simulation (TERRAIN_FINDINGS.md). Each player gets
 // seeded structured input drawn only from terrain verbs: paint strokes (slow and flicked),
 // charge-in-ground + fast release (eruption), Shift+RMB place drags, RMB-then-LMB TNT,
-// Shift+LMB peel + swipe, the double-RMB block charge, number-row material swaps
+// Shift+LMB peel + swipe, number-row material swaps
 // (spikes included), F bar swaps, plus walking/jumping/crouching so bodies stand in the
 // way of builds, and the odd LMB click so edits land in hitstop/hitstun. Checked:
 //   * every frame: no orphaned per-tile state (SweepTerrainHarness.Orphans), meters in range,
@@ -30,7 +30,7 @@ public class SweepTerrainSimFuzzTests
     private static int Frames => Env("SWEEP_TERRAIN_SIM_FRAMES", 1200);
 
     // ── input generator ─────────────────────────────────────────────────────────────
-    private enum G { Idle, Walk, Jump, Crouch, Paint, Flick, ChargeErupt, Place, Tnt, Peel, BlockCharge, Material, Bar, Click }
+    private enum G { Idle, Walk, Jump, Crouch, Paint, Flick, ChargeErupt, Place, Tnt, Peel, Material, Bar, Click }
 
     private sealed class Builder
     {
@@ -74,11 +74,6 @@ public class SweepTerrainSimFuzzTests
                     i.Shift = true; i.LeftClick = _t < _len - 1;
                     i.MouseWorldPosition = p + Vector2.Lerp(_a, _a + _b, MathF.Max(0f, u * 2f - 1f));
                     break;
-                case G.BlockCharge:
-                    // two short RMB clicks on a cell in the floor
-                    i.RightClick = _t is 0 or 1 or 2 or 6 or 7 or 8;
-                    i.MouseWorldPosition = p + new Vector2(8f * _dir, 24f);
-                    break;
                 case G.Material:
                     i.Num1 = _key == 1 && _t == 0; i.Num2 = _key == 2 && _t == 0; i.Num3 = _key == 3 && _t == 0;
                     i.Num4 = _key == 4 && _t == 0; i.Num5 = _key == 5 && _t == 0;
@@ -99,12 +94,12 @@ public class SweepTerrainSimFuzzTests
             {
                 < 8 => G.Idle, < 16 => G.Walk, < 22 => G.Jump, < 27 => G.Crouch,
                 < 43 => G.Paint, < 50 => G.Flick, < 58 => G.ChargeErupt, < 70 => G.Place,
-                < 76 => G.Tnt, < 84 => G.Peel, < 87 => G.BlockCharge, < 92 => G.Material,
+                < 76 => G.Tnt, < 87 => G.Peel, < 92 => G.Material,
                 < 95 => G.Bar, _ => G.Click,
             };
             _len = _g switch
             {
-                G.ChargeErupt => _r.Next(40, 170), G.Tnt => _r.Next(12, 70), G.BlockCharge => 12,
+                G.ChargeErupt => _r.Next(40, 170), G.Tnt => _r.Next(12, 70),
                 G.Material => 2, G.Bar => _r.Next(2, 30), G.Flick => _r.Next(8, 20), _ => _r.Next(10, 60),
             };
             _left = _len;

@@ -260,7 +260,7 @@ public class ShrikeDetonateAction : EnemyActionState
     // without ever "touching" it (PracticeBall.ContactPad, same number).
     protected virtual float ContactPad   => 1.5f;
 
-    // Blast reach, px — tile-size independent. Matches ChargedBlast at 40 px
+    // Blast reach, px — tile-size independent. 40 px
     // (2.5 tiles on the old 16 px grid): big enough that a dodge has to be a
     // real one, small enough that the crater shapes a hole rather than
     // clearing a room.
@@ -320,7 +320,7 @@ public class ShrikeDetonateAction : EnemyActionState
     {
         v.TimeInState += ctx.Dt;
         Detonate(in ctx, in v);
-        // One frame of hitbox, then gone — the same shape as ChargedBlast. This
+        // One frame of hitbox, then gone. This
         // frame's boxes stay live in HitboxWorld for CombatSystem.Apply at the
         // end of the tick (entities update before combat resolves), and
         // EnemyEntity.Update returns early on a dead body from here on, so this
@@ -368,7 +368,7 @@ public class ShrikeDetonateAction : EnemyActionState
 
         // Presentation only (particles / audio), keyed by entity id so the render
         // shell dedupes it across rollback replays. NotifyChargedBlast is named
-        // for its first caller but is a generic "an explosion of this radius
+        // for a retired first caller but is a generic "an explosion of this radius
         // happened here" channel; a second kind of blast wants the same burst,
         // not a parallel event carrying the same payload.
         ctx.Spawner?.NotifyChargedBlast(ctx.Self.Id, center, radius);

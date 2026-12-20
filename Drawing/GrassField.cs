@@ -141,7 +141,7 @@ public sealed class GrassField
             // Live test, not the last tick's: a cap must vanish the frame its tile is
             // broken or built over, not a quarter-second later.
             if (!IsDirt(chunks, gtx, gty) || !Eligible(chunks, gtx, gty)) continue;
-            if (chunks.Charge.IsCharged(gtx, gty) || CellOverlayRenderer.Splitting(chunks, gtx, gty)) continue;
+            if (CellOverlayRenderer.Splitting(chunks, gtx, gty)) continue;
 
             float g = kv.Value;
             float shade = TileVariation.Brightness(TileType.Dirt, gtx, gty);
@@ -253,7 +253,7 @@ public sealed class GrassField
             var (gtx, gty) = kv.Key;
             if (gtx < minGtx - 1 || gtx > maxGtx + 1 || gty < minGty || gty > maxGty + 1) continue;
             if (!IsDirt(chunks, gtx, gty) || !Eligible(chunks, gtx, gty)) continue;
-            if (chunks.Charge.IsCharged(gtx, gty) || CellOverlayRenderer.Splitting(chunks, gtx, gty)) continue;
+            if (CellOverlayRenderer.Splitting(chunks, gtx, gty)) continue;
             if (chunks.GetCellState(gtx, gty - 1) == TileState.Spike) continue;
 
             int count = CellTuftLayout(gtx, gty, front, out float heightScale);

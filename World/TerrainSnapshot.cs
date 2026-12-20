@@ -5,7 +5,7 @@ namespace MTile;
 
 // Plain-data capture of the terrain's *sparse* ephemeral state plus a mark into the
 // dense-grid journal (roadmap goal 6). Dense tile arrays and dense per-chunk attributes
-// (CellFlags: Charged/LivingRoot/Rot, RegenType/RegenFrames, and per-layer TileDamage)
+// (CellFlags: LivingRoot/Rot, RegenType/RegenFrames, and per-layer TileDamage)
 // are NOT copied here — they roll back via TerrainJournal.RewindTo(JournalMark).
 // Only small ephemeral active sets (sprout graph, active broken living-root timers,
 // active rot decays, foam timers, fluid active queues, etc.) are value-snapshotted.

@@ -535,8 +535,7 @@ public class MovementConfig
     // the origin crater so throws along a floor/wall launch cleanly; driving into solid
     // walls/floors/ceilings always impacts immediately on the near face.
     public float GrabClodTerrainGraceSeconds { get; set; } = 0.085f;
-    // Size (in blocks, a charged block counting LobbedAreaProjectile.ChargedBlockWeight
-    // plain ones) at which a thrown clod's hit launches the victim. Under it the hit is a
+    // Size (in blocks) at which a thrown clod's hit launches the victim. Under it the hit is a
     // plain shove with poke-length hitstun: a quick 2-4 block grab chips, a full paint
     // (7-12 blocks) knocks down.
     public float GrabClodLaunchMinBlocks     { get; set; } = 6f;

@@ -147,26 +147,4 @@ public class ZzzApexGrabEval(ITestOutputHelper output)
             output.WriteLine($"vs {name,-8}: {a}");
         }
     }
-
-    [Fact]
-    public void ApexWithBlockCharge_Vs_Without()
-    {
-        var chargeBots   = new List<ApexBot>();
-        var noChargeBots = new List<ApexBot>();
-
-        DuelBot withCharge = (self, seed) => { var b = new ApexBot(seed, self); chargeBots.Add(b); return b; };
-        DuelBot noCharge   = (self, seed) => { var b = new ApexBot(seed, self); b.Disabled.Add("ApexBlockCharge"); noChargeBots.Add(b); return b; };
-
-        var table = BotDuel.RoundRobin(
-            new List<(string, DuelBot)> { ("Apex_Charge", withCharge), ("Apex_NoCharge", noCharge) },
-            seeds: new[] { 1, 2, 3, 4 }, log: output.WriteLine);
-
-        output.WriteLine("");
-        foreach (var s in table) output.WriteLine(s.ToString());
-        int cStarts  = chargeBots.Sum(b => b.Starts.GetValueOrDefault("ApexBlockCharge"));
-        int clStarts = chargeBots.Sum(b => b.Starts.GetValueOrDefault("ApexClodThrow"));
-        int ncStarts = noChargeBots.Sum(b => b.Starts.GetValueOrDefault("ApexClodThrow"));
-        output.WriteLine($"Apex_Charge: BlockCharge starts={cStarts}, ClodThrow starts={clStarts}, ClodThrow dealt={chargeBots.Sum(b => b.Dealt.GetValueOrDefault("ApexClodThrow")):F1}");
-        output.WriteLine($"Apex_NoCharge: ClodThrow starts={ncStarts}, ClodThrow dealt={noChargeBots.Sum(b => b.Dealt.GetValueOrDefault("ApexClodThrow")):F1}");
-    }
 }

@@ -19,7 +19,6 @@ public sealed class CombatProposer : IProposer
     public ApexGrab      GrabManeuver      => _grab;
 
     private readonly ApexClodThrow             _clodThrow;
-    private readonly ApexBlockCharge           _blockCharge;
     private readonly ApexCrouchSlash           _crouchSlash;
     private readonly PivotSlash                _standingSlash;
     private readonly ApexStab                  _stab;
@@ -34,7 +33,6 @@ public sealed class CombatProposer : IProposer
 
     private readonly ManeuverExecutor     _clodThrowExec;
     private readonly SurgicalClodExecutor _surgicalClodExec;
-    private readonly ManeuverExecutor     _blockChargeExec;
     private readonly ManeuverExecutor     _crouchSlashExec;
     private readonly ManeuverExecutor     _standingSlashExec;
     private readonly ManeuverExecutor     _stabExec;
@@ -51,9 +49,7 @@ public sealed class CombatProposer : IProposer
 
     public CombatProposer(ApexSense sense)
     {
-        var dummyGarden = new ApexGarden(sense);
         _clodThrow     = new ApexClodThrow(sense) { FinishDrag = true };
-        _blockCharge   = new ApexBlockCharge(sense, dummyGarden);
         _crouchSlash   = new ApexCrouchSlash(sense);
         _standingSlash = new PivotSlash(sense);
         _stab          = new ApexStab(sense);
@@ -68,7 +64,6 @@ public sealed class CombatProposer : IProposer
 
         _clodThrowExec     = new ManeuverExecutor(_clodThrow,     "ClodThrow",         isAttack: true);
         _surgicalClodExec  = new SurgicalClodExecutor();
-        _blockChargeExec   = new ManeuverExecutor(_blockCharge,   "BlockCharge",       isAttack: false);
         _crouchSlashExec   = new ManeuverExecutor(_crouchSlash,   "CrouchSlash",       isAttack: true);
         _standingSlashExec = new ManeuverExecutor(_standingSlash, "StandingSlash",     isAttack: true);
         _stabExec          = new ManeuverExecutor(_stab,          "Stab",              isAttack: true);
@@ -125,7 +120,6 @@ public sealed class CombatProposer : IProposer
         if (!holdForShot)
         {
             ProposeClodThrow(ctx, adx, oppVoidDanger, into);
-            ProposeBlockCharge(ctx, adx, into);
             ProposeStandingSlash(ctx, predGap, into);
             ProposeCrouchSlash(ctx, predGap, into);
             ProposeStab(ctx, predGap, oppVoidDanger, into);
@@ -218,45 +212,6 @@ public sealed class CombatProposer : IProposer
             OutcomeJump    = fbJmp,
             OutcomeBackoff = fbBck,
         });
-    }
-
-    private void ProposeBlockCharge(BotContext ctx, float adx, List<TacticProposal> into)
-    {
-        var v = ctx.View;
-        var s = ctx.Sense;
-        var grid = ctx.Get<LocalGridData>();
-        // Only spend 1.5s charging a demolition tile when opponent is perched on a satellite across a void chasm
-        // (never when they are falling off-stage over void, and never right on our own outer rim!).
-        if (s.TargetOffStage || (grid != null && grid.OppOffStage)) return;
-        bool onSatellite = grid != null && grid.OppOnSatellite;
-        if (!onSatellite || adx < 195f || s.Closing(v) > 15f) return;
-        if (grid != null)
-        {
-            float facingRim = v.Toward > 0 ? grid.SelfOuterRimRight : grid.SelfOuterRimLeft;
-            if (facingRim < 3.5f * Chunk.TileSize) return;
-        }
-        float sc = _blockCharge.Score(v);
-        if (sc <= 0f) return;
-
-        var state = new TacticalState
-        {
-            Advantage      = ctx.Advantage,
-            ExpectedDealt  = 1.35f,
-            MeterSpent     = 0.30f,
-            IsSetup        = true,
-            UrgencyBonus   = 0.65f,
-        };
-        var prop = new TacticProposal
-        {
-            ProposerName   = Name,
-            Tag            = "BlockCharge",
-            Channel        = ResourceChannel.Act,
-            Executor       = _blockChargeExec,
-            CooldownFrames = _blockCharge.Cooldown,
-            IsAttack       = false,
-        };
-        prop.SetUniformOutcome(in state);
-        into.Add(prop);
     }
 
     private void ProposeStandingSlash(BotContext ctx, float predGap, List<TacticProposal> into)

@@ -30,11 +30,10 @@ public class Chunk
     // queries, and captures skip untouched chunks in a single branch.
     public ushort LivingRootCount;
     public ushort RotCount;
-    public ushort ChargedCount;
     public ushort DamagedCount;
 
     public bool HasPersistentOverlays => LivingRootCount > 0 || RotCount > 0;
-    public bool HasAnyFlags => LivingRootCount > 0 || RotCount > 0 || ChargedCount > 0;
+    public bool HasAnyFlags => LivingRootCount > 0 || RotCount > 0;
 
     public Vector2 WorldPosition => new(ChunkPos.X * Size * TileSize, ChunkPos.Y * Size * TileSize);
 }

@@ -765,7 +765,7 @@ public static class Effects
         }
     }
 
-    // A charged block going off: a fast, bright radial shell out to the blast's actual
+    // An explosion going off: a fast, bright radial shell out to the blast's actual
     // reach, so what the player sees is the hitbox ring rather than a generic puff. No
     // gravity on the sparks — the shell should read as a pressure front leaving the
     // epicentre, and arcing it downward would blur the radius the blast actually has.

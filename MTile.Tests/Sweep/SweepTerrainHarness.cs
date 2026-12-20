@@ -170,8 +170,6 @@ public static class SweepTerrainHarness
                     }
                     if (c.DamageMid[tx, ty] > 0 && t.State != TileState.Solid)
                         o.Add($"damage {c.DamageMid[tx, ty]} on a {t.State} mid cell {gx},{gy}");
-                    if ((c.Flags[tx, ty] & CellFlags.Charged) != 0 && t.State != TileState.Solid)
-                        o.Add($"charge flag on a {t.State} cell {gx},{gy}");
                 }
         foreach (var kv in m.Foam.Entries)
         {
@@ -205,7 +203,7 @@ public static class SweepTerrainHarness
     }
 
     // ── Ops ────────────────────────────────────────────────────────────────────────
-    public enum OpKind { Stroke, PaintStroke, Request, Place, Spike, Deposit, Damage, DamageStack, Break, Harvest, Charge, HitSpike, Force, Tick, TickMany }
+    public enum OpKind { Stroke, PaintStroke, Request, Place, Spike, Deposit, Damage, DamageStack, Break, HitSpike, Force, Tick, TickMany }
 
     public readonly record struct Op(OpKind Kind, int X, int Y, TileType Type, byte Owner, float Amount, int Team, int HitId, int Ticks,
                                      int PathSeed = 0)
@@ -233,9 +231,7 @@ public static class SweepTerrainHarness
             < 46 => OpKind.Deposit,
             < 54 => OpKind.Damage,
             < 58 => OpKind.DamageStack,
-            < 62 => OpKind.Break,
-            < 64 => OpKind.Harvest,
-            < 66 => OpKind.Charge,
+            < 64 => OpKind.Break,
             < 70 => OpKind.HitSpike,
             < 72 => OpKind.Force,
             < 94 => OpKind.Tick,
@@ -274,13 +270,11 @@ public static class SweepTerrainHarness
             case OpKind.Damage:  m.DamageCell(op.X, op.Y, op.Amount); break;
             case OpKind.DamageStack: m.DamageCellStack(op.X, op.Y, op.Amount); break;
             case OpKind.Break:   m.BreakCell(op.X, op.Y); break;
-            case OpKind.Harvest: m.HarvestCell(op.X, op.Y, out _); break;
-            case OpKind.Charge:  if (m.IsSolidCell(op.X, op.Y)) m.Charge.Set(op.X, op.Y); break;
             case OpKind.HitSpike: m.HitSpike(op.X, op.Y, op.HitId, op.Amount); break;
             case OpKind.Force:   m.ForceSprout(op.X, op.Y, op.Type, op.Owner); break;
-            case OpKind.Tick:    m.TickSprouts(dt); m.ClearChargedBreaks(); break;
+            case OpKind.Tick:    m.TickSprouts(dt); break;
             case OpKind.TickMany:
-                for (int i = 0; i < op.Ticks; i++) { m.TickSprouts(dt); m.ClearChargedBreaks(); }
+                for (int i = 0; i < op.Ticks; i++) m.TickSprouts(dt);
                 break;
         }
     }

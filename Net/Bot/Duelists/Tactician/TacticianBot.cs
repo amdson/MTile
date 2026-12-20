@@ -18,7 +18,7 @@ public sealed class TacticianBot : TacticalBrain
         : base(seed, selfIndex, addDefaultGuards: true)
     {
         // Tactician does not plant seeds; match ApexSense.Planting to actual capabilities so
-        // ClodThrow / BlockCharge / setup scoring isn't skewed waiting on a garden.
+        // ClodThrow / setup scoring isn't skewed waiting on a garden.
         Sense.Planting = false;
 
         // 1. Sensors (ordered by blackboard dependency: LocalGrid -> TacticalNav -> SpaceField -> OpponentHabits -> EngagementModel).

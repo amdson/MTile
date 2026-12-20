@@ -12,7 +12,7 @@ Boundary: `PlayerCharacter` (Character/PlayerCharacter.cs) owns the registry and
 - `ConditionState.cs` (91): combo flags (`Slash2Ready`, `Slash3Ready`, `AirSlash2Ready`), `ComboGapExpireFrame`, recovery countdown (`RecoveryActive`/`RecoveryExpireFrame`), `Tick`, `StampRecovery`, `ShiftExpiries`, `Clone`/`CopyFrom`.
 - `CombatState.cs` (721): `GuardOutcome`, `CombatState` (hitstun/launched/thrown/stun/hitstop/grabbed/guard/invuln flags, tuning consts, `OnHitRegistered`, `ApplyHitstop`, `ResolveGuard`, `Tick`, `Clone`/`CopyFrom`).
 - `PlayerAbilityState.cs` (71): bundle of `Facing`, `Condition`, `Combat`, `Meters` + movement ability flags; `Clone`/`CopyFrom`.
-- `BuildMeters.cs` (371): reservoir / working pool / eruption charge (+ post-release banked reserve, crystal-wave cooldown) for block placement; pure value state; `Step(dt, buildHeld)`.
+- `BuildMeters.cs` (371): reservoir / working pool / eruption charge (+ crystal-wave cooldown) for block placement; pure value state; `Step(dt, buildHeld)`.
 - `IHittable.cs` (33): implemented by `PlayerCharacter` and `Entity`; `CombatSystem` dispatches `OnHit` through it.
 - `action_states_notes.md`: old design notes (not code). Its "2 second input buffer" is not the code: `IntentBuffer.DefaultLookbackFrames` is 20 frames, `OpenerLookbackFrames` 12 (Character/Input/IntentBuffer.cs:107,113).
 
@@ -40,7 +40,7 @@ Boundary: `PlayerCharacter` (Character/PlayerCharacter.cs) owns the registry and
 - 2717 `BurstAction` 30/30: RMB edge during a charging `RecoveryAction`; near box, then a 5-segment fan, each a TilesOnly + EntitiesOnly box pair.
 - 2977 `BlockPaintAction` 8/10: plain RMB, `NeutralForEntry`; `Exit` may spawn a `MassBall` (fast release with banked charge).
 - 3299 `BlockPlaceAction` 8/10: Shift+RMB (or plain RMB on the seed bar, "seed mode"), `NeutralForEntry`. Seed mode is a crouched `PlantTuning.SeedChannelFrames` channel (`UpdateSeedChannel`): armed at an on-the-feet RMB press on a cell legal from a crouch (Enter; `PlayerCharacter`'s seed crouch crouches the player), counts from the first crouched frame, re-checked every frame (crouch, hit, `SeedPlanting.LegalFromCrouch`), plants once through `SeedPlanting.TryPlant` on completion; Exit forfeits; `BlockPaintAction` (3039) declines on the seed bar.
-- 3309 `BlockEruptionHelpers` (internal static: cursor/solid tests, `TryChargeBlock` 3383, `RecruitChargedBlocks` 3416).
+- 3309 `BlockEruptionHelpers` (internal static: cursor/solid tests).
 - 3463 `LobbedAreaAction` 40/45: NOT in the registry (see traps).
 - 3644 `BlockGrabAction` 46/46: Shift+LMB press on terrain; spawns `PullPointEntity` in `Enter` 3752; `HoldTarget` 3848.
 - 3948 `GrabAction` 48/48: Shift+LMB press not claimed by BlockGrab; latches one victim, publishes a grab `ForceField` 4149; `Exit` 4164 spawns `GrabThrowEntity`.
@@ -110,7 +110,7 @@ Rollback: `CaptureState` writes the ECS `PlayerData` component (Sim/ECS/Componen
 ## Tests
 Under MTile.Tests/ (class names; `scripts/test-group.py` matches each term as a substring of the fully-qualified test name, method name included):
 - `combat` group: `GuardTests`, `GrabTests`, `GrabLockoutTests`, `HitEvictionTests`, `RecoveryTransitionTests`, `CommitmentRecoveryStampTests`, `CommitmentSpectrumTests`, `CombatFeelTests`, `CombatHitstunTests`, `CombatClankTests`, `DirectDamageTests`, `AttackRecoilTests`, `AirHammerTests`, `AirWhipKickTests`, `BurstChargeTests`, `BurstPogoTests`, `DownAirSlashTests`, `DashTests`, `InputParserGestureTests`, `ClodGrabTests`, `GroundedForActionsTests`, `ClipBindingTests` (clip Type == class name), `TelegraphListTests`.
-- `terrain` group (name contains `Block`): `BlockPaintTests`, `BlockPeelTests`, `BlockThrowTests`, `BlockChargeTests`, `BlockEruptionTests`, `ChargedBlockUseTests`.
+- `terrain` group (name contains `Block`): `BlockPaintTests`, `BlockPeelTests`, `BlockThrowTests`, `BlockPaintLockoutTests`, `BlockEruptionTests`.
 - `simcore`: `SnapshotRoundTripTests` (Sim/SnapshotRoundTripTests.cs) round-trips the whole sim, but its scenarios only walk/jump and RMB-paint (BlockPaint + BuildMeters); no attack, guard or grab, and its probe compares position/velocity/state+action name/HP/terrain, not `ActionVars`/`ConditionState`/`CombatState` fields.
 - `bot` group: `BotManeuver*Tests` drive these actions through the bot layer; some also match `combat` (`BotManeuverGrabTests`, `BotManeuverPulseGuardTests`, `BotManeuverSpikeGuardTests`) or `terrain` (`BotManeuverRangerBlockThrowTests`, `BotManeuverEruptionTests`).
 - Run: `scripts/test-group.py combat` (add `terrain` for build actions, `simcore` for snapshot changes). `ClipBindingTests`' action-clip checks run under `combat`; `animation` catches only its `EveryAnimClip_*` method (via "Anim").

@@ -24,11 +24,8 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // Per-cell HP across all 3 Z-layers, backed densely by Chunk.Damage* (journaled).
     public readonly TileDamage Damage;
 
-    // Per-cell binary "charged" flag, backed densely by Chunk.Flags (CellFlags.Charged, journaled).
-    public readonly TileCharge Charge;
-
     // Sparse per-cell spike overlay (placer's side per cell). Reinforces the cell in
-    // DamageCell and drives SpikeContactSystem. Cleared on break like Charge.
+    // DamageCell and drives SpikeContactSystem. Cleared on break like Damage.
     // Spike tiles (TileState.Spike) still seeding/flashing (todo.txt #8): harmless until
     // their seed expires in TickSprouts. Cleared whenever the spike tile is replaced.
     public readonly TileSpikeSeeds SpikeSeeds = new();
@@ -139,7 +136,6 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     public ChunkMap()
     {
         Damage      = new TileDamage(this);
-        Charge      = new TileCharge(this);
         LivingRoots = new LivingRootOverlay(this);
         RotOverlay  = new BlockRotOverlay(this);
         _breakCellAction = (gx, gy, z) => BreakCellAtLayer(gx, gy, z);
@@ -163,7 +159,6 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // so Count queries and empty fast-paths are O(1) without scanning loaded chunks).
     internal int TotalLivingRootCount { get; private set; }
     internal int TotalRotCount        { get; private set; }
-    internal int TotalChargedCount    { get; private set; }
     internal int TotalDamagedCount    { get; private set; }
 
     public CellFlags GetCellFlags(int gtx, int gty)
@@ -290,12 +285,6 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             chunk.RotCount = (ushort)(chunk.RotCount + d);
             TotalRotCount += d;
         }
-        if ((diff & CellFlags.Charged) != 0)
-        {
-            int d = (newF & CellFlags.Charged) != 0 ? 1 : -1;
-            chunk.ChargedCount = (ushort)(chunk.ChargedCount + d);
-            TotalChargedCount += d;
-        }
     }
 
     private void WriteCellAttr(Chunk chunk, int tx, int ty, CellFlags newFlags, TileType newRegenType, ushort newRegenFrames)
@@ -340,12 +329,10 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         var result = new HashSet<(int gtx, int gty)>();
         bool wantRoot   = (flag & CellFlags.LivingRoot) != 0;
         bool wantRot    = (flag & CellFlags.Rot) != 0;
-        bool wantCharge = (flag & CellFlags.Charged) != 0;
         foreach (var (pos, chunk) in _dict)
         {
-            if (wantRoot && chunk.LivingRootCount == 0 && !wantRot && !wantCharge) continue;
-            if (wantRot && chunk.RotCount == 0 && !wantRoot && !wantCharge) continue;
-            if (wantCharge && chunk.ChargedCount == 0 && !wantRoot && !wantRot) continue;
+            if (wantRoot && chunk.LivingRootCount == 0 && !wantRot) continue;
+            if (wantRot && chunk.RotCount == 0 && !wantRoot) continue;
             if (!chunk.HasAnyFlags) continue;
             int bx = pos.X * Chunk.Size, by = pos.Y * Chunk.Size;
             for (int tx = 0; tx < Chunk.Size; tx++)
@@ -404,7 +391,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
 
     private static void RecountChunk(Chunk chunk)
     {
-        ushort lr = 0, rot = 0, ch = 0, dmg = 0;
+        ushort lr = 0, rot = 0, dmg = 0;
         for (int tx = 0; tx < Chunk.Size; tx++)
             for (int ty = 0; ty < Chunk.Size; ty++)
             {
@@ -413,7 +400,6 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
                 {
                     if ((f & CellFlags.LivingRoot) != 0) lr++;
                     if ((f & CellFlags.Rot) != 0) rot++;
-                    if ((f & CellFlags.Charged) != 0) ch++;
                 }
                 if (chunk.DamageMid[tx, ty] > 0f) dmg++;
                 if (chunk.DamageBack[tx, ty] > 0f) dmg++;
@@ -421,7 +407,6 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             }
         chunk.LivingRootCount = lr;
         chunk.RotCount        = rot;
-        chunk.ChargedCount    = ch;
         chunk.DamagedCount    = dmg;
     }
 
@@ -429,7 +414,6 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     {
         TotalLivingRootCount += chunk.LivingRootCount;
         TotalRotCount        += chunk.RotCount;
-        TotalChargedCount    += chunk.ChargedCount;
         TotalDamagedCount    += chunk.DamagedCount;
     }
 
@@ -437,7 +421,6 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     {
         TotalLivingRootCount -= chunk.LivingRootCount;
         TotalRotCount        -= chunk.RotCount;
-        TotalChargedCount    -= chunk.ChargedCount;
         TotalDamagedCount    -= chunk.DamagedCount;
     }
 
@@ -652,7 +635,6 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         ulong h = 0;
         TotalLivingRootCount = 0;
         TotalRotCount        = 0;
-        TotalChargedCount    = 0;
         TotalDamagedCount    = 0;
         foreach (var (_, chunk) in _dict)
         {
@@ -692,23 +674,6 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // and scales up (~0.3 light slash, >=0.68 heavy/burst/big-hit shockwave); layer is the
     // TileZLayer broken so stacked multi-layer breaks keep distinct PresentationIds. Purely cosmetic.
     public System.Action<Microsoft.Xna.Framework.Vector2, TileType, Microsoft.Xna.Framework.Vector2, float, TileZLayer> OnTileBrokenImpact;
-
-    // Charged cells destroyed since the last drain, in world-space centers. Written by
-    // BreakCell, drained once per Step by Simulation, which turns each into a
-    // ChargedBlast entity. This is the only place the fact is knowable: BreakCell has
-    // to clear the charge flag (a cell rebuilt at the same coords must not inherit a
-    // ghost charge), so anything reading Charge afterwards always sees "no".
-    //
-    // A list rather than the OnTileBroken event because this is SIM state, not
-    // feedback: it has to spawn an entity deterministically, and OnTileBroken is a
-    // presentation channel that tests reassign wholesale. It is not snapshotted, and
-    // doesn't need to be — Simulation drains it inside the same Step that fills it, so
-    // like the force-field registry it is always empty at a frame boundary.
-    private readonly List<Microsoft.Xna.Framework.Vector2> _chargedBreaks = new();
-
-    public IReadOnlyList<Microsoft.Xna.Framework.Vector2> ChargedBreaks => _chargedBreaks;
-
-    public void ClearChargedBreaks() => _chargedBreaks.Clear();
 
     // Fires when a cell first becomes visible terrain — a Growing sprout appearing,
     // whether from an ordinary build or a forced burst. The mirror of OnTileBroken, and
@@ -1425,7 +1390,6 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
             Graph.Remove(t.Sprout);
         WriteTile(chunk, tx, ty, TileState.Solid, originalType, null);
         Damage.Clear(gtx, gty);
-        Charge.Clear(gtx, gty);
         Foam.Clear(gtx, gty);
         Ownership.Clear(gtx, gty);
         Waves.ForgetCell(gtx, gty);
@@ -1909,7 +1873,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
 
     // BreakCell on one layer. Mid is exactly BreakCell. On -1/+1 it clears a Solid or
     // Sprouting cell and only that layer's damage, ownership, foam and sprout entries;
-    // the mid-plane tables (charge, avalanche cells, eater, blight, rot, spikes) are not
+    // the mid-plane tables (avalanche cells, eater, blight, rot, spikes) are not
     // touched. Fires OnTileBroken like BreakCell.
     public bool BreakCellAtLayer(int gtx, int gty, TileZLayer z,
                                  Vector2 impactDir = default, float impactIntensity = 0f)
@@ -1930,15 +1894,6 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         DropSupportFor(gtx, gty, z);
         NotifyTileBroken(CellCenter(gtx, gty), cell.Type, impactDir, impactIntensity, z);
         return true;
-    }
-
-    // HarvestCell on one layer (a grab peeling the block into a clod). Only the mid plane
-    // carries charge, so off it this is BreakCellAtLayer with wasCharged false.
-    public bool HarvestCellAtLayer(int gtx, int gty, TileZLayer z, out bool wasCharged)
-    {
-        if (z == TileZLayer.Mid) return HarvestCell(gtx, gty, out wasCharged);
-        wasCharged = false;
-        return BreakCellAtLayer(gtx, gty, z);
     }
 
     // Clear a Solid cell to Empty and drop any residual damage entry. Returns true
@@ -1973,8 +1928,6 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         // restore brings the material back; the live cell's Type is irrelevant once Empty.
         WriteTile(chunk, tx, ty, TileState.Empty, brokenType, null);
         Damage.Clear(gtx, gty);
-        NoteChargedBreak(gtx, gty);
-        Charge.Clear(gtx, gty);
         Ownership.Clear(gtx, gty);
         Waves.ForgetCell(gtx, gty);
         BlockEater.Clear(gtx, gty);   // ── Block-eater ──
@@ -2017,8 +1970,6 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         if (node != null) Graph.Remove(node);
         WriteTile(chunk, tx, ty, TileState.Empty, sproutType, null);
         Damage.Clear(gtx, gty);
-        NoteChargedBreak(gtx, gty);
-        Charge.Clear(gtx, gty);
         Ownership.Clear(gtx, gty);
         Waves.ForgetCell(gtx, gty);
         RotOverlay.ClearDecaying(gtx, gty);
@@ -2043,7 +1994,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // Level-editor write (CreativeMode): set a cell to Solid `type`, or to Empty, with no
     // support rule, no sprout growth and no OnTileBroken (an edit, not destruction — no
     // debris, no sound). Journaled through WriteTile like every other mutation, and it
-    // clears the cell's side tables (damage / charge / foam timer / a live sprout) so the
+    // clears the cell's side tables (damage / foam timer / a live sprout) so the
     // result is exactly what a level file would load. Returns true if the cell changed.
     //
     // Layers: a Solid write goes on `layer`, or on the material's default layer
@@ -2070,7 +2021,6 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         if (t.State == TileState.Sprouting && t.Sprout != null) Graph.Remove(t.Sprout);
         WriteTile(chunk, tx, ty, state, state == TileState.Empty ? t.Type : type, null);
         Damage.Clear(gtx, gty);
-        Charge.Clear(gtx, gty);
         Foam.Clear(gtx, gty);
         Ownership.Clear(gtx, gty);   // an edit is level data: nobody owns it
         Waves.ForgetCell(gtx, gty);
@@ -2134,27 +2084,6 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         return changed;
     }
 
-    // Queue a blast if the cell about to go Empty was charged. Called from BreakCell
-    // immediately BEFORE Charge.Clear, which is the last moment the flag still exists.
-    // Take a cell out of the world by HARVESTING it (a block grab peeling it into a
-    // clod) rather than destroying it: a charged cell's charge leaves with the block
-    // instead of detonating where it stood (ChargedBlast) — the clod cashes it in on
-    // impact. Otherwise identical to BreakCell. wasCharged reports what was carried off.
-    public bool HarvestCell(int gtx, int gty, out bool wasCharged)
-    {
-        wasCharged = Charge.IsCharged(gtx, gty);
-        // Lift the charge first so BreakCell's NoteChargedBreak sees an ordinary cell.
-        if (wasCharged) Charge.Clear(gtx, gty);
-        if (BreakCell(gtx, gty)) return true;
-        if (wasCharged) Charge.Set(gtx, gty);      // nothing taken: the charge stays put
-        wasCharged = false;
-        return false;
-    }
-
-    private void NoteChargedBreak(int gtx, int gty)
-    {
-        if (Charge.IsCharged(gtx, gty)) _chargedBreaks.Add(CellCenter(gtx, gty));
-    }
 
 
     public void TrimJournalBefore(int mark) => _journal.TrimBefore(mark);
@@ -2179,7 +2108,7 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
 
         t ^= CellF(TerrainFrame, _nextSproutOrder, SproutClock, 0x7F);
 
-        // Dense cell attributes (TileDamage across all 3 layers, TileCharge, LivingRoots
+        // Dense cell attributes (TileDamage across all 3 layers, LivingRoots
         // static flags/types/durations, and RotOverlay static flags) are already folded
         // incrementally into TerrainHash in O(1). Only sparse active side-tables remain here.
         if (Foam.Entries.Count > 0)

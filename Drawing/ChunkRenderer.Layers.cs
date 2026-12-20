@@ -265,7 +265,7 @@ public sealed partial class ChunkRenderer
                 int y1 = front ? cellY + T - ((flags & EdgeBottom) != 0 ? S : 0) : cellY + TileDrawSize;
                 if (x1 <= x0 || y1 <= y0) continue;
                 var src = Atlas != null ? Atlas.SourceFor(cells[tx, ty].Type, gtx, gty, front ? T : TileDrawSize) : default;
-                FillStrip(new Rectangle(x0, y0, x1 - x0, y1 - y0), cellX, cellY, src, _tileColor[i], charged: false);
+                FillStrip(new Rectangle(x0, y0, x1 - x0, y1 - y0), cellX, cellY, src, _tileColor[i]);
             }
     }
 }

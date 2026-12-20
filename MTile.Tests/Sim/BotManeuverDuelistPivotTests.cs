@@ -144,7 +144,7 @@ public class BotManeuverDuelistPivotTests
     }
 
     [Fact]
-    public void TracksOnlyAgedShotsAndParriesAChargedClod()
+    public void TracksOnlyAgedShotsAndParriesAClod()
     {
         var sim = BotDuel.BuildArena("plain_close");
         var me = sim.SecondaryPlayers[0].Player;
@@ -154,7 +154,7 @@ public class BotManeuverDuelistPivotTests
             if (m is not (ApexParry or ApexClodDodge)) bot.Disabled.Add(m.Name);
         for (int f = 0; f < 35; f++) sim.Step(default, bot.Poll(sim, f));
         var shot = new LobbedAreaProjectile(me.Body.Position + new Vector2(-135f, -14f),
-            new Vector2(450f, -24f), 5, TileType.Dirt, 9991, sim.Player.Faction, charged: 1)
+            new Vector2(450f, -24f), 5, TileType.Dirt, 9991, sim.Player.Faction)
             { Team = sim.Player.Team };
         sim.SpawnEntity(shot);
         float hp = me.Health;

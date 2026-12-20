@@ -31,7 +31,6 @@ public sealed class PivotBot : ApexBot
         _grab = Maneuvers.OfType<ApexGrab>().Single();
         _parry = Maneuvers.OfType<ApexParry>().Single();
         _dodge = Maneuvers.OfType<ApexClodDodge>().Single();
-        _dodge.ParryCharged = true;
         _parry.ProjectileLead = 3.5f;
         _clod.FinishDrag = true;
         _parry.TrackCore = true;
@@ -50,7 +49,6 @@ public sealed class PivotBot : ApexBot
             case "repeat": _repeat = on; break;
             case "lead": _parry.ProjectileLead = on ? 3.5f : 6.8f; break;
             case "drag": _clod.FinishDrag = on; break;
-            case "parry": _dodge.ParryCharged = on; break;
             case "read": _read = on; break;
             case "slash": _slash.Enabled = on; break;
             case "spacing": _spacing = on; break;

@@ -49,7 +49,7 @@ public enum SoundKind
 
     Dash,           // DashState entry
     TerrainStrike,  // PresentationKind.TerrainStrike — an attack hit terrain
-    ChargedBlast,   // PresentationKind.ChargedBlast — a charged block detonated
+    ChargedBlast,   // PresentationKind.ChargedBlast — an explosion went off
     ClankMetal,     // PresentationKind.Clank, two blades met
     ClankBlast,     // PresentationKind.Clank, something blunt in the pair
     ClodBurst,      // PresentationKind.MassLand with the body-hit bit — a clod burst on a player/enemy
@@ -147,7 +147,7 @@ public static class SoundKinds
         SoundKind.GuardBlock => SoundKind.HitConnect,
         SoundKind.GuardParry => SoundKind.GuardBlock,
         // No clank clips are cut yet: a blade clank borrows the parry's metallic ping,
-        // a blunt one the charged-block boom.
+        // a blunt one the explosion boom.
         SoundKind.ClankMetal => SoundKind.GuardParry,
         SoundKind.ClankBlast => SoundKind.ChargedBlast,
         SoundKind.ClodBurst  => SoundKind.ChargedBlast,

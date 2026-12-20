@@ -58,12 +58,6 @@ public sealed class BuildMeters
     // ordinary painting from erupting: no time spent biting into terrain, no charge, no
     // eruption, regardless of how the button comes up.
     public const float EruptMinToFire    = 40f;
-    // Floor for the block-charge gesture (double-RMB on a solid tile). Deliberately far
-    // above EruptMinToFire and at 3/4 of a full ramp: erupting is the cheap, improvised
-    // use of a charge, and charging a block is the expensive one you have to actually
-    // commit two seconds of holding to. It also keeps the two spends from competing at
-    // the margin — a charge big enough to charge a block was never a marginal eruption.
-    public const float BlockChargeMin    = EruptMax * 0.75f;
     // Above this, a held RMB charges instead of painting — out in open air included. A
     // banked charge is a commitment, and painting spent it by accident: sweeping the
     // cursor out of the ground demoted the hold to a paint stroke, and SpendForTiles
@@ -77,38 +71,11 @@ public sealed class BuildMeters
     // RetireChargeOnRelease.
     public const float PaintLockoutMin   = EruptMinToFire * 0.5f;
 
-    // ── Post-release reserve ─────────────────────────────────────────────────────
-    // Releasing RMB now clears the meter outright instead of leaving it to bleed. What
-    // was on it moves here: a short-lived reserve that ONLY the block-charge
-    // double-click can draw on.
-    //
-    // The split exists because the two things a charge can still be spent on after the
-    // button comes up want opposite treatment. An eruption fires from inside the hold
-    // (BlockPaintAction.Exit), so it reads the live meter and never needs this. The
-    // block charge cannot: IsRightDoubleClick deliberately REJECTS the hold→release→press
-    // shape that charging produces, so the gesture is necessarily a separate pair of
-    // clicks landed after the charging hold has already ended. Zeroing the meter with no
-    // reserve would make that gesture unpayable — the failure the split is here to avoid.
-    //
-    // Meanwhile the live meter is what gates painting, so emptying it is what gives the
-    // player their build back immediately.
-    //
-    // One second is not a guess: at EruptDecay 60/s a full meter used to fall from
-    // EruptMax to BlockChargeMin in exactly 1.0s, so this preserves the window the
-    // gesture already had to the frame. What it drops is the 2.7s of tail after that,
-    // where the charge was too small to charge a block and still too big to paint past.
-    public const float BankedGraceSeconds = 1.0f;
-
     public float Build     = BuildMax;
     public float BuildMove = MoveMax;
     public float EruptMove;
     // Seconds held charging inside terrain — drives the ramp / plateau / decay phases.
     public float ChargeHeld;
-    // Charge retired off the meter at the last release, and the time it has left. Not
-    // part of EruptMove on purpose: it must be invisible to ChargeLocksPaint and to
-    // SpendForTiles, which is the whole point of moving it (see BankedGraceSeconds).
-    public float BankedCharge;
-    public float BankedSeconds;
 
     // Set each frame by the paint action while the cursor is biting into terrain; read
     // and cleared by Step. This indirection exists so upkeep runs exactly once per frame
@@ -146,22 +113,15 @@ public sealed class BuildMeters
     // every charge, which is the one wrong answer a caller could give by accident.
     public void Step(float dt, bool buildHeld)
     {
-        // Before the upkeep branch, not after: StepIdle bleeds EruptMove, so retiring
-        // downstream of it banked one frame of decay less than the player actually built
-        // (239 of a 240 meter). Immaterial to any gate, but the reserve should be what
-        // was on the meter when the button came up, not what survived one more tick.
         if (!buildHeld) RetireChargeOnRelease();
 
         if (ChargingRequested) Phase = StepCharging(dt);
         else                 { StepIdle(dt); Phase = ChargePhase.Ramping; }
-        TickBanked(dt);
         if (CrystalCooldown > 0f) CrystalCooldown = MathF.Max(0f, CrystalCooldown - dt);
         ChargingRequested = false;
     }
 
-    // Clear the live meter and move what was on it into the reserve. Idempotent, so the
-    // frames after a release cost nothing and can't refresh the window: with the meter
-    // already empty there is nothing to retire, and the reserve keeps ticking down.
+    // Clear the live meter. Idempotent, so the frames after a release cost nothing.
     //
     // An eruption has already run by the time this is called on the release frame — it
     // fires from BlockPaintAction.Exit, which is upstream of the meter upkeep — so it
@@ -169,40 +129,8 @@ public sealed class BuildMeters
     // lets the normal avalanche release keep working unchanged.
     public void RetireChargeOnRelease()
     {
-        float retiring = EruptMove;
         EruptMove  = 0f;
         ChargeHeld = 0f;
-
-        // The reserve keeps the BEST charge recently released, not the latest one. This
-        // is load-bearing rather than defensive: the double-click's first click lands
-        // with the cursor in solid, so it charges for its four frames and then releases
-        // ~8 units. Overwriting on release let that tap clobber the 240 the player
-        // actually built, and the second click found a reserve too small to spend.
-        //
-        // Not refreshing the timer on a smaller retire matters too — otherwise tapping
-        // RMB would renew the window indefinitely and the charge would never expire.
-        // A genuine second full charge can't be caught by that: the ramp is 1.4s and the
-        // window is 1s, so the old reserve is always gone before a new one is built.
-        if (retiring <= BankedCharge) return;
-        BankedCharge  = retiring;
-        BankedSeconds = BankedGraceSeconds;
-    }
-
-    // The timer is the ONLY thing that ages the reserve — deliberately, after a first
-    // cut also dropped it whenever charging resumed. That sounded right ("a fresh hold
-    // owns the meter") and broke the gesture it exists for: the double-click's FIRST
-    // click is itself a hold with the cursor in solid, so it requests charging for four
-    // frames and wiped the reserve before the second click could spend it.
-    //
-    // Nothing is lost by letting it simply expire. A long hold cannot be half of a
-    // double-click (IsRightDoubleClick rejects it), and two short clicks bank nothing
-    // worth double-counting, so a reserve that outlives the start of a new charge still
-    // has only the one gesture that can reach it.
-    private void TickBanked(float dt)
-    {
-        if (BankedSeconds <= 0f) { BankedCharge = 0f; return; }
-        BankedSeconds -= dt;
-        if (BankedSeconds <= 0f) BankedCharge = BankedSeconds = 0f;
     }
 
     // Upkeep for a player who is NOT charging: reservoir regen, working-pool refill, and
@@ -310,26 +238,15 @@ public sealed class BuildMeters
         return paid;
     }
 
-    // Convert the banked eruption charge into ball mass (tile-equivalents) and clear it.
-    //
-    // `bonusUnits` is charge the METER never held: charged blocks recruited from around
-    // the launch site each throw a whole EruptMax into the pot
-    // (BlockEruptionHelpers.RecruitChargedBlocks). It is added on top rather than
-    // clamped into EruptMax, which is the entire point of staging charges — an eruption
-    // fired next to two of them is three meters wide.
-    //
-    // MaxBallMass scales with the bonus for the same reason. The cap exists to stop a
-    // full charge of cheap material asking the cascade for ~960 tiles that mostly die in
-    // open air; it is a per-meter budget, so a three-meter eruption gets three times the
-    // budget rather than being quietly flattened back to one.
-    public float ConsumeEruptionMass(TileType type, float bonusUnits = 0f)
+    // Convert the banked eruption charge into ball mass (tile-equivalents) and clear it,
+    // capped at MaxBallMass.
+    public float ConsumeEruptionMass(TileType type)
     {
         float cost = MaterialStrengths.BuildCostFor(type);
-        float mass = (EruptMove + MathF.Max(0f, bonusUnits)) / cost;
-        float cap  = MaxBallMass * (1f + MathF.Max(0f, bonusUnits) / EruptMax);
+        float mass = EruptMove / cost;
         EruptMove  = 0f;
         ChargeHeld = 0f;
-        return MathF.Min(mass, cap);
+        return MathF.Min(mass, MaxBallMass);
     }
 
     // Convert the banked charge into a crystal wave's mass (crystals, one per unit of
@@ -342,27 +259,6 @@ public sealed class BuildMeters
         ChargeHeld      = 0f;
         CrystalCooldown = CrystalWave.CooldownSeconds;
         return mass;
-    }
-
-    // Spend the WHOLE banked charge to charge one block. All-or-nothing: returns false
-    // and touches nothing if the meter is short, so the caller can leave the gesture
-    // inert rather than half-paying for it. Unlike ConsumeEruptionMass this converts to
-    // nothing — the charge is the price of the flag, not a quantity the block stores.
-    //
-    // Draws on the live meter AND the post-release reserve, because in practice the
-    // reserve is the only one that can ever pay: the gesture is two short clicks, and
-    // IsRightDoubleClick rejects the long hold that fills a meter, so by the time the
-    // second click lands the charging hold is necessarily over. Summing both keeps the
-    // rule stated as what it means — "a full meter's worth, however recently it was
-    // still on the meter" — rather than depending on that argument staying true.
-    public bool TrySpendForBlockCharge()
-    {
-        if (EruptMove + BankedCharge < BlockChargeMin) return false;
-        EruptMove     = 0f;
-        ChargeHeld    = 0f;
-        BankedCharge  = 0f;
-        BankedSeconds = 0f;
-        return true;
     }
 
     // Ceiling on a single ball's mass. Without it a full charge spent on foam would ask
@@ -378,8 +274,6 @@ public sealed class BuildMeters
         BuildMove         = o.BuildMove;
         EruptMove         = o.EruptMove;
         ChargeHeld        = o.ChargeHeld;
-        BankedCharge      = o.BankedCharge;
-        BankedSeconds     = o.BankedSeconds;
         ChargingRequested = o.ChargingRequested;
         Phase             = o.Phase;
         CrystalCooldown   = o.CrystalCooldown;

@@ -207,29 +207,6 @@ public class BotManeuverDuelistApexTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void ApexBlockCharge_ChargesSurfaceTileAndThrowsChargedClod()
-    {
-        var d = Make(gap: 17);   // ~187 px — safe long range on dirt
-        for (int f = 0; f < 25; f++)
-            d.Sim.Step(new PlayerInput { MouseWorldPosition = d.P2.Body.Position },
-                       new PlayerInput { MouseWorldPosition = d.P1.Body.Position });
-
-        bool sawChargedTile = false, sawChargedClod = false;
-        for (int f = 0; f < 420; f++)
-        {
-            d.Sim.Step(default, d.Bot.Poll(d.Sim, d.Frame++));
-            if (d.Sim.Chunks.Charge.Count > 0) sawChargedTile = true;
-            if (d.Sim.Entities.OfType<LobbedAreaProjectile>().Any(p => !p.IsDead && p.ChargedBlocks > 0))
-                sawChargedClod = true;
-        }
-        int chargeStarts = d.Bot.Starts.GetValueOrDefault("ApexBlockCharge");
-        int clodStarts   = d.Bot.Starts.GetValueOrDefault("ApexClodThrow");
-        output.WriteLine($"ApexBlockCharge starts={chargeStarts}, ClodThrow starts={clodStarts}, sawChargedTile={sawChargedTile}, sawChargedClod={sawChargedClod}, P1 dmg={d.P1.Combat.DamageTaken:F2}");
-        Assert.True(chargeStarts > 0 && sawChargedTile, "ApexBlockCharge should charge a surface tile at safe range.");
-        Assert.True(sawChargedClod, "ApexClodThrow should harvest and throw the charged tile as a charged clod.");
-    }
-
-    [Fact]
     public void ApexParry_HoldsThroughTerrainContactClodSplashForPerfectParry()
     {
         var d = Make(gap: 14);

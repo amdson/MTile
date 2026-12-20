@@ -36,7 +36,7 @@ public sealed class AstraEdgeBot : IRemoteInputSource, IAttackPacedBot
         _throw = new EdgeThrow(_sense);
         _moves = new BotManeuver[]
         {
-            new EscapeGrabManeuver(), new ApexClodDodge(_sense) { ParryCharged = true },
+            new EscapeGrabManeuver(), new ApexClodDodge(_sense),
             new ApexParry(_sense) { ProjectileLead = 3.5f, TrackCore = true },
             new ApexSiegeDodge(), new ApexTntReact(_sense),
             _throw, new EdgeBuild(_sense), new EdgeWave(_sense), new PivotSlash(_sense), new ApexAirCombat(_sense),

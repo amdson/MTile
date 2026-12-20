@@ -21,7 +21,7 @@ namespace MTile;
 // Ways out, all intended:
 //   • Leave the circle. The windup is long enough to walk out from most of it,
 //     not from point-blank.
-//   • Put terrain between you and it. The pulse is occluded like ChargedBlast's
+//   • Put terrain between you and it. The pulse is occluded like any blast's
 //     body channel (origin = its centre), so a block, a ledge lip, a pit you dug,
 //     or a wall you just placed is full cover.
 //   • Punish the cooldown. Between pulses it is just a slow body with a lot of HP.

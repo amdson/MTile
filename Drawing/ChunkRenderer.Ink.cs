@@ -71,8 +71,7 @@ public sealed partial class ChunkRenderer
     }
 
     private static bool Rounded(int flags, int corner)
-        => (flags & TileCharged) == 0
-        && (flags & SideBit[(corner + 3) & 3]) != 0 && (flags & SideBit[corner]) != 0;
+        => (flags & SideBit[(corner + 3) & 3]) != 0 && (flags & SideBit[corner]) != 0;
 
     private static Color Desaturate(Color c, float amount)
     {
@@ -88,7 +87,6 @@ public sealed partial class ChunkRenderer
         if (!_light.IsSolid(gtx, gty - 1)) flags |= EdgeTop;
         if (!_light.IsSolid(gtx + 1, gty)) flags |= EdgeRight;
         if (!_light.IsSolid(gtx, gty + 1)) flags |= EdgeBottom;
-        if (chunk.ChargedCount > 0 && (chunk.Flags[tx, ty] & CellFlags.Charged) != 0) flags |= TileCharged;
         return flags;
     }
 
@@ -102,15 +100,15 @@ public sealed partial class ChunkRenderer
 
     // The tile's flat colour × variation × light: palette (desaturated), or a painted
     // material's mean. Seams and pooled pigment are shades of this; an unpainted tile
-    // is also filled with it. Damage and charge go on in the fill.
+    // is also filled with it. Damage goes on in the fill.
     private Color InkTileColor(TileType type, int gtx, int gty)
         => Scale(Painted(type) ? Skin.Average(type) : Desaturate(TilePalette.BaseColor(type), InkDesaturate),
                  TileVariation.Brightness(type, gtx, gty) * _light.ShadeAt(gtx, gty));
 
     // What grows or settles on this tile's top (turf, snow), 0..1: 0 unless it is
-    // exposed, uncharged dirt in a biome that has a cap.
+    // exposed dirt in a biome that has a cap.
     private float InkGrass(TileType type, int gtx, int gty, int flags)
-        => type == TileType.Dirt && CapWash != null && (flags & (EdgeTop | TileCharged)) == EdgeTop
+        => type == TileType.Dirt && CapWash != null && (flags & EdgeTop) == EdgeTop
             ? _grass.GrowthAt(gtx, gty) : 0f;
 
     // Natural earthy / geological boundaries that gently feather into one another instead
@@ -193,8 +191,6 @@ public sealed partial class ChunkRenderer
                 float rawDmg = chunk.DamagedCount > 0 ? chunk.DamageMid[tx, ty] : 0f;
                 float dmgFrac = rawDmg > 0f ? MathF.Min(rawDmg / chunks.MaxHPFor(gtx, gty, type), 1f) : 0f;
                 if (dmgFrac > 0f) color = Color.Lerp(color, Color.Black, dmgFrac * DamageDarkness);
-                bool charged = (flags & TileCharged) != 0;
-                if (charged && !painted) color = Color.Lerp(color, Color.White, ChargeTint);
 
                 float grass = InkGrass(type, gtx, gty, flags);
                 var turf = grass > 0f ? Scale(CapWash.Value, bright) : default;
@@ -202,7 +198,7 @@ public sealed partial class ChunkRenderer
                 bool tl = Rounded(flags, 0), tr = Rounded(flags, 1), br = Rounded(flags, 2), bl = Rounded(flags, 3);
                 int top = tl || tr ? R : 0, bot = bl || br ? R : 0;
                 // With a skin the whole pass stays on its atlas; `wash` is the neutral
-                // slot the cap and the charge veil are cut from.
+                // slot the cap is cut from.
                 var tex  = Skin != null ? Skin.Texture : Ink.Texture;
                 var src  = Skin != null ? Skin.Source(type, gtx, gty) : TerrainInk.WashSource(gtx, gty);
                 var wash = Skin != null ? Skin.NeutralSource(gtx, gty) : src;
@@ -222,8 +218,7 @@ public sealed partial class ChunkRenderer
                 }
 
                 // 2. Mild feathered material boundary blend along shared natural transitions.
-                if (!charged)
-                    DrawBoundaryBlends(chunk, chunks, tex, tx, ty, gtx, gty, type, flags, x, y, shade, dmgFrac);
+                DrawBoundaryBlends(chunk, chunks, tex, tx, ty, gtx, gty, type, flags, x, y, shade, dmgFrac);
 
                 // 3. Grass / snow turf cap laid cleanly over the top rows (above side blends).
                 if (grass > 0f)
@@ -237,9 +232,6 @@ public sealed partial class ChunkRenderer
                         if (w > 0f) WashStrip(tex, wash, x, y, l, r, W - l - rr, 1, turf * w);
                     }
                 }
-
-                // 4. A tint can only darken a painted tile, so its charge is a white veil.
-                if (charged && painted) WashStrip(tex, wash, x, y, 0, 0, W, W, Color.White * ChargeTint);
             }
     }
 
@@ -357,13 +349,12 @@ public sealed partial class ChunkRenderer
                 var color = InkTileColor(type, gtx, gty);
                 uint h = TerrainInk.Hash(gtx, gty, 0x51EDu);
                 var centre = new Vector2(gtx * T + T * 0.5f, gty * T + T * 0.5f);
-                bool charged = (flags & TileCharged) != 0;
 
                 // Interior seams, on the right and bottom boundaries this tile owns.
                 // Soften across blended natural transitions and between cohesive Stone tiles.
                 var seamBase = Color.Lerp(color, Color.Black, SeamDarkness);
                 var seamOrigin = new Vector2(K * 0.5f, TerrainInk.SeamRow);
-                if ((flags & EdgeBottom) == 0 && !charged)
+                if ((flags & EdgeBottom) == 0)
                 {
                     float scale = TryNeighborSolidType(chunk, chunks, tx, ty, gtx, gty, 0, 1, out var botType)
                         ? InteriorSeamScale(type, botType) : 1f;
@@ -371,7 +362,7 @@ public sealed partial class ChunkRenderer
                         seamBase * (SeamAlpha * scale), 0f, seamOrigin, InkScale,
                         (h & 4) != 0 ? SpriteEffects.FlipHorizontally : SpriteEffects.None, 0f);
                 }
-                if ((flags & EdgeRight) == 0 && !charged)
+                if ((flags & EdgeRight) == 0)
                 {
                     float scale = TryNeighborSolidType(chunk, chunks, tx, ty, gtx, gty, 1, 0, out var rightType)
                         ? InteriorSeamScale(type, rightType) : 1f;
@@ -380,16 +371,6 @@ public sealed partial class ChunkRenderer
                         (h & 64) != 0 ? SpriteEffects.FlipHorizontally : SpriteEffects.None, 0f);
                 }
 
-                // A charged tile is outlined white on every side: the fill tint alone
-                // cannot carry the state on a near-white material.
-                if (charged)
-                {
-                    for (int s = 0; s < 4; s++)
-                        _spriteBatch.Draw(Ink.Texture, centre, TerrainInk.Edge((int)((h >> (8 + 2 * s)) & 3)), Color.White,
-                            s * MathHelper.PiOver2, new Vector2(K * 0.5f, TerrainInk.EdgeRow + K * 0.5f), InkScale,
-                            SpriteEffects.None, 0f);
-                    continue;
-                }
                 if ((flags & (EdgeLeft | EdgeTop | EdgeRight | EdgeBottom)) == 0) continue;
 
                 float shade = _light.ShadeAt(gtx, gty);

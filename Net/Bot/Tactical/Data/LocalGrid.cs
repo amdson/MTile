@@ -686,8 +686,7 @@ public sealed class LocalGridSensor : ISensor
 
         if (proj is LobbedAreaProjectile clod)
         {
-            float radMul = 1f + 0.35f * clod.ChargedBlocks;
-            float blastR = 48f * radMul + 9f * radMul + PlayerCharacter.Radius;
+            float blastR = 48f + 9f + PlayerCharacter.Radius;
             if (clod.ContactPending)
             {
                 StampDisc(data, p, blastR, 1f);

@@ -132,7 +132,6 @@ public class ApexBot : IRemoteInputSource, IAttackPacedBot
             new ApexClodThrow(Sense),
             _avalanche,
             _thornBreach,
-            new ApexBlockCharge(Sense, Garden),
             new ApexDashPunish(Sense),
             new ApexPlantBury(Sense),
             new ApexRetreat(Sense),
@@ -187,7 +186,7 @@ public class ApexBot : IRemoteInputSource, IAttackPacedBot
     }
 
     protected static bool IsSetup(BotManeuver m)
-        => m is ApexSpikeMoat or RampartCrystalWave or ApexBlockCharge or ApexGarden;
+        => m is ApexSpikeMoat or RampartCrystalWave or ApexGarden;
 
     private bool IsInterruptible(BotManeuver m)
         => m != null && m != _escapeGrab && m != _siegeDodge && m != _tntReact && m != _clodDodge && m != _parry && m != _coverWall;

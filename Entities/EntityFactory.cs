@@ -149,8 +149,6 @@ public static class EntityFactory
             EntityKind.PracticeBall  => new PracticeBall(body.Position),
             // Mass/Color/Health and the despawn countdown come back through RestoreState.
             EntityKind.HoverTarget   => HoverTarget.FromState(in d, body.Position),
-            // Fuse position (Age) and the fired flag come back through RestoreState.
-            EntityKind.ChargedBlast  => new ChargedBlast(body.Position, d.HitId),
             // Fuse, charge, owner, and detonated flag come back through RestoreState.
             EntityKind.TntExplosive  => TntExplosive.FromState(in d, body.Position, body.Velocity),
             // Plants (Entities/Plants): the site/owner come back from EntityData.Plant, the

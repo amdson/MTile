@@ -174,38 +174,6 @@ public class BlockBreakCombatEffectsTests
     }
 
     [Fact]
-    public void ChargedBlast_EmitsRadialOutwardHighIntensityBreaks()
-    {
-        var rows = new List<string>();
-        for (int y = 0; y < 3; y++) rows.Add(new string('O', 24));
-        for (int y = 3; y < 12; y++) rows.Add(new string('X', 24));
-        var chunks = MTile.Tests.Sim.SimTerrain.FromAscii(string.Join("\n", rows), 0, 0);
-        var sim = new Simulation(chunks, CellCenter(2, 2));
-        for (int f = 0; f < 5; f++) sim.Step(new PlayerInput());
-
-        var blastCenter = CellCenter(14, 6);
-        chunks.Charge.Set(14, 6);
-        chunks.BreakCell(14, 6);
-
-        var impacts = new List<(Vector2 pos, TileType type, Vector2 dir, float intensity)>();
-        chunks.OnTileBrokenImpact += (p, t, d, s, _) => impacts.Add((p, t, d, s));
-
-        for (int f = 0; f < 20; f++) sim.Step(new PlayerInput());
-
-        Assert.True(impacts.Count >= 6, $"Expected ChargedBlast to break multiple cells, got {impacts.Count}");
-        foreach (var imp in impacts)
-        {
-            var outward = imp.pos - blastCenter;
-            if (outward.LengthSquared() < 1e-2f) continue;
-            outward.Normalize();
-            Assert.True(Vector2.Dot(imp.dir, outward) > 0.98f,
-                $"ChargedBlast tile dir {imp.dir} should point radially outward ({outward})");
-            Assert.True(imp.intensity >= Effects.BigHitThreshold,
-                $"ChargedBlast tile intensity {imp.intensity} should be big-hit");
-        }
-    }
-
-    [Fact]
     public void SiegeBlast_EmitsRadialDiscAndAimedLanceBigHitBreaks()
     {
         // Open space at x=0..3, dirt wall from x=4..20.
