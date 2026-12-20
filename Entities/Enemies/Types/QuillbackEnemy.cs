@@ -945,10 +945,7 @@ public sealed class QuillbackEnemy : EnemyEntity
         return new Polygon(v);
     }
 
-    private readonly QuillbackFigure _figure = Sprites.Quillback();
-    private readonly AnimatedSprite  _sprite = new();
-    private QuillbackPose _pose = (QuillbackPose)(-1);
-    private int           _poseFacing;
+    private readonly QuillbackSprite _sprite = new();
 
     public QuillbackEnemy(Vector2 pos)
         : base(new PhysicsBody(CreateBodyPolygon(), pos),
@@ -1042,29 +1039,32 @@ public sealed class QuillbackEnemy : EnemyEntity
             t.Arc(p, HalfWidth + 3f, -MathHelper.PiOver2, 1.3f, Shell * (0.3f + 0.5f * sf), 10, 1.5f);
     }
 
-    // Render-only: pick the figure's pose from the action in flight. Re-derived every
-    // rendered frame from snapshotted state, so a rollback needs nothing.
+    // Render-only: pick the figure's pose (and its phase progress) from the action in
+    // flight. Re-derived every rendered frame from snapshotted state, so a rollback needs
+    // nothing; QuillbackSprite eases between poses on the render clock.
     public override void SyncSprite()
     {
         base.SyncSprite();
         float t = CurrentActionTime;
         ref readonly var v = ref CurrentActionVars;
+        float windup = MathF.Max(v.WindupDuration, 1e-4f);
         bool active = t >= v.WindupDuration && t < v.WindupDuration + v.ActiveDuration;
-        var pose = CurrentActionIndex switch
+        float windupP = MathHelper.Clamp(t / windup, 0f, 1f);
+        float activeP = MathHelper.Clamp((t - v.WindupDuration) / MathF.Max(v.ActiveDuration, 1e-4f), 0f, 1f);
+        float wholeP  = MathHelper.Clamp(t / MathF.Max(v.WindupDuration + v.ActiveDuration + v.RecoveryDuration, 1e-4f), 0f, 1f);
+        var (pose, progress) = CurrentActionIndex switch
         {
-            QuillbackController.Flurry => t < v.WindupDuration ? QuillbackPose.Crouch : QuillbackPose.Strike,
-            QuillbackController.Spin   => active ? QuillbackPose.Ball : QuillbackPose.Crouch,
-            QuillbackController.Roll   => active ? QuillbackPose.Ball : QuillbackPose.Crouch,
-            QuillbackController.Dig    => QuillbackPose.Strike,
-            QuillbackController.Pillar => QuillbackPose.Crouch,
-            QuillbackController.Storm  => IsDazed ? QuillbackPose.Dazed
-                                        : t < v.WindupDuration + v.ActiveDuration ? QuillbackPose.Bristle
-                                        : QuillbackPose.Idle,
-            _ => MathF.Abs(Body.Velocity.X) > 20f ? QuillbackPose.Run : QuillbackPose.Idle,
+            QuillbackController.Flurry => t < v.WindupDuration ? (QuillbackPose.Crouch, windupP) : (QuillbackPose.Strike, activeP),
+            QuillbackController.Spin   => active ? (QuillbackPose.Ball, activeP) : (QuillbackPose.Crouch, windupP),
+            QuillbackController.Roll   => active ? (QuillbackPose.Ball, activeP) : (QuillbackPose.Crouch, windupP),
+            QuillbackController.Dig    => (QuillbackPose.Strike, wholeP),
+            QuillbackController.Pillar => (QuillbackPose.Crouch, windupP),
+            QuillbackController.Storm  => IsDazed ? (QuillbackPose.Dazed, 0f)
+                                        : t < v.WindupDuration + v.ActiveDuration ? (QuillbackPose.Bristle, windupP)
+                                        : (QuillbackPose.Idle, 0f),
+            _ => (MathF.Abs(Body.Velocity.X) > 20f ? QuillbackPose.Run : QuillbackPose.Idle, 0f),
         };
-        int facing = Facing == 0 ? 1 : Facing;
-        if (pose == _pose && facing == _poseFacing) return;
-        _pose = pose; _poseFacing = facing;
-        _sprite.Play(_figure.Get(pose, facing));
+        _sprite.Set(pose, progress, Facing == 0 ? 1 : Facing, MathHelper.Clamp(Shield / ShieldMax, 0f, 1f),
+                    IsOpen, Body.Velocity.X);
     }
 }

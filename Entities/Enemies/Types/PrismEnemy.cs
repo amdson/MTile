@@ -321,15 +321,30 @@ public class PrismDashAction : EnemyActionState
         }
     }
 
-    // Which pose the figure holds at clock `t` (render-only; PrismEnemy.SyncSprite).
+    // Which pose the figure holds at clock `t`, and how far through that pose's phase
+    // (0..1) it is (render-only; PrismEnemy.SyncSprite). The landing pose spans the slam
+    // and the first half of the recovery. A grounded dash snaps the clock straight to the
+    // recovery, which starts where the slam ends, so it enters the landing part-way in.
     public PrismFigurePose PoseAt(float t, in EnemyActionVars v, PhysicsBody body)
+        => PoseAt(t, in v, body, out _);
+
+    public PrismFigurePose PoseAt(float t, in EnemyActionVars v, PhysicsBody body, out float progress)
     {
-        if (t < v.WindupDuration)         return PrismFigurePose.Crouch;
-        if (t < DashEnd)                  return PrismFigurePose.Dash;
-        if (t < FallEnd)                  return body.Velocity.Y > 40f ? PrismFigurePose.Fall : PrismFigurePose.Dash;
-        if (t < FallEnd + Slam)           return PrismFigurePose.Land;
+        progress = 0f;
+        if (t < v.WindupDuration) { progress = t / MathF.Max(v.WindupDuration, 1e-4f); return PrismFigurePose.Crouch; }
+        if (t < DashEnd)          { progress = (t - v.WindupDuration) / MathF.Max(Dash, 1e-4f); return PrismFigurePose.Dash; }
+        if (t < FallEnd)
+        {
+            if (body.Velocity.Y > 40f) return PrismFigurePose.Fall;
+            progress = 1f;
+            return PrismFigurePose.Dash;
+        }
+        float half = Recovery * 0.5f;
+        if (t < FallEnd + Slam)   { progress = (t - FallEnd) / MathF.Max(Slam + half, 1e-4f); return PrismFigurePose.Land; }
         float recover = t - (v.WindupDuration + v.ActiveDuration);
-        return recover < Recovery * 0.5f ? PrismFigurePose.Land : PrismFigurePose.Idle;
+        if (recover >= half) return PrismFigurePose.Idle;
+        progress = (Slam + recover) / MathF.Max(Slam + half, 1e-4f);
+        return PrismFigurePose.Land;
     }
 
     // Windup: the lane along the floor to its planned end, filling in, with the end
@@ -534,11 +549,8 @@ public sealed class PrismEnemy : EnemyEntity
         });
     }
 
-    private readonly PrismFigure     _figure = Sprites.Prism();
     private readonly PrismDashAction _dash   = new();
-    private readonly AnimatedSprite _sprite = new();
-    private PrismFigurePose _pose = (PrismFigurePose)(-1);
-    private int             _poseFacing;
+    private readonly PrismSprite     _sprite = new();
 
     public PrismEnemy(Vector2 pos)
         : base(new PhysicsBody(CreateBodyPolygon(), pos),
@@ -565,19 +577,26 @@ public sealed class PrismEnemy : EnemyEntity
         Sprite             = _sprite;
     }
 
-    // Render-only: pick the figure's pose from the action in flight. Re-derived every
-    // rendered frame from snapshotted state, so a rollback needs nothing.
+    // Render-only: pick the figure's pose (and its phase progress) from the action in
+    // flight. Re-derived every rendered frame from snapshotted state, so a rollback needs
+    // nothing; PrismSprite eases between poses on the render clock.
     public override void SyncSprite()
     {
         base.SyncSprite();
-        var pose = PrismFigurePose.Idle;
+        var   pose     = PrismFigurePose.Idle;
+        float progress = 0f;
+        var   aim      = Vector2.Zero;
+        ref readonly var v = ref CurrentActionVars;
         if (CurrentActionIndex == PrismController.Dash)
-            pose = _dash.PoseAt(CurrentActionTime, in CurrentActionVars, Body);
-        else if (CurrentActionIndex >= PrismController.PlantFar && CurrentActionTime < CurrentActionVars.WindupDuration)
-            pose = PrismFigurePose.Cast;
-        int facing = Facing == 0 ? 1 : Facing;
-        if (pose == _pose && facing == _poseFacing) return;
-        _pose = pose; _poseFacing = facing;
-        _sprite.Play(_figure.Get(pose, facing));
+        {
+            pose = _dash.PoseAt(CurrentActionTime, in v, Body, out progress);
+            aim  = v.LockedAim;
+        }
+        else if (CurrentActionIndex >= PrismController.PlantFar && CurrentActionTime < v.WindupDuration)
+        {
+            pose     = PrismFigurePose.Cast;
+            progress = CurrentActionTime / MathF.Max(v.WindupDuration, 1e-4f);
+        }
+        _sprite.Set(pose, progress, Facing == 0 ? 1 : Facing, aim);
     }
 }
