@@ -17,8 +17,11 @@ public sealed class DoorRenderer
         for (int i = 0; i < entities.Count; i++)
         {
             if (entities[i] is not StagePortal door || door.Sealed) continue;   // sealed: walled up with blocks
-            var o = door.Region;
-            ctx.Rect(new Vector2(o.CenterX, o.CenterY), new Vector2(o.Right - o.Left, o.Bottom - o.Top), Dark);
+            // Cell by cell, skipping the opening's top corners (frame blocks sit there).
+            const int T = Chunk.TileSize;
+            for (int x = door.Cell.X; x < door.Cell.X + door.Size.X; x++)
+                for (int y = door.Cell.Y; y < door.Cell.Y + door.Size.Y; y++)
+                    if (!door.IsInnerCorner(x, y)) ctx.Box(new Vector2(x * T, y * T), new Vector2(T, T), Dark);
         }
     }
 }

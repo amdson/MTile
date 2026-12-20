@@ -583,7 +583,7 @@ public class HomeStageTravelTests
                 for (int y = d.Cell.Y - 1; y < d.Cell.Y + d.Size.Y; y++)
                 {
                     bool opening = x >= d.Cell.X && x < d.Cell.X + d.Size.X && y >= d.Cell.Y;
-                    bool block = !opening || d.Sealed;
+                    bool block = (!opening || d.Sealed || d.IsInnerCorner(x, y)) && !d.IsOuterCorner(x, y);
                     Assert.Equal(block ? TileState.Solid : TileState.Empty, ch.GetCellState(x, y, TileZLayer.Background));
                     if (opening) Assert.NotEqual(TileState.Solid, ch.GetCellState(x, y));   // still walkable
                 }

@@ -119,17 +119,23 @@ public sealed class StagePortal : TutorialGateProp
         return portal;
     }
 
-    // A one-block frame (left, right, top, corners included) of background-layer Doorframe
+    // A one-block frame (left, right, top; see IsOuterCorner / IsInnerCorner) of background-layer Doorframe
     // blocks round the opening; a sealed door's opening is filled too. Background blocks
     // never collide and Doorframe neither drags nor offers a cling, so the player walks in
     // front untouched. Only empty background cells in loaded chunks are written.
+    // The frame's shape: its two outer top corners are left off and the opening's two top
+    // corners are frame blocks instead, so the opening is not a plain rectangle.
+    public bool IsOuterCorner(int x, int y) => y == Cell.Y - 1 && (x == Cell.X - 1 || x == Cell.X + Size.X);
+    public bool IsInnerCorner(int x, int y) => Size.X >= 3 && y == Cell.Y && (x == Cell.X || x == Cell.X + Size.X - 1);
+
     public void BuildFrame(ChunkMap chunks)
     {
         if (chunks == null) return;
         for (int x = Cell.X - 1; x <= Cell.X + Size.X; x++)
             for (int y = Cell.Y - 1; y < Cell.Y + Size.Y; y++)
             {
-                bool opening = x >= Cell.X && x < Cell.X + Size.X && y >= Cell.Y;
+                if (IsOuterCorner(x, y)) continue;
+                bool opening = x >= Cell.X && x < Cell.X + Size.X && y >= Cell.Y && !IsInnerCorner(x, y);
                 if (opening && !Sealed) continue;
                 var chunk = new Point((int)MathF.Floor((float)x / Chunk.Size), (int)MathF.Floor((float)y / Chunk.Size));
                 if (!chunks.TryGet(chunk, out _)) continue;
