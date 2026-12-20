@@ -116,6 +116,9 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
     // ticked alongside sprouts, cleared on BreakCell so a foam tile broken
     // early (by damage / overwrite) doesn't fire a second BreakCell later.
     public readonly FoamDecay Foam = new();
+    // Seconds a finished boss-laid (SproutSource.Boss) non-foam cell lasts before it
+    // breaks on its own — the boss arena's anti-soft-lock rule. Foam keeps its own 4 s.
+    public const float BossTileLifetime = 10f;
     // Cached delegate for Foam.Tick so we don't allocate a fresh closure per call.
     private readonly Action<int, int, TileZLayer> _breakCellAction;
 
@@ -1532,6 +1535,9 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
                 // see FoamDecay. Other types never enter the decay map.
                 if (n.Type == TileType.Foam)
                     Foam.Register(n.Gtx, n.Gty, n.Layer);
+                // Boss-laid terrain decays too (SproutSource.Boss), on the same timer table.
+                else if (n.Source == SproutSource.Boss)
+                    Foam.Register(n.Gtx, n.Gty, n.Layer, BossTileLifetime);
                 // Age crossed Lifetime this tick; pass 2 carries the overshoot
                 // (Age − Lifetime ∈ [0, dt)) into each child's starting Age so growth
                 // is continuous across the handoff instead of resuming from t=0 (which
@@ -1988,7 +1994,8 @@ public class ChunkMap : IEnumerable<Chunk>, ISolidShapeProvider
         // Foam decay entry (if any) is invalidated by the break — without this,
         // a foam tile broken early would still trigger another BreakCell when
         // its timer expires (no-op on an empty cell, but a needless call).
-        if (brokenType == TileType.Foam) Foam.Clear(gtx, gty);
+        // Unconditional: boss-laid stone/dirt carries a timer too (SproutSource.Boss).
+        Foam.Clear(gtx, gty);
         // Sprouts growing out of this cell just lost that face (and are cancelled
         // if it was their last one); ghosts get swept next tick.
         DropSupportFor(gtx, gty);

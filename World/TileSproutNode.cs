@@ -6,8 +6,12 @@ namespace MTile;
 public enum TileSproutStatus : byte { Pending, Growing }
 
 // What requested a sprout — picks its grow speed (ChunkMap.LifetimeFor). Avalanche
-// cells aren't a source of their own: a non-None WaveId already says so.
-public enum SproutSource : byte { Paint, Place }
+// cells aren't a source of their own: a non-None WaveId already says so. Boss = laid by a
+// boss's terrain attack (Entities/Enemies/Types/HandBossEnemy.cs): a finished Boss cell
+// gets a decay timer (ChunkMap.BossTileLifetime, through the FoamDecay table) so a boss
+// can never wall the arena in for good, and a Boss FOAM sprout that crushes a body bills
+// PhysicsWorld.BossCrushWeight crush counts instead of one.
+public enum SproutSource : byte { Paint, Place, Boss }
 
 // Which neighbouring cells are supporting (parenting) a growing sprout. The name
 // is the *direction of the parent*, so Below means the parent cell is at

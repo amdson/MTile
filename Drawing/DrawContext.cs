@@ -92,9 +92,43 @@ public sealed class DrawContext
             SpriteEffects.None, 0f);
     }
 
-    // "Filled disc" — actually a rotated square of the same diameter. We don't have
-    // a triangle renderer; at particle sizes (≤8 px) a square reads as a chunky disc
-    // and stays cheap. For larger shapes use Ring instead.
+    // Filled triangle, any winding, rasterized as horizontal spans of the 1×1 pixel inside
+    // the open SpriteBatch — so it needs no BasicEffect/DrawUserPrimitives pass and works
+    // identically under DesktopGL and KNI. `step` is the span height in the batch's space
+    // (world px in the world pass); spans are emitted from the top vertex down and the
+    // last one is trimmed to the bottom vertex, so adjacent triangles sharing an edge
+    // leave no seam. Cost is ~height/step draws per triangle: fine for figures built from
+    // a few dozen triangles (the hand boss), not for terrain.
+    public void FillTriangle(Vector2 a, Vector2 b, Vector2 c, Color color, float step = 0.5f)
+    {
+        // Sort by y: a top, c bottom.
+        if (b.Y < a.Y) (a, b) = (b, a);
+        if (c.Y < a.Y) (a, c) = (c, a);
+        if (c.Y < b.Y) (b, c) = (c, b);
+        float h = c.Y - a.Y;
+        if (h < 1e-4f || step <= 0f) return;
+        // Twice the signed area: degenerate (collinear) triangles draw nothing.
+        float cross = (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X);
+        if (MathF.Abs(cross) < 1e-4f) return;
+        for (float y0 = a.Y; y0 < c.Y; y0 += step)
+        {
+            float y1  = MathF.Min(y0 + step, c.Y);
+            float ym  = (y0 + y1) * 0.5f;
+            // Long edge a→c, and the short edge on this half (a→b above b, b→c below).
+            float xl  = a.X + (c.X - a.X) * ((ym - a.Y) / h);
+            float xs  = ym < b.Y
+                ? (b.Y - a.Y > 1e-4f ? a.X + (b.X - a.X) * ((ym - a.Y) / (b.Y - a.Y)) : b.X)
+                : (c.Y - b.Y > 1e-4f ? b.X + (c.X - b.X) * ((ym - b.Y) / (c.Y - b.Y)) : b.X);
+            float x0 = MathF.Min(xl, xs), x1 = MathF.Max(xl, xs);
+            if (x1 - x0 < 1e-3f) continue;
+            SpriteBatch.Draw(Pixel, new Vector2(x0, y0), null, color, 0f, Vector2.Zero,
+                new Vector2(x1 - x0, y1 - y0), SpriteEffects.None, 0f);
+        }
+    }
+
+    // "Filled disc" — actually a rotated square of the same diameter. At particle sizes
+    // (≤8 px) a square reads as a chunky disc and stays cheap. For larger shapes use Ring
+    // instead (or FillTriangle fans).
     public void Disc(Vector2 center, float radius, Color color)
     {
         RotatedRect(center, new Vector2(radius * 2f, radius * 2f), 0f, color);
