@@ -21,7 +21,7 @@ Projectiles/
 Enemies/ framework
 - `EnemyEntity.cs` the host (579 lines, see index). `EnemyState.cs` `EnemyContext`, `EnemyState<TVars>`, `EnemyMovementVars`/`EnemyActionVars`, `EnemyMovementState`/`EnemyActionState`.
 - `EnemyController.cs` `EnemyInput` + brains: `ChasePlayerController` (default), `ProximityChase`, `MoveTowardPlayer`, `Patrol`, `StationaryAim`. `EnemyTarget.cs` `EnemyTarget` view + `ITargetSource`. `EnemyAim.cs` aim/line-of-sight helpers. `SurfaceProbe.cs` anchor probing for cling.
-- `EnemyBlueprint.cs` (419) `EnemyBlueprint`, `BlueprintEnemy`, `EnemyFactory` registry + `RegisterBuiltIns` (:187): Skirmisher, Sparring, Bastion, Pouncer, Latcher, Bird inline; Shrike/Zeus/Template/Aspid via their `Blueprint`; `FighterRoster.RegisterAll()`.
+- `EnemyBlueprint.cs` (419) `EnemyBlueprint`, `BlueprintEnemy` (its `SyncSprite` feeds any `IEnemySpriteSync` sprite, e.g. `ZeusSprite`), `EnemyFactory` registry + `RegisterBuiltIns` (:187): Skirmisher, Sparring, Bastion, Pouncer, Latcher, Bird inline; Shrike/Zeus/Template/Aspid via their `Blueprint`; `FighterRoster.RegisterAll()`.
 - `ActionSpec.cs` `ActionKind` enum (:9) + `ActionSpec` knob struct + `Default(kind)` table (:100); `EnemyActions.cs` (637) Melee/Contact/Lunge/Slam/Ranged; `GauntletActions.cs` RailShot/PounceSlam/Lash; `EnemyBlockActions.cs` PlaceBlock/SpawnBlockInAir; `EnemyDashMineActions.cs` Dash/Mine (+`MineView`); `EnemyGuardShoveActions.cs` Guard/Shove.
 - `EnemyMovementStates.cs` (654): Idle :18, Chase :36, AttackHold :111, Stagger :135, Jump :172, ClingMove :249, Fly :401, Hop :510.
 Enemies/Types/ (one per enemy; most headers name the "Run it" stage. `TemplateEnemy`, `ZeusEnemy`, `ShrikeEnemy`, `AspidEnemy` are static classes holding a `Blueprint`, not subclasses)

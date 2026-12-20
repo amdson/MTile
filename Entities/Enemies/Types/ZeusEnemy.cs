@@ -588,7 +588,8 @@ public class ZeusSweepAction : EnemyActionState
     // player's side toward the far side (sign of LockedFacing) means the rake
     // starts near where they are and drives them outward rather than herding
     // them into the middle of the arc.
-    private Vector2 SweptDir(in EnemyActionVars v)
+    // Public for the render side (ZeusSprite points the statue's arm along it).
+    public Vector2 SweptDir(in EnemyActionVars v)
     {
         float ap = MathHelper.Clamp((v.TimeInState - v.WindupDuration) / MathF.Max(v.ActiveDuration, 1e-4f), 0f, 1f);
         float sign = v.LockedFacing >= 0 ? 1f : -1f;
@@ -658,6 +659,10 @@ public class ZeusSweepAction : EnemyActionState
 // ── 5. THE WIRING ───────────────────────────────────────────────────────────
 public static class ZeusEnemy
 {
+    // Indices into the action list below (append-only snapshot identity); ZeusSprite
+    // reads CurrentActionIndex against these.
+    public const int Bolt = 0, Strike = 1, Sweep = 2, Column = 3;
+
     public static EnemyBlueprint Blueprint => new()
     {
         Kind = EntityKind.Zeus,
@@ -692,7 +697,7 @@ public static class ZeusEnemy
         FrictionScale = 0.95f,
 
         Color  = new Color(205, 200, 175),
-        Sprite = Sprites.Zeus,
+        Sprite = _ => new ZeusSprite(),
 
         // No AlertRange override: the field's own default is the single source of
         // truth for it, and setting it here is how the 620 quietly outlived the

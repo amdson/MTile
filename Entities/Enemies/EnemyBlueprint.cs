@@ -150,6 +150,14 @@ public sealed class BlueprintEnemy : EnemyEntity
         Color              = blueprint.Color;
         Sprite             = blueprint.Sprite(blueprint.Radius);
     }
+
+    // Render-only: a blueprint has no subclass to pick poses in, so a sprite that wants
+    // the enemy's state (IEnemySpriteSync — ZeusSprite) reads it here, every rendered frame.
+    public override void SyncSprite()
+    {
+        base.SyncSprite();
+        if (Sprite is IEnemySpriteSync s) s.Sync(this);
+    }
 }
 
 // Process-wide registry of enemy blueprints. Registration must run before any
