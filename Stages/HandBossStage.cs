@@ -24,6 +24,7 @@ public static partial class Stages
             Terrain     = () => DuelChunks(64, 48, HandArenaCell),
             PlayerSpawn = DuelSpawn(16, HandArenaFloor),
             SecondSpawn = DuelSpawn(48, HandArenaFloor),
+            AmbientLight = Stage.SealedHallLight,   // a closed box: no sky reaches it
             CameraZoom  = 2.0f,   // the whole 44 x 28 interior on a 1000 px window
             Populate    = PopulateHandBoss,
         });

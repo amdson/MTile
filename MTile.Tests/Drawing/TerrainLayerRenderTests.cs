@@ -155,6 +155,56 @@ public class TerrainLayerRenderTests
         Assert.True(c.ShadeAt(20, 30) >= a.ShadeAt(20, 30) * TerrainLayerLook.CanopyFloor - 1e-5f);
     }
 
+    // A sealed block of stone with a small pocket in it: no sky reaches the pocket.
+    private static ChunkMap SealedPocket()
+    {
+        var m = new ChunkMap();
+        for (int x = 0; x < 48; x++)
+            for (int y = 0; y < 48; y++) m.EditorSetCell(x, y, TileState.Solid, TileType.Stone);
+        for (int x = 14; x < 34; x++)
+            for (int y = 22; y < 26; y++) m.EditorSetCell(x, y, TileState.Empty, TileType.Stone);
+        return m;
+    }
+
+    [Fact]
+    public void Glowstone_LightsASealedPocket_AndFallsOffWithDistance()
+    {
+        var dark = Light(SealedPocket(), 8, 8, 39, 39);
+        Assert.True(dark.LightAt(16, 24) < 0.05f, "a sealed pocket has no light of its own");
+
+        var m = SealedPocket();
+        m.EditorSetCell(15, 21, TileState.Solid, TileType.Glowstone);   // in the pocket's ceiling
+        var lit = Light(m, 8, 8, 39, 39);
+        Assert.Equal(TerrainLightField.EmitLight, lit.LightAt(15, 21));
+        Assert.Equal(1f, lit.ShadeAt(15, 21));                          // the block itself is fully bright
+        float near = lit.LightAt(15, 22), mid = lit.LightAt(22, 24), far = lit.LightAt(33, 24);
+        Assert.True(near > 0.85f, $"air under the lamp should be bright, was {near}");
+        Assert.True(near > mid && mid > far && far > 0f, $"light should fall off: {near} {mid} {far}");
+        Assert.True(lit.LightAt(16, 24) > dark.LightAt(16, 24) + 0.5f);
+    }
+
+    [Fact]
+    public void Glowstone_OnABackLayer_AlsoEmits()
+    {
+        var m = SealedPocket();
+        m.EditorSetCell(20, 24, TileState.Solid, TileType.Glowstone, TileZLayer.Background);
+        var lit = Light(m, 8, 8, 39, 39);
+        Assert.Equal(TerrainLightField.EmitLight, lit.LightAt(20, 24));
+        Assert.True(lit.LightAt(24, 24) > 0.5f);
+    }
+
+    [Fact]
+    public void Ambient_IsAFloorOnLight_NotAnAddition()
+    {
+        var m = SealedPocket();
+        m.EditorSetCell(15, 21, TileState.Solid, TileType.Glowstone);
+        var f = Light(m, 8, 8, 39, 39);
+        float lamp = f.LightAt(15, 22);
+        f.Ambient = 0.6f;
+        Assert.Equal(0.6f, f.LightAt(33, 24));        // the dim far end comes up to the floor
+        Assert.Equal(lamp, f.LightAt(15, 22));        // already brighter: unchanged
+    }
+
     [Fact]
     public void NoLayerBlocks_ZeroShadingIsThePlainSkyLightFormula()
     {

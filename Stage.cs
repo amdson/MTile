@@ -52,8 +52,15 @@ public sealed class Stage
     // below this world Y (px, Y-down) is KO'd and respawns like any other death.
     // Null = no void. See Simulation.VoidY, Stages/IslandStage.cs.
     public float?             VoidY;
-    // Render-only light floor for sealed stages (TerrainLightField.Ambient). 0 = sky light only.
+    // Background light: a render-only light floor, 0..1 (TerrainLightField.Ambient). Terrain,
+    // the back wall and characters are never drawn darker than this, so it is what a roofed
+    // stage looks like away from any sky or Glowstone ('Y' in a level file). 0 = sky and
+    // light blocks only (right for outdoor stages and for caves meant to be dark);
+    // ~0.55 and up also stops the dark cave back wall being painted (BackWallRenderer.DarkStart).
     public float              AmbientLight;
+    // What the roofed boss / demo halls use (Levels/*.json with a ceiling rule): bright
+    // enough to fight in, still a touch dimmer than daylight. Tune per stage by eye.
+    public const float        SealedHallLight = 0.75f;
     // Optional render-only backdrop presentation overrides (surface Y anchor, vertical
     // parallax damping, ray attenuation, atmospheric wash, and floating-stage void mist).
     // Null keeps the default underground tree-parallax behavior.
@@ -103,6 +110,7 @@ public static partial class Stages
         Register(new Stage {
             Name          = "arena",
             TerrainConfig = "arena.json",
+            AmbientLight  = Stage.SealedHallLight,
             PlayerSpawn   = AtTile(4f, 6f, -30f),
             Populate      = PopulateArena,
         });
@@ -164,6 +172,7 @@ public static partial class Stages
         Register(new Stage {
             Name          = "warlord",
             TerrainConfig = "warlord.json",
+            AmbientLight  = Stage.SealedHallLight,
             PlayerSpawn   = WarlordPlayerSpawn,
             Populate      = PopulateWarlord,
         });
@@ -175,6 +184,7 @@ public static partial class Stages
         Register(new Stage {
             Name          = "prism",
             TerrainConfig = "prism.json",
+            AmbientLight  = Stage.SealedHallLight,
             PlayerSpawn   = WarlordPlayerSpawn,
             Populate      = PopulatePrism,
         });
@@ -187,6 +197,7 @@ public static partial class Stages
         Register(new Stage {
             Name          = "quillback",
             TerrainConfig = "quillback.json",
+            AmbientLight  = Stage.SealedHallLight,
             PlayerSpawn   = WarlordPlayerSpawn,
             Populate      = PopulateQuillback,
         });
@@ -199,6 +210,7 @@ public static partial class Stages
         Register(new Stage {
             Name          = "stormcaller",
             TerrainConfig = "stormcaller.json",
+            AmbientLight  = Stage.SealedHallLight,
             PlayerSpawn   = new Vector2(-40 * Chunk.TileSize, WarlordFloorTopY - 30f),
             Populate      = PopulateStormcaller,
         });
@@ -211,6 +223,7 @@ public static partial class Stages
         Register(new Stage {
             Name          = "frogs",
             TerrainConfig = "warlord.json",
+            AmbientLight  = Stage.SealedHallLight,
             PlayerSpawn   = WarlordPlayerSpawn,
             Populate      = PopulateFrogs,
         });
@@ -223,6 +236,7 @@ public static partial class Stages
         Register(new Stage {
             Name          = "spearman",
             TerrainConfig = "warden.json",
+            AmbientLight  = Stage.SealedHallLight,
             PlayerSpawn   = WardenPlayerSpawn,
             Populate      = PopulateSpearman,
         });
@@ -235,6 +249,7 @@ public static partial class Stages
         Register(new Stage {
             Name          = "pulser",
             TerrainConfig = "warden.json",
+            AmbientLight  = Stage.SealedHallLight,
             PlayerSpawn   = WardenPlayerSpawn,
             Populate      = PopulatePulser,
         });
@@ -265,6 +280,7 @@ public static partial class Stages
         Register(new Stage {
             Name          = "weights",
             TerrainConfig = "weights.json",
+            AmbientLight  = Stage.SealedHallLight,
             PlayerSpawn   = new Vector2(0f, 30f),
             Populate      = PopulateWeights,
         });
@@ -277,6 +293,7 @@ public static partial class Stages
         Register(new Stage {
             Name          = "hover_targets",
             TerrainConfig = "weights.json",
+            AmbientLight  = Stage.SealedHallLight,
             PlayerSpawn   = new Vector2(0f, 30f),
             Populate      = PopulateHoverTargets,
         });
@@ -289,6 +306,7 @@ public static partial class Stages
         Register(new Stage {
             Name          = "warden",
             TerrainConfig = "warden.json",
+            AmbientLight  = Stage.SealedHallLight,
             PlayerSpawn   = WardenPlayerSpawn,
             Populate      = PopulateWarden,
         });
@@ -300,6 +318,7 @@ public static partial class Stages
         Register(new Stage {
             Name          = "wizard",
             TerrainConfig = "wizard.json",
+            AmbientLight  = Stage.SealedHallLight,
             PlayerSpawn   = new Vector2(0f, 12 * Chunk.TileSize - 30f),
             Populate      = PopulateWizard,
         });
@@ -386,6 +405,7 @@ public static partial class Stages
         Register(new Stage {
             Name          = "aspid",
             TerrainConfig = "aspid.json",
+            AmbientLight  = Stage.SealedHallLight,
             // Floor top at tile y 8 → world y 88; drops a few px onto it.
             PlayerSpawn   = new Vector2(0f, 50f),
             Populate      = PopulateAspid,

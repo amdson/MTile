@@ -6,7 +6,7 @@
 ...........XXXXX
 .........DDXXXXX
 .........XXXXXXX
-L........XXXXXXX
+L........XXXYXXX
 L......DDX...X..
 L......XXX......
 .......XXX......

@@ -32,9 +32,9 @@ public sealed class CreativeMode
     private static readonly Color WaterSwatch = new(46, 128, 210);
     private static readonly TileType[] Materials =
         { TileType.Stone, TileType.Dirt, TileType.Sand, TileType.Foam, TileType.Hardened, TileType.Root,
-          TileType.Wood, TileType.Leaves, TileType.Planks, TileType.Cobblestone };
+          TileType.Wood, TileType.Leaves, TileType.Planks, TileType.Cobblestone, TileType.Glowstone };
     private static readonly Keys[] MaterialKeys =
-        { Keys.D1, Keys.D2, Keys.D3, Keys.D4, Keys.D5, Keys.D6, Keys.D7, Keys.D8, Keys.D9, Keys.D0 };
+        { Keys.D1, Keys.D2, Keys.D3, Keys.D4, Keys.D5, Keys.D6, Keys.D7, Keys.D8, Keys.D9, Keys.D0, Keys.OemMinus };
     private const int MaxBrush = 9;
     private const float PanSpeed = 700f;            // screen px/s; divided by zoom
     private const float MinZoom = 0.25f, MaxZoom = 6f;

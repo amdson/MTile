@@ -133,6 +133,7 @@ public static class MaterialStrengths
         [TileType.Ore]         = new() { MaxHP = 2.6f,  Restitution = 0.80f, BuildCost = 5.0f,  ZFriction = 0.50f, ZClimbable = true },
         [TileType.Obsidian]    = new() { MaxHP = 6.0f,  Restitution = 0.85f, BuildCost = 10.0f, ZFriction = 0.50f, ZClimbable = true },
         [TileType.Magma]       = new() { MaxHP = 2.0f,  Restitution = 0.65f, BuildCost = 4.0f,  ZFriction = 0.50f, ZClimbable = true },
+        [TileType.Glowstone]   = new() { MaxHP = 2.0f,  Restitution = 0.65f, BuildCost = 4.0f,  ZFriction = 0.50f, ZClimbable = true },
     };
 
     public static float MaxHPFor(TileType type)

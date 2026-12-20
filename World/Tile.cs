@@ -130,6 +130,10 @@ public enum TileType : byte
     Ore,
     Obsidian,
     Magma,
+    // Light source (Drawing/TerrainLightField.cs): a solid block that emits full light on
+    // whichever layer it sits. Bare bones: stone's rules, a warm tint on the neutral wash.
+    // Authored with 'Y'; render-only as far as light goes, so the sim treats it as rock.
+    Glowstone,
 }
 
 // Enum-wide facts about TileType that several subsystems need to agree on. Lives here
@@ -140,7 +144,7 @@ public static class TileTypes
     // Width of every fixed-size per-material array in the codebase (material tallies,
     // the orb texture table). TileType is a contiguous byte enum starting at 0, so this
     // is its cardinality — asserted against Enum.GetValues by TileTypeTests.
-    public const int Count = 17;
+    public const int Count = 18;
 
     // Can the player select this material in the block picker and build with it? The
     // gate lives on PlayerCharacter.ActiveBlockType, which every placement verb

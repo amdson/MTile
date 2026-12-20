@@ -44,7 +44,14 @@ public sealed class TerrainLightField
     // not where it spreads. 0 = sky light only.
     public float Ambient;
 
+    // Light a Glowstone block gives off (1 = as bright as open sky); it then spreads and
+    // decays through air and rock exactly like sky light.
+    public const float EmitLight = 1f;
+
     private byte[]  _kind  = Array.Empty<byte>();
+    // Cells holding a light-source block on any layer (classified with _kind).
+    private bool[]  _emit  = Array.Empty<bool>();
+    private bool    _anyEmit;
     private float[] _light = Array.Empty<float>();
     private int _minX, _minY, _w, _h;
 
@@ -79,7 +86,7 @@ public sealed class TerrainLightField
         _h = Math.Max(0, maxGty - minGty + 1) + 2 * Margin;
         if (_kind.Length < _w * _h)
         {
-            _kind = new byte[_w * _h]; _light = new float[_w * _h];
+            _kind = new byte[_w * _h]; _light = new float[_w * _h]; _emit = new bool[_w * _h];
             _layer = new byte[_w * _h]; _canopy = new float[_w * _h];
         }
         if (_colSky.Length < _w) { _colSky = new float[_w]; _colCanopy = new float[_w]; _rowScratch = new float[_w]; }
@@ -92,6 +99,7 @@ public sealed class TerrainLightField
         _cx0 = cx0; _cy0 = cy0; _cw = cx1 - cx0 + 1; _ch = cy1 - cy0 + 1;
         if (_chunkLayers.Length < _cw * _ch) _chunkLayers = new byte[_cw * _ch];
         _anyLayers = 0;
+        _anyEmit = false;
         for (int cy = cy0; cy <= cy1; cy++)
         for (int cx = cx0; cx <= cx1; cx++)
         {
@@ -105,7 +113,7 @@ public sealed class TerrainLightField
                 int ty = gy - cy * Chunk.Size;
                 for (int gx = gx0; gx <= gx1; gx++)
                 {
-                    if (chunk == null) { _kind[row + gx] = Unloaded; _layer[row + gx] = 0; continue; }
+                    if (chunk == null) { _kind[row + gx] = Unloaded; _layer[row + gx] = 0; _emit[row + gx] = false; continue; }
                     int tx = gx - cx * Chunk.Size;
                     ref var tile = ref chunk.Tiles[tx, ty];
                     _kind[row + gx] = tile.State != TileState.Solid ? Open
@@ -114,6 +122,11 @@ public sealed class TerrainLightField
                     if (chunk.BackTiles[tx, ty].State == TileState.Solid)  bits |= LayerBack;
                     if (chunk.FrontTiles[tx, ty].State == TileState.Solid) bits |= LayerFront;
                     _layer[row + gx] = bits;
+                    bool emit = (tile.State == TileState.Solid && tile.Type == TileType.Glowstone)
+                        || ((bits & LayerBack)  != 0 && chunk.BackTiles[tx, ty].Type  == TileType.Glowstone)
+                        || ((bits & LayerFront) != 0 && chunk.FrontTiles[tx, ty].Type == TileType.Glowstone);
+                    _emit[row + gx] = emit;
+                    _anyEmit |= emit;
                     chunkBits |= bits;
                 }
             }
@@ -164,6 +177,11 @@ public sealed class TerrainLightField
                 _light[i] = sky;
             }
         }
+
+        // Light-source blocks: seeded after the sky so a buried one still shines.
+        if (_anyEmit)
+            for (int i = 0, n = _w * _h; i < n; i++)
+                if (_emit[i]) _light[i] = MathF.Max(_light[i], EmitLight);
 
         UpdateCanopy();
 

@@ -347,6 +347,7 @@ public class ForestWorldTests
             (TileType.Ore,         'O'),
             (TileType.Obsidian,    'K'),
             (TileType.Magma,       'A'),
+            (TileType.Glowstone,   'Y'),
         };
 
         var dir = Path.Combine(Path.GetTempPath(), "mtile_tilechar_" + Guid.NewGuid().ToString("N"));
