@@ -72,6 +72,12 @@ anticipation / impact / follow-through beats into the `gen` description to match
 ```bash
 .probe/venv/bin/python scripts/sprite_pose/sprite_anim.py gen --run NAME --frames 8 --move "<description>"
 ```
+**Gemini backend.** `--model-backend gemini` (or env `SPRITE_ANIM_BACKEND=gemini`) draws the
+sheet with Gemini instead of luna: one `agy -p` call (model `--gemini-model`, default
+`gemini-4-neon-high`) told to relay the same prompt + refs to its image-generator subagent and save
+`gemini_K.png` in the run dir, which becomes `sheet.png`. Same budget rule (one call, cached). Used
+for `upswipe` / `backswipe` (2026-12-20): both sheets came back in the 4×2 format, all dots present.
+
 Write the move like a director: anticipation, the strike, follow-through, what legs and
 torso do. Add "the far arm only moves a little for balance" and, for attacks, "end at
 the follow-through — do NOT return to the starting pose". For airborne moves (assemble them with `--airborne`) say the feet

@@ -758,12 +758,15 @@ public sealed class GameAudio
         StabAction      => MathF.Max(0f, FrameData.StabAction.Startup - 0.045f),
         // AirHammer startup = 250 ms (15f); air_hammer_01..03 onset ~75 ms, peak ~117 ms -> fire @ 150 ms.
         AirHammerAction => MathF.Max(0f, FrameData.AirHammerAction.Startup - 0.100f),
+        // The swipe snaps reuse the hammer's clips (same ~117 ms peak), timed onto their own startup.
+        UpSwipeAction   => MathF.Max(0f, FrameData.UpSwipeAction.Startup - 0.100f),
+        BackSwipeAction => MathF.Max(0f, FrameData.BackSwipeAction.Startup - 0.100f),
         // DownAirSlash startup = 167 ms (10f) -> fire @ 132 ms (35 ms lead).
         DownAirSlash    => MathF.Max(0f, FrameData.DownAirSlash.Startup - 0.035f),
         _               => 0f,
     };
 
-    private static bool IsSwing(ActionState a) => a is SlashLikeAction || a is StabAction || a is AirWhipKick || a is AirHammerAction;
+    private static bool IsSwing(ActionState a) => a is SlashLikeAction || a is StabAction || a is AirWhipKick || a is AirHammerAction || a is SwipeStrikeAction;
 
     // Which family's clips a swing plays. The whip kick and every other slash use the
     // generic light set; the rest fall back to it (SoundKinds.Fallback) when unsourced.
@@ -774,6 +777,7 @@ public sealed class GameAudio
         DashSlash                 => SoundKind.DashSlash,
         StabAction                => SoundKind.Stab,
         AirHammerAction           => SoundKind.AirHammer,
+        SwipeStrikeAction         => SoundKind.AirHammer,   // two-fist snaps share the hammer's thud
         AirWhipKick               => SoundKind.WhipKick,
         _                         => SoundKind.Swing,
     };

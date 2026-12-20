@@ -194,6 +194,6 @@ public static class Situation
     }
 
     public static bool IsAttack(string a)
-        => a != null && (a.Contains("Slash") || a is "StabAction" or "AirWhipKick" or "AirHammerAction" or "PulseAction"
+        => a != null && (a.Contains("Slash") || a.Contains("Swipe") || a is "StabAction" or "AirWhipKick" or "AirHammerAction" or "PulseAction"
                                                  or "BurstAction" or "GrabAction" or "GuardRetaliateAction");
 }

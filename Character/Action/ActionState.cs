@@ -112,6 +112,11 @@ public abstract class ActionState
     // for an action whose sheet loaded, so the two never draw the same swing twice.
     public virtual string SwingEffect => null;
 
+    // True while this action owns the facing: PlayerCharacter restores vars.Facing every frame,
+    // so held horizontal input cannot turn the character mid-move (guard's backward walk, the
+    // back-swipe's turn-round).
+    public virtual bool LocksFacing => false;
+
     // A swing sheet's frame is picked from the action's own clock, so it rides the body,
     // holds on its current frame through hitstop (the action's Update is frozen) and is
     // identical on every peer. It opens one frame ahead of the hitbox - the sheet's first

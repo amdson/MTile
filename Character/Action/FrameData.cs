@@ -54,6 +54,11 @@ public static class FrameData
     public static class StabAction      { public const float Total = 36   / F, Startup = 10.8f/ F, Active = 7    / F, EndLag = 24 / F, Evict = 6 / F; }
     public static class AirWhipKick     { public const float Total = 28.8f/ F, Startup =  6   / F, Active = 5    / F, EndLag = 24 / F, Evict = 6 / F; }
     public static class AirHammerAction { public const float Total = 37.2f/ F, Startup = 15   / F, Active = 4    / F, EndLag = 24 / F, Evict = 6 / F; }
+    // Swipe strikes (SwipeActions.cs): the stab gesture aimed straight up (UpSwipe, ground or air)
+    // or behind on the ground (BackSwipe). Stab-length overall; the hit is the snap at the END
+    // of the push, so startup runs a beat past the stab's and the window is a short burst.
+    public static class UpSwipeAction   { public const float Total = 36   / F, Startup = 12   / F, Active = 4    / F, EndLag = 24 / F, Evict = 6 / F; }
+    public static class BackSwipeAction { public const float Total = 36   / F, Startup = 13   / F, Active = 4    / F, EndLag = 24 / F, Evict = 6 / F; }
     public static class PulseAction     { public const float Total = 42   / F, Startup = 12   / F, Active = 18   / F, EndLag = 24 / F, Evict = 6 / F; }
     public static class BurstAction     { public const float Total = 25.2f/ F, Startup =  6   / F, Active = 7.98f/ F, EndLag = 18 / F; }
 

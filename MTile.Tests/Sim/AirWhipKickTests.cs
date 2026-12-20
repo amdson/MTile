@@ -159,8 +159,9 @@ public class AirWhipKickTests
     [Fact]
     public void SteepBackwardSwipe_IsClampedToTheAimCone()
     {
-        // ~60° above horizontal, backward.
-        var o = Run(AirStart + new Vector2(-20f, 0f), AirStart + new Vector2(-150f, -260f));
+        // ~55° above horizontal, backward. (Was ~63°; since 2026-12-20 a swipe within 30° of
+        // straight up is UpSwipeAction's, so the steep case sits just outside that cone.)
+        var o = Run(AirStart + new Vector2(-20f, 0f), AirStart + new Vector2(-170f, -215f));
         Assert.True(o.Kick);
         float angle = MathF.Atan2(-o.KickDir.Y, MathF.Abs(o.KickDir.X));
         Assert.InRange(angle, 0.3f, 0.45f);

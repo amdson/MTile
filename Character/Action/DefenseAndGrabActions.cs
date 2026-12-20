@@ -52,6 +52,7 @@ public class GuardAction : ActionState
 
     public override int ActivePriority  => 35;   // beats slash candidates (30)
     public override int PassivePriority => 40;
+    public override bool LocksFacing => true;   // walk backwards while shielding forwards
 
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState ab)
     {

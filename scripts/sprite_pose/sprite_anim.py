@@ -144,23 +144,63 @@ def cmd_gen(a):
     k = len(glob.glob(os.path.join(d, 'gen_*.prompt.txt'))) + 1
     open(os.path.join(d, f'gen_{k}.prompt.txt'), 'w').write(prompt)
     t0 = time.time()
-    cmd = ['codex', 'exec', '-m', 'gpt-6-luna', '--skip-git-repo-check', '-s', 'read-only', '-C', d,
-           prompt, '-i', os.path.join(d, 'ref.png'), os.path.join(d, 'legend.png')] + \
-          ([os.path.join(d, 'example.png')] if os.path.exists(os.path.join(d, 'example.png')) else [])
-    with open(os.path.join(d, f'gen_{k}.log'), 'w') as log:
-        subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=900)
-    new = session_images(os.path.join(d, f'gen_{k}.log'))
+    backend = a.model_backend or os.environ.get('SPRITE_ANIM_BACKEND') or 'luna'
+    if backend == 'gemini':
+        new = gen_gemini(d, k, prompt, a.gemini_model)
+    else:
+        cmd = ['codex', 'exec', '-m', 'gpt-6-luna', '--skip-git-repo-check', '-s', 'read-only', '-C', d,
+               prompt, '-i', os.path.join(d, 'ref.png'), os.path.join(d, 'legend.png')] + \
+              ([os.path.join(d, 'example.png')] if os.path.exists(os.path.join(d, 'example.png')) else [])
+        with open(os.path.join(d, f'gen_{k}.log'), 'w') as log:
+            subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=900)
+        new = session_images(os.path.join(d, f'gen_{k}.log'))
     if not new:
         sys.exit(f'no image generated - see gen_{k}.log')
     for j, f in enumerate(new):
         shutil.copy(f, os.path.join(d, f'gen_{k}_{j + 1}.png'))
     shutil.copy(new[0], os.path.join(d, 'sheet.png'))
     cfg.setdefault('gens', []).append({'k': k, 'move': a.move, 'frames': a.frames, 'images': len(new),
+                                       'backend': backend,
                                        'sec': round(time.time() - t0)})
     cfg['move'], cfg['frames'] = a.move, a.frames
     save_run(a.run, cfg)
     print(f'gen {k}: {len(new)} image(s) in {time.time() - t0:.0f}s -> sheet.png'
           + ('  WARNING: codex generated more than one image' if len(new) > 1 else ''))
+
+
+GEMINI_WRAP = """You are an image-generation relay. Do exactly this and nothing else:
+1. Invoke your image-generator subagent ONCE to draw a single image from the brief below. Give it these
+   reference images from the current directory as visual inputs: {refs}. The brief refers to them by these
+   file names.
+2. Save the ONE image it returns as {out} in the current directory (PNG). Do not crop, edit, redraw or
+   post-process it, and do not draw it yourself with code.
+3. Do not read, create or modify any other file, and do not run any other command.
+Reply with the single word DONE when {out} is written, or FAILED and the reason.
+
+BRIEF FOR THE IMAGE GENERATOR (pass it verbatim):
+{prompt}
+"""
+
+
+def gen_gemini(d, k, prompt, model):
+    """One sheet via Gemini, driven through the Antigravity CLI (`agy`): agy has no direct
+    image tool, so it is told to relay the brief + reference images to its image-generator
+    subagent and save the result. Returns [path] or []."""
+    refs = [f for f in ('ref.png', 'legend.png', 'example.png') if os.path.exists(os.path.join(d, f))]
+    out = f'gemini_{k}.png'
+    wrapped = GEMINI_WRAP.format(refs=', '.join(refs), out=out, prompt=prompt)
+    before = {f: os.path.getmtime(f) for f in glob.glob(os.path.join(d, '*.png'))}
+    cmd = ['agy', '-p', wrapped, '--model', model, '--dangerously-skip-permissions',
+           '--print-timeout', '900s', '--add-dir', d]
+    with open(os.path.join(d, f'gen_{k}.log'), 'w') as log:
+        subprocess.run(cmd, cwd=d, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=1000)
+    p = os.path.join(d, out)
+    if os.path.exists(p):
+        return [p]
+    # Fall back to any PNG it wrote under another name (never the refs).
+    fresh = [f for f in glob.glob(os.path.join(d, '*.png'))
+             if before.get(f) != os.path.getmtime(f) and os.path.basename(f) not in refs]
+    return sorted(fresh, key=os.path.getmtime)
 
 
 def session_images(log_path):
@@ -1210,6 +1250,9 @@ def main():
     p.add_argument('--markers', choices=['dots', 'shapes', 'ends', 'ends_torso']); p.add_argument('--example', help='clip for a format example sheet')
     p = sub.add_parser('gen'); p.add_argument('--run', required=True); p.add_argument('--move', required=True)
     p.add_argument('--frames', type=int, default=16)
+    p.add_argument('--model-backend', choices=['luna', 'gemini'], default=None,
+                   help='image generator: luna (codex gpt-6-luna, default) or gemini (agy); env SPRITE_ANIM_BACKEND')
+    p.add_argument('--gemini-model', default='gemini-4-neon-high', help='agy model id for --model-backend gemini')
     p = sub.add_parser('decode'); p.add_argument('--run', required=True); p.add_argument('--sheet')
     p.add_argument('--planar', action='store_true', help='2D-only fit (no tilt/swivel, no Stretch)')
     p.add_argument('--auto-joints', action='store_true', help='pin every unmarked frame to the candidate joints')

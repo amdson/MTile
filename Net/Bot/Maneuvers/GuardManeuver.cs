@@ -56,7 +56,7 @@ public sealed class GuardManeuver : BotManeuver
     // The target's action names that hurt us when they connect. Matches by substring so
     // every slash variant (Ground/Air/Crouch/Dash/Turn/DownAir) counts.
     private static bool IsThreat(string a)
-        => a.Contains("Slash") || a == "StabAction" || a == "AirWhipKick"
+        => a.Contains("Slash") || a.Contains("Swipe") || a == "StabAction" || a == "AirWhipKick"
         || a == "AirHammerAction" || a == "PulseAction";
 
     public override float Score(BotView v)

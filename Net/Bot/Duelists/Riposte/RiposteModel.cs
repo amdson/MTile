@@ -31,7 +31,7 @@ public sealed class RiposteModel
     private readonly List<(int Frame, float Gap)> _pending = new();   // their melee starts awaiting a verdict
 
     public static bool IsMelee(string a)
-        => a.Contains("Slash") || a == "StabAction" || a == "AirWhipKick"
+        => a.Contains("Slash") || a.Contains("Swipe") || a == "StabAction" || a == "AirWhipKick"
         || a == "AirHammerAction" || a == "PulseAction" || a == "BurstAction" || a == "GrabAction";
 
     public static bool IsRanged(string a)
