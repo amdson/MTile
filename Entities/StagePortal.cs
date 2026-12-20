@@ -22,8 +22,8 @@ namespace MTile;
 // A hit evicts the action (RecoveryAction's flinch bid), so DoorEntered is never set and
 // nothing fires. A null destination is a sealed door: drawn boarded up, never offers entry.
 //
-// Drawn render-side by Drawing/DoorRenderer.cs (a dark opening set in a wood or dirt
-// surround); the door declares no telegraph. No floating label unless ShowLabel.
+// Drawn render-side by Drawing/DoorRenderer.cs (a dark opening in a block-look
+// frame of plank or dirt tiles; render-only); the door declares no telegraph. No floating label unless ShowLabel.
 //
 // TutorialData use: Cell = top-left tile; Size = w x h tiles; Text = destination stage;
 // B1 = show the floating destination label (opt-in, default off); I1 = times fired.

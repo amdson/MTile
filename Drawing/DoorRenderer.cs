@@ -1,50 +1,65 @@
-using System;
 using Microsoft.Xna.Framework;
 
 namespace MTile;
 
-// Draws every StagePortal as DoorArt: a dark opening inset in a wood or dirt surround.
-// Render-only: reads the portal's region / sealed flag and the tiles around it after Step,
-// writes nothing back. Game1 calls Draw right after the terrain pass and before entities
-// and players, so a character stands in front of (inside) the opening.
+// Draws every StagePortal as a doorway that looks built out of blocks: a one-block frame
+// (left, right, top) of plank or dirt tiles in the terrain's own tile texture, lit like the
+// terrain, round a flat dark opening. A sealed door's opening is blocked up with the same
+// tiles. Render-only — no tile is written, so the frame never collides, drags or climbs.
+// Game1 calls Draw right after the terrain pass and before entities and players, so a
+// character stands in front of it.
 public sealed class DoorRenderer
 {
-    private readonly Vector2[] _verts  = new Vector2[DoorArt.MaxTriangles * 3];
-    private readonly Color[]   _colors = new Color[DoorArt.MaxTriangles];
+    private static readonly Color Dark = new(10, 8, 10);
+    private const float SealedShade = 0.62f;   // blocked-up tiles sit back from the frame
+    private const float SeamAlpha   = 0.35f;
 
-    public void Draw(DrawContext ctx, Simulation sim, TerrainLightField light = null)
+    public void Draw(DrawContext ctx, Simulation sim, TerrainLightField light = null, BiomeSkin skin = null)
     {
         var entities = sim.Entities;
+        var chunks = sim.Chunks;
+        const int T = Chunk.TileSize;
         for (int i = 0; i < entities.Count; i++)
         {
             if (entities[i] is not StagePortal door) continue;
-            var s = StateFor(door, sim.Chunks);
+            Point c = door.Cell, s = door.Size;
+            var type = MaterialFor(chunks, c, s);
             var o = door.Region;
-            if (light != null) s.Brightness = light.BrightnessAtWorld(new Vector2(o.CenterX, o.CenterY));
-            int n = DoorArt.Build(in s, o, _verts, _colors);
-            ctx.FillTriangles(new ReadOnlySpan<Vector2>(_verts, 0, n * 3), new ReadOnlySpan<Color>(_colors, 0, n));
+            if (!door.Sealed)
+                ctx.Rect(new Vector2(o.CenterX, o.CenterY), new Vector2(o.Right - o.Left, o.Bottom - o.Top), Dark);
+            for (int x = c.X - 1; x <= c.X + s.X; x++)
+                for (int y = c.Y - 1; y < c.Y + s.Y; y++)
+                {
+                    bool opening = x >= c.X && x < c.X + s.X && y >= c.Y;
+                    if (opening && !door.Sealed) continue;
+                    if (chunks.GetCellState(x, y) == TileState.Solid) continue;   // real terrain is the frame here
+                    float bright = TileVariation.Brightness(type, x, y)
+                                 * (light != null ? light.LayerShadeAt(x, y) : 1f)
+                                 * (opening ? SealedShade : 1f);
+                    var dest = new Rectangle(x * T, y * T, T, T);
+                    if (skin != null && skin.IsPainted(type))
+                        ctx.SpriteBatch.Draw(skin.Texture, dest, skin.Source(type, x, y), Scale(Color.White, bright));
+                    else if (skin != null)
+                        ctx.SpriteBatch.Draw(skin.Texture, dest, skin.Source(type, x, y), Scale(TilePalette.BaseColor(type), bright));
+                    else
+                        ctx.SpriteBatch.Draw(ctx.Pixel, dest, Scale(TilePalette.BaseColor(type), bright));
+                    // Block seams, so it reads as separate tiles.
+                    ctx.Box(new Vector2(x * T, y * T), new Vector2(T, 1), Color.Black * SeamAlpha);
+                    ctx.Box(new Vector2(x * T, y * T), new Vector2(1, T), Color.Black * SeamAlpha);
+                }
         }
     }
 
-    public static DoorArtState StateFor(StagePortal door, ChunkMap chunks) => new()
-    {
-        Material   = MaterialFor(chunks, door.Cell, door.Size),
-        Sealed     = door.Sealed,
-        Seed       = door.Cell.X * 73856093 ^ door.Cell.Y * 19349663,
-        Wood       = TilePalette.BaseColor(TileType.Wood),
-        Planks     = TilePalette.BaseColor(TileType.Planks),
-        Dirt       = TilePalette.BaseColor(TileType.Dirt),
-        Stone      = TilePalette.BaseColor(TileType.Gravel),
-        Brightness = 1f,
-    };
+    private static Color Scale(Color c, float k)
+        => new((int)(c.R * k), (int)(c.G * k), (int)(c.B * k), c.A);
 
     // Dirt when the door stands against or inside earth — rock over at least half its
     // width within RoofRows above the opening (a cave, an overhang), or solid ground down at
-    // least half of either side column — else a free-standing wood door.
+    // least half of either side column — else free-standing wooden planks.
     public const int RoofRows = 6;
-    public static DoorMaterial MaterialFor(ChunkMap chunks, Point cell, Point size)
+    public static TileType MaterialFor(ChunkMap chunks, Point cell, Point size)
     {
-        if (chunks == null) return DoorMaterial.Wood;
+        if (chunks == null) return TileType.Planks;
         int roofed = 0, left = 0, right = 0;
         for (int x = cell.X; x < cell.X + size.X; x++)
             for (int y = cell.Y - 1; y >= cell.Y - RoofRows; y--)
@@ -55,6 +70,6 @@ public sealed class DoorRenderer
             if (chunks.GetCellState(cell.X + size.X, y) == TileState.Solid) right++;
         }
         return 2 * roofed >= size.X || 2 * left >= size.Y || 2 * right >= size.Y
-            ? DoorMaterial.Dirt : DoorMaterial.Wood;
+            ? TileType.Dirt : TileType.Planks;
     }
 }
