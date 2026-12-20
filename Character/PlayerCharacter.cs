@@ -776,6 +776,7 @@ public class PlayerCharacter : IHittable
         _actionRegistry.Add(new TntSummonAction());      // 42/46 — RMB held + LMB in open air → charge & toss TNT
         _actionRegistry.Add(new GrabAction());           // 48/48 — Shift+LMB hold on a victim → grab → throw
         _actionRegistry.Add(new GrabbedSlash());         // 36/36 — struggle (exempt while grabbed)
+        _actionRegistry.Add(new EnterDoorAction());      // 30/20 — Up pressed standing in a StagePortal → step in, then travel
         _nullAction    = _actionRegistry[0];
         _currentAction = _nullAction;
 
@@ -990,6 +991,10 @@ public class PlayerCharacter : IHittable
         _abilities.JumpJustPressed  = input.Space && !prev.Space;
         _abilities.UpJustPressed    = input.Up    && !prev.Up;
         _abilities.DownJustPressed  = input.Down  && !prev.Down;
+        // Doorway handshake (StagePortal / EnterDoorAction): age the door's "you are in me"
+        // mark, and drop a completed entry no door claimed last step.
+        if (_abilities.DoorwayFrames > 0) _abilities.DoorwayFrames--;
+        _abilities.DoorEntered = false;
         // A failed climb's lip stays refused only while the same direction is held.
         if (_abilities.FailedLipDir != 0
             && (_abilities.FailedLipDir == 1 ? !input.Right : !input.Left))

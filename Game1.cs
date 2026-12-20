@@ -98,6 +98,8 @@ public class Game1 : Game
         _pendingBegin = null;
         var stage = Stages.Get(stageName);
         _returnPortalTo = null;   // a fresh match is not a trip out of home
+        _homeDoorLeftBy = null;
+        _arriveFrom     = null;
 
         // Drop the old session and every piece of per-match netcode/HUD state.
         _session             = null;
@@ -299,6 +301,7 @@ public class Game1 : Game
     // entities this frame; cleared and refilled in Draw, rendered by TelegraphRenderer.
     private readonly TelegraphList _telegraphs = new();
     private readonly BombRenderer _bombs = new();
+    private readonly DoorRenderer _doors = new();   // StagePortal doorways, behind the characters
     private readonly TelegraphList _debugQueries = new(32);   // DebugQueryShapes (hitbox overlay)
     private CosmeticUpdateSystem _cosmetics;
     private MotionFxSystem _motionFx;
@@ -523,7 +526,14 @@ public class Game1 : Game
     // Once the player has travelled out of the home hub (Stages/HomeStage.cs), every stage
     // they reach by travel gets a return door to it (StagePortal.PlaceReturn). Null = none.
     private string _returnPortalTo;
-    // Stage markers plus one label per live StagePortal, rebuilt each frame (render-only).
+    // Door travel arrives in a door (StagePortals.ArrivalDoor): _pendingViaDoor marks the
+    // queued exit as a StagePortal trip (not a NextStage chain), _arriveFrom hands the stage
+    // just left to the next LoadStage (consumed there), and _homeDoorLeftBy is the home door
+    // the player last went out through (arriving home from a stage home has no door to).
+    private bool   _pendingViaDoor;
+    private string _arriveFrom;
+    private string _homeDoorLeftBy;
+    // Stage markers plus a label per StagePortal that opts in (ShowLabel), rebuilt each frame (render-only).
     private readonly List<TutorialMarker> _markerScratch = new();
 
     // Fight viewer (`MTile.Desktop -- --fight Fights/<name>.fight.json`): the saved
@@ -919,13 +929,17 @@ public class Game1 : Game
 
     // A queued stage exit / portal trip. Leaving home arms the return door for every stage
     // reached from there on (tutorial -> tutorial_surface keeps it); arriving home clears it.
-    private void TravelTo(string next)
+    // A door trip (viaDoor) also arrives standing in the new stage's door back (LoadStage).
+    private void TravelTo(string next, bool viaDoor = false)
     {
         if (!Stages.Exists(next)) { Toast($"no stage '{next}'"); return; }
+        bool fromHome = string.Equals(_activeStage, Stages.HomeStageName, StringComparison.OrdinalIgnoreCase);
         if (string.Equals(next, Stages.HomeStageName, StringComparison.OrdinalIgnoreCase))
             _returnPortalTo = null;
-        else if (string.Equals(_activeStage, Stages.HomeStageName, StringComparison.OrdinalIgnoreCase))
+        else if (fromHome)
             _returnPortalTo = Stages.HomeStageName;
+        if (viaDoor && fromHome) _homeDoorLeftBy = next;
+        _arriveFrom = viaDoor ? _activeStage : null;
         LoadStage(Stages.Get(next));
     }
 
@@ -935,7 +949,7 @@ public class Game1 : Game
         var stageMarkers = Stages.Get(_activeStage).Markers;
         _markerScratch.Clear();
         foreach (var e in _sim.Entities)
-            if (e is StagePortal p) _markerScratch.Add(StagePortals.Marker(p));
+            if (e is StagePortal { ShowLabel: true } p) _markerScratch.Add(StagePortals.Marker(p));
         if (_markerScratch.Count == 0) return stageMarkers;
         if (stageMarkers != null) _markerScratch.InsertRange(0, stageMarkers);
         return _markerScratch;
@@ -950,6 +964,15 @@ public class Game1 : Game
         if (_net == null && _returnPortalTo != null
             && !string.Equals(stage.Name, _returnPortalTo, StringComparison.OrdinalIgnoreCase))
             StagePortal.PlaceReturn(_sim, _returnPortalTo);
+        // Arriving through a door: stand in this stage's door back to where we came from.
+        string arriveFrom = _arriveFrom;
+        _arriveFrom = null;
+        if (_net == null && arriveFrom != null)
+        {
+            bool home = string.Equals(stage.Name, Stages.HomeStageName, StringComparison.OrdinalIgnoreCase);
+            var door = StagePortals.ArrivalDoor(_sim.Entities, arriveFrom, home ? _homeDoorLeftBy : null);
+            if (door != null) StagePortal.PutPlayerIn(_sim.Player, door);
+        }
         _sim.Rules = _matchRules;   // before any Step (ApplyFreezeFrame below steps)
         _match = new MatchTracker(_sim);   // replaced by a session-backed one when networked
         _activeStage = stage.Name;
@@ -1076,11 +1099,12 @@ public class Game1 : Game
         };
         // Stage exit (TutorialExit): offline only, deferred to the next Update's start.
         _pendingStageExit = null;
+        _pendingViaDoor   = false;
         if (_net == null && stage.NextStage != null)
-            _sim.OnStageExit += () => _pendingStageExit = stage.NextStage;
+            _sim.OnStageExit += () => { _pendingStageExit = stage.NextStage; _pendingViaDoor = false; };
         // Stage travel (StagePortal): offline only, same deferral. In netplay the doors are inert.
         if (_net == null)
-            _sim.OnStageTravel += dest => _pendingStageExit = dest;
+            _sim.OnStageTravel += dest => { _pendingStageExit = dest; _pendingViaDoor = true; };
 
         if (_config.FreezeFrame) ApplyFreezeFrame();
         SyncCameraZoom();
@@ -1557,7 +1581,7 @@ public class Game1 : Game
         // A BeginMatch requested from inside the last Update (an event handler) lands here.
         if (_pendingBegin is { } pb) ApplyBeginMatch(pb.Net, pb.Stage, pb.Rules, pb.Bot);
         _inUpdate = true;
-        if (_pendingStageExit != null) { var next = _pendingStageExit; _pendingStageExit = null; TravelTo(next); }
+        if (_pendingStageExit != null) { var next = _pendingStageExit; _pendingStageExit = null; TravelTo(next, _pendingViaDoor); _pendingViaDoor = false; }
         var keyboardState = Keyboard.GetState();
 
         // Back is tracked every frame (even under SuppressInput) so the menu hook sees a press
@@ -2073,6 +2097,7 @@ public class Game1 : Game
             _chunkRenderer.Draw(_sim, terrainTime);
             _chunkRenderer.DrawOverlays(_sim.Chunks, _prims, _camera.GetDrawTransform(_screenCenter), terrainTime);
             _blobShadows.Draw(_sim);
+            _doors.Draw(_draw, _sim, _chunkRenderer.Light);
         }
 
         long tEnt = _prof.Begin();
@@ -2138,7 +2163,8 @@ public class Game1 : Game
                 _elements.Draw(cam, player, skin0.Elements, front: false);
                 // The skin alone squashes through a turning clip's mirror (TurnScale).
                 var skinXf0 = Affine2.FromTRS(root, 0f, new Vector2(dir * SkeletonScale * _animator.TurnScale, SkeletonScale));
-                skin0.Draw(cam, _animator.Pose, skinXf0, flash: _hitFlash.Intensity(player.Id), front: _animator.FrontBones, light: skinLight);
+                skin0.Draw(cam, _animator.Pose, skinXf0, flash: _hitFlash.Intensity(player.Id), front: _animator.FrontBones, light: skinLight,
+                           shade: 1f - EnterDoorAction.DarkenFor(player.CurrentAction, player.CurrentActionVars));
                 _elements.Draw(cam, player, skin0.Elements, front: true);
             }
             for (int i = 0; i < _sim.SecondaryPlayers.Count && i < _secondaryAnimators.Count; i++)
@@ -2156,7 +2182,8 @@ public class Game1 : Game
                 _elements.Update(p, skin, anim.Pose, rootXf, frameDt, _elementSolid);
                 _elements.Draw(cam, p, skin.Elements, front: false);
                 var skinXf = Affine2.FromTRS(root, 0f, new Vector2(dir * SkeletonScale * anim.TurnScale, SkeletonScale));
-                skin.Draw(cam, anim.Pose, skinXf, flash: _hitFlash.Intensity(p.Id), front: anim.FrontBones, light: skinLight);
+                skin.Draw(cam, anim.Pose, skinXf, flash: _hitFlash.Intensity(p.Id), front: anim.FrontBones, light: skinLight,
+                          shade: 1f - EnterDoorAction.DarkenFor(p.CurrentAction, p.CurrentActionVars));
                 _elements.Draw(cam, p, skin.Elements, front: true);
             }
             if (split) _spriteBatch.Begin(transformMatrix: cam);

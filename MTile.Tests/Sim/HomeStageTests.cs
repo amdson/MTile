@@ -184,84 +184,263 @@ public class HomeStageTerrainTests
     }
 }
 
-// Stage travel at the request level, in a real Simulation: stepping into a door raises
-// OnStageTravel with its destination, and the return door placed on the arrival stage
-// raises "home". Class name matches "HomeStage" (simcore group).
+// Stage travel at the request level, in a real Simulation: standing in a door and pressing
+// Up plays EnterDoorAction and then raises OnStageTravel with its destination; walking
+// through or standing in a door does nothing. Class name matches "HomeStage" (simcore group).
 public class HomeStageTravelTests
 {
-    private static List<string> Listen(Simulation sim)
+    internal static List<string> Listen(Simulation sim)
     {
         var got = new List<string>();
         sim.OnStageTravel += d => got.Add(d);
         return got;
     }
 
-    private static void Put(Simulation sim, Point doorCell)
+    internal static StagePortal Door(Simulation sim, string dest)
+        => sim.Entities.OfType<StagePortal>().First(p => p.Destination == dest);
+
+    internal static StagePortal DoorAt(Simulation sim, Point cell)
+        => sim.Entities.OfType<StagePortal>().Single(p => p.Cell == cell);
+
+    // Stand in the door and let the body settle onto its floor (and the door mark the player).
+    internal static void StandIn(Simulation sim, StagePortal door, int settle = 20)
     {
-        float x = (doorCell.X + StagePortal.DoorWidth * 0.5f) * Chunk.TileSize;
-        float y = (doorCell.Y + StagePortal.DoorHeight) * Chunk.TileSize - PlayerCharacter.StandingHeight * 0.5f - 1f;
-        sim.Player.Body.Position = new Vector2(x, y);
-        sim.Player.Body.Velocity = Vector2.Zero;
+        StagePortal.PutPlayerIn(sim.Player, door);
+        for (int i = 0; i < settle; i++) sim.Step(default);
     }
 
+    internal static void PressUp(Simulation sim)
+    {
+        sim.Step(new PlayerInput { Up = true });
+        sim.Step(default);
+    }
+
+    internal static int EntryFrames => EnterDoorAction.DurationFrames(Simulation.FixedDt);
+
     [Fact]
-    public void SteppingIntoEachDoor_RequestsItsStage_SealedDoorDoesNothing()
+    public void StandingInEachDoor_PressingUp_EntersThenRequestsItsStageOnce_SealedDoorDoesNothing()
     {
         foreach (var p in Stages.HomePortals)
         {
             var sim = HomeStageTerrainTests.NewHome();
             var got = Listen(sim);
-            for (int i = 0; i < StagePortal.ArmFrames + 2; i++) sim.Step(default);
-            Assert.Empty(got);
-            Put(sim, new Point(p.X, p.Y));
-            for (int i = 0; i < 10; i++) sim.Step(default);
-            if (p.Destination == null) Assert.Empty(got);
-            else Assert.Equal(new[] { p.Destination }, got);   // once, not every frame inside
+            var door = DoorAt(sim, new Point(p.X, p.Y));
+            StandIn(sim, door, settle: 60);
+            Assert.Empty(got);                                  // standing in it does nothing
+            Assert.True(sim.Player.IsGrounded, $"not standing in the {p.Destination} door");
+            sim.Step(new PlayerInput { Up = true });
+            if (p.Destination == null)
+            {
+                Assert.NotEqual(nameof(EnterDoorAction), sim.Player.CurrentActionName);
+                for (int i = 0; i < EntryFrames + 10; i++) sim.Step(default);
+                Assert.Empty(got);
+                continue;
+            }
+            Assert.Equal(nameof(EnterDoorAction), sim.Player.CurrentActionName);
+            int f = 1;
+            for (; f < EntryFrames + 10 && got.Count == 0; f++) sim.Step(default);
+            Assert.Equal(new[] { p.Destination }, got);        // once, after the action ran out
+            Assert.InRange(f, EntryFrames - 1, EntryFrames + 1);
+            for (int i = 0; i < 30; i++) sim.Step(default);
+            Assert.Single(got);
+            Assert.Equal(1, door.TimesFired);
         }
     }
 
     [Fact]
-    public void WalkingLeftFromSpawn_EntersTheTutorialDoor()
+    public void PressedUp_PlayerStaysInTheDoor_AndIsNotSpentOnAJumpOrClimb()
     {
-        var sim = HomeStageTerrainTests.NewHome();
-        var got = Listen(sim);
-        for (int i = 0; i < 900 && got.Count == 0; i++) sim.Step(new PlayerInput { Left = true });
-        Assert.Equal(new[] { "tutorial" }, got);
+        foreach (var p in Stages.HomePortals.Where(p => p.Destination != null))
+        {
+            var sim = HomeStageTerrainTests.NewHome();
+            var door = DoorAt(sim, new Point(p.X, p.Y));
+            StandIn(sim, door, settle: 60);
+            var start = sim.Player.Body.Position;
+            for (int i = 0; i < EntryFrames - 1; i++)
+            {
+                sim.Step(new PlayerInput { Up = i < 6 });       // a held tap, like a real key
+                Assert.True(sim.Player.IsGrounded, $"{p.Destination}: left the floor on frame {i} ({sim.Player.CurrentStateName})");
+                Assert.Equal(nameof(EnterDoorAction), sim.Player.CurrentActionName);
+            }
+            Assert.InRange(sim.Player.Body.Position.X - start.X, -2f, 2f);
+            Assert.True(door.ContainsCentre(sim.Player.Body.Position));
+        }
     }
 
     [Fact]
-    public void WalkingRightFromSpawn_OverTheRise_EntersTheForestDoor()
+    public void WalkingLeftFromSpawn_ThroughTheTutorialDoor_DoesNotTravel()
     {
         var sim = HomeStageTerrainTests.NewHome();
         var got = Listen(sim);
-        for (int i = 0; i < 900 && got.Count == 0; i++) sim.Step(new PlayerInput { Right = true });
-        Assert.Equal(new[] { "forest" }, got);
+        var door = Door(sim, "tutorial");
+        bool wasInside = false;
+        for (int i = 0; i < 600 && sim.Player.Body.Position.X > door.Region.Left - 30f; i++)
+        {
+            sim.Step(new PlayerInput { Left = true });
+            wasInside |= door.ContainsCentre(sim.Player.Body.Position);
+        }
+        Assert.True(wasInside, "the walk should pass through the tutorial door");
+        Assert.True(sim.Player.Body.Position.X < door.Region.Left, "walked on out the far side");
+        Assert.Empty(got);
+    }
+
+    [Fact]
+    public void UpHeld_WhileWalkingIn_DoesNotEnter()
+    {
+        var sim = HomeStageTerrainTests.NewHome();
+        var got = Listen(sim);
+        var door = Door(sim, "tutorial");
+        // Stand a few tiles right of the door, then walk in with Up already held.
+        StagePortal.PutPlayerIn(sim.Player, door);
+        sim.Player.Body.Position += new Vector2(door.Region.Width + 3 * Chunk.TileSize, 0f);
+        for (int i = 0; i < 30; i++) sim.Step(default);
+        Assert.False(door.ContainsCentre(sim.Player.Body.Position));
+        sim.Step(new PlayerInput { Up = true });              // the press edge happens outside
+        for (int i = 0; i < 240 && sim.Player.Body.Position.X > door.Region.CenterX; i++)
+            sim.Step(new PlayerInput { Up = true, Left = true });
+        Assert.True(door.ContainsCentre(sim.Player.Body.Position));
+        for (int i = 0; i < 90; i++)
+        {
+            sim.Step(new PlayerInput { Up = true });
+            Assert.NotEqual(nameof(EnterDoorAction), sim.Player.CurrentActionName);
+        }
+        Assert.Empty(got);
+        // Releasing and pressing again, now inside, does enter.
+        sim.Step(default);
+        PressUp(sim);
+        Assert.Equal(nameof(EnterDoorAction), sim.Player.CurrentActionName);
+    }
+
+    [Fact]
+    public void UpHeld_AcrossAStageLoad_DoesNotEnterTheArrivalDoor()
+    {
+        var sim = HomeStageTerrainTests.NewHome();
+        var got = Listen(sim);
+        StagePortal.PutPlayerIn(sim.Player, Door(sim, "forest"));   // arrival placement, before any Step
+        for (int i = 0; i < 120; i++)
+        {
+            sim.Step(new PlayerInput { Up = true });
+            Assert.NotEqual(nameof(EnterDoorAction), sim.Player.CurrentActionName);
+        }
+        Assert.Empty(got);
+    }
+
+    [Fact]
+    public void PressingUp_BesideADoor_DoesNothingDoorRelated()
+    {
+        var sim = HomeStageTerrainTests.NewHome();
+        var got = Listen(sim);
+        var door = Door(sim, "tutorial");
+        StagePortal.PutPlayerIn(sim.Player, door);
+        sim.Player.Body.Position += new Vector2(door.Region.Width * 0.5f + 1.5f * Chunk.TileSize, 0f);
+        for (int i = 0; i < 30; i++) sim.Step(default);
+        Assert.False(door.ContainsCentre(sim.Player.Body.Position));
+        Assert.Equal(0, sim.Player.Abilities.DoorwayFrames);
+        PressUp(sim);
+        Assert.NotEqual(nameof(EnterDoorAction), sim.Player.CurrentActionName);
+        for (int i = 0; i < EntryFrames + 10; i++) sim.Step(default);
+        Assert.Empty(got);
+    }
+
+    [Fact]
+    public void BeingHit_DuringTheEntry_CancelsIt()
+    {
+        var sim = HomeStageTerrainTests.NewHome();
+        var got = Listen(sim);
+        var door = Door(sim, "forest");
+        StandIn(sim, door);
+        sim.Step(new PlayerInput { Up = true });
+        for (int i = 0; i < EntryFrames / 2; i++) sim.Step(default);
+        Assert.Equal(nameof(EnterDoorAction), sim.Player.CurrentActionName);
+        var hit = new Hitbox(sim.Player.Body.Bounds, sim.HitIds.Next(), 0.3f,
+                             new Vector2(-150f, -30f), Faction.Player2, EntityId.None);
+        sim.Player.OnHit(in hit, new Hurtbox(sim.Player.Body.Bounds, Faction.Player1, sim.Player.Id));
+        sim.Step(default);
+        Assert.NotEqual(nameof(EnterDoorAction), sim.Player.CurrentActionName);
+        for (int i = 0; i < EntryFrames * 3; i++) sim.Step(default);
+        Assert.Empty(got);
+        Assert.Equal(0, door.TimesFired);
+    }
+
+    [Fact]
+    public void SnapshotRestore_MidEntry_ReplaysIdentically()
+    {
+        var sim = HomeStageTerrainTests.NewHome();
+        var got = Listen(sim);
+        StandIn(sim, Door(sim, "bird_cliff"));
+        sim.Step(new PlayerInput { Up = true });
+        for (int i = 0; i < EntryFrames / 2; i++) sim.Step(default);
+        Assert.Equal(nameof(EnterDoorAction), sim.Player.CurrentActionName);
+        var snap = sim.Snapshot();
+
+        (int frame, Vector2 pos, ulong sum) Run()
+        {
+            int at = -1;
+            for (int i = 0; i < EntryFrames; i++)
+            {
+                sim.Step(default);
+                if (at < 0 && got.Count > 0) at = i;
+            }
+            return (at, sim.Player.Body.Position, sim.Checksum());
+        }
+
+        var first = Run();
+        Assert.Equal(new[] { "bird_cliff" }, got);
+        sim.Restore(snap);
+        got.Clear();
+        var second = Run();
+        Assert.Equal(new[] { "bird_cliff" }, got);
+        Assert.Equal(first, second);
+        Assert.Contains(sim.Entities.OfType<StagePortal>(), p => p.Destination == "bird_cliff" && p.TimesFired == 1);
+    }
+
+    [Fact]
+    public void WalkingRightFromSpawn_OverTheRise_ReachesTheForestDoor()
+    {
+        var sim = HomeStageTerrainTests.NewHome();
+        var door = Door(sim, "forest");
+        bool reached = false;
+        for (int i = 0; i < 900 && !reached; i++)
+        {
+            sim.Step(new PlayerInput { Right = true });
+            reached = door.ContainsCentre(sim.Player.Body.Position);
+        }
+        Assert.True(reached);
     }
 
     // From the meadow past the forest door: over the boulder, down through the cave mouth
     // and the tunnel into the chamber, where the first door is the gauntlet's.
     [Fact]
-    public void WalkingRight_ThroughTheCaveMouth_EntersTheGauntletDoor()
+    public void WalkingRight_ThroughTheCaveMouth_ReachesTheGauntletDoor()
     {
         var sim = HomeStageTerrainTests.NewHome();
-        var got = Listen(sim);
+        var door = Door(sim, "gauntlet");
         StandAt(sim, 13, 0);
-        for (int i = 0; i < 900 && got.Count == 0; i++) sim.Step(new PlayerInput { Right = true });
-        Assert.Equal(new[] { "gauntlet" }, got);
+        bool reached = false;
+        for (int i = 0; i < 900 && !reached; i++)
+        {
+            sim.Step(new PlayerInput { Right = true });
+            reached = door.ContainsCentre(sim.Player.Body.Position);
+        }
+        Assert.True(reached);
     }
 
     // The cliff in a real Simulation: hold right and keep jumping from the foot of the
-    // ledges; the player climbs to the plateau and walks into the bird_cliff door.
+    // ledges; the player climbs to the plateau and reaches the bird_cliff door.
     [Fact]
-    public void ClimbingTheCliffLedges_EntersTheBirdCliffDoor()
+    public void ClimbingTheCliffLedges_ReachesTheBirdCliffDoor()
     {
         var sim = HomeStageTerrainTests.NewHome();
-        var got = Listen(sim);
+        var door = Door(sim, "bird_cliff");
         StandAt(sim, 15, 0);
         for (int i = 0; i < 60; i++) sim.Step(default);
-        for (int i = 0; i < 1800 && got.Count == 0; i++)
+        bool reached = false;
+        for (int i = 0; i < 1800 && !reached; i++)
+        {
             sim.Step(new PlayerInput { Right = true, Space = (i % 40) < 20 });
-        Assert.Equal(new[] { "bird_cliff" }, got);
+            reached = door.ContainsCentre(sim.Player.Body.Position);
+        }
+        Assert.True(reached);
     }
 
     private static void StandAt(Simulation sim, int tx, int floorRow)
@@ -278,35 +457,117 @@ public class HomeStageTravelTests
     [InlineData("training")]
     [InlineData("forest")]
     [InlineData("adventure")]
-    public void ArrivalStage_ReturnDoor_RequestsHome_AndDoesNotBounceOnArrival(string stage)
+    public void ArrivalStage_ReturnDoor_ArrivesInIt_AndUpTakesYouHome(string stage)
     {
-        // Round trip at the request level: home's door asked for `stage`; the host builds
-        // it and places the return door (what Game1.LoadStage does after a trip).
+        // What Game1.LoadStage does after a door trip out of home: place the return door,
+        // then stand the player in the door back to where they came from.
         var sim = HomeStageTerrainTests.NewSim(stage);
         var door = StagePortal.PlaceReturn(sim, Stages.HomeStageName);
+        Assert.Same(door, StagePortals.ArrivalDoor(sim.Entities, Stages.HomeStageName));
+        StagePortal.PutPlayerIn(sim.Player, door);
         var got = Listen(sim);
         for (int i = 0; i < 120; i++) sim.Step(default);
-        Assert.Empty(got);                                      // idling at spawn never sends you back
+        Assert.Empty(got);                                      // arriving in it never sends you back
         Assert.Empty(TileQuery.SolidTilesInRect(sim.Chunks, door.Region));
-        Put(sim, door.Cell);
-        for (int i = 0; i < 10; i++) sim.Step(default);
+        Assert.True(sim.Player.IsGrounded, $"{stage}: not standing in the return door");
+        Assert.True(door.ContainsCentre(sim.Player.Body.Position));
+        PressUp(sim);
+        for (int i = 0; i < EntryFrames + 5; i++) sim.Step(default);
         Assert.Equal(new[] { Stages.HomeStageName }, got);
     }
 
+    [Theory]
+    [InlineData("forest")]
+    [InlineData("adventure")]
+    [InlineData("tutorial")]
+    public void ReturnDoor_LandsOnTheSameCell_EveryLoad_WhereverThePlayerIs(string stage)
+    {
+        var a = HomeStageTerrainTests.NewSim(stage);
+        var cellA = StagePortal.PlaceReturn(a, Stages.HomeStageName).Cell;
+        var b = HomeStageTerrainTests.NewSim(stage);
+        b.Player.Body.Position += new Vector2(20 * Chunk.TileSize, -5 * Chunk.TileSize);   // not the spawn
+        var cellB = StagePortal.PlaceReturn(b, Stages.HomeStageName).Cell;
+        Assert.Equal(cellA, cellB);
+    }
+
+    // The round trip lands in the paired door both ways, the same spot every time: home's
+    // Forest door -> the forest's return door -> home's Forest door.
     [Fact]
-    public void Portal_SurvivesSnapshotRestore()
+    public void RoundTrip_HomeForestHome_ArrivesInThePairedDoorEachWay()
+    {
+        var home = HomeStageTerrainTests.NewHome();
+        var homeForest = Door(home, "forest");
+        var got = Listen(home);
+        StandIn(home, homeForest);
+        PressUp(home);
+        for (int i = 0; i < EntryFrames + 5; i++) home.Step(default);
+        Assert.Equal(new[] { "forest" }, got);
+
+        Point? forestDoorCell = null;
+        for (int trip = 0; trip < 2; trip++)
+        {
+            var forest = HomeStageTerrainTests.NewSim("forest");
+            StagePortal.PlaceReturn(forest, Stages.HomeStageName);
+            var arrive = StagePortals.ArrivalDoor(forest.Entities, Stages.HomeStageName);
+            Assert.NotNull(arrive);
+            forestDoorCell ??= arrive.Cell;
+            Assert.Equal(forestDoorCell, arrive.Cell);
+            StagePortal.PutPlayerIn(forest.Player, arrive);
+            var back = Listen(forest);
+            for (int i = 0; i < 20; i++) forest.Step(default);
+            PressUp(forest);
+            for (int i = 0; i < EntryFrames + 5; i++) forest.Step(default);
+            Assert.Equal(new[] { Stages.HomeStageName }, back);
+
+            var home2 = HomeStageTerrainTests.NewHome();
+            var arriveHome = StagePortals.ArrivalDoor(home2.Entities, "forest");
+            Assert.Equal(homeForest.Cell, arriveHome.Cell);
+            StagePortal.PutPlayerIn(home2.Player, arriveHome);
+            for (int i = 0; i < 30; i++) home2.Step(default);
+            Assert.True(arriveHome.ContainsCentre(home2.Player.Body.Position));
+            Assert.True(home2.Player.IsGrounded);
+        }
+    }
+
+    [Fact]
+    public void ArrivalDoor_PrefersTheDoorBack_ThenTheFallback_NeverASealedDoor()
+    {
+        var home = HomeStageTerrainTests.NewHome();
+        Assert.Equal("gauntlet", StagePortals.ArrivalDoor(home.Entities, "gauntlet").Destination);
+        // tutorial_surface has no door in home: fall back to the door last left by.
+        Assert.Equal("tutorial", StagePortals.ArrivalDoor(home.Entities, "tutorial_surface", "tutorial").Destination);
+        Assert.Null(StagePortals.ArrivalDoor(home.Entities, "tutorial_surface"));
+        Assert.Null(StagePortals.ArrivalDoor(home.Entities, null));
+    }
+
+    [Fact]
+    public void PutPlayerIn_StandsCentredOnTheDoorFloor_AtRest()
     {
         var sim = HomeStageTerrainTests.NewHome();
-        for (int i = 0; i < StagePortal.ArmFrames + 2; i++) sim.Step(default);
+        var door = Door(sim, "training");
+        sim.Player.Body.Velocity = new Vector2(300f, -200f);
+        StagePortal.PutPlayerIn(sim.Player, door);
+        Assert.Equal(Vector2.Zero, sim.Player.Body.Velocity);
+        Assert.Equal(door.Region.CenterX, sim.Player.Body.Position.X, 3);
+        Assert.Empty(TileQuery.SolidTilesInRect(sim.Chunks, sim.Player.Body.Bounds));
+        float feet = sim.Player.Body.Position.Y + PlayerCharacter.StandingHeight * 0.5f;
+        Assert.InRange(door.Region.Bottom - feet, 0f, 2f);
+        for (int i = 0; i < 10; i++) sim.Step(default);
+        Assert.True(sim.Player.IsGrounded);
+        Assert.True(door.ContainsCentre(sim.Player.Body.Position));
+    }
+
+    [Fact]
+    public void Labels_AreOptIn()
+    {
+        var sim = HomeStageTerrainTests.NewHome();
+        Assert.All(sim.Entities.OfType<StagePortal>(), p => Assert.False(p.ShowLabel));
+        var door = Door(sim, "forest");
+        door.ShowLabel = true;
         var snap = sim.Snapshot();
-        var bird = Stages.HomePortals.Single(p => p.Destination == "bird_cliff");
-        Put(sim, new Point(bird.X, bird.Y));
-        for (int i = 0; i < 5; i++) sim.Step(default);
+        door.ShowLabel = false;
         sim.Restore(snap);
-        var got = Listen(sim);
-        Put(sim, new Point(bird.X, bird.Y));
-        for (int i = 0; i < 5; i++) sim.Step(default);
-        Assert.Equal(new[] { "bird_cliff" }, got);
-        Assert.Contains(sim.Entities.OfType<StagePortal>(), p => p.Destination == "bird_cliff" && p.TimesFired == 1);
+        Assert.True(Door(sim, "forest").ShowLabel);
+        Assert.Equal("Forest", StagePortals.Marker(door).Text);
     }
 }

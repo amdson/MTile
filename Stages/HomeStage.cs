@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 
 namespace MTile;
@@ -11,7 +12,10 @@ namespace MTile;
 //
 // Travel is an OFFLINE feature: Game1 only acts on Simulation.OnStageTravel without a
 // NetSetup, so in a netplay session the doors are scenery. Every stage reached through a
-// door gets a return door to home beside its spawn (StagePortal.PlaceReturn, from Game1).
+// door gets a return door to home beside its spawn (StagePortal.PlaceReturn, from Game1),
+// and a door trip arrives standing IN the new stage's door back (StagePortals.ArrivalDoor):
+// home's Forest door and the forest's return door are the same two spots every time.
+// A door is entered by pressing Up while standing in it (EnterDoorAction).
 //
 // Adding a destination is one line in HomePortals: the stage name, its label, and the
 // door's top-left tile (doors are 3 x 4 tiles; the row under the door must be ground).
@@ -53,9 +57,29 @@ public static partial class Stages
     }
 }
 
-// Labels for portal destinations (render-only: the floating marker over each door).
+// Door helpers: the arrival rule, and labels for portal destinations (render-only: the
+// opt-in floating marker over a door, StagePortal.ShowLabel).
 public static class StagePortals
 {
+    // The door a traveller arrives in after a door trip out of `cameFrom`: the first live
+    // door on the new stage that leads back to `cameFrom`; failing that, the first leading
+    // to `orElse` (Game1 passes the home door last left by, for a trip home from a stage
+    // home has no door to — tutorial_surface, reached by the tutorial's chain); else null
+    // (the stage's ordinary spawn). Sealed doors never match. Pure: entity order is spawn
+    // order, which is deterministic per stage.
+    public static StagePortal ArrivalDoor(IReadOnlyList<Entity> entities, string cameFrom, string orElse = null)
+        => FirstDoorTo(entities, cameFrom) ?? FirstDoorTo(entities, orElse);
+
+    private static StagePortal FirstDoorTo(IReadOnlyList<Entity> entities, string dest)
+    {
+        if (string.IsNullOrEmpty(dest) || entities == null) return null;
+        for (int i = 0; i < entities.Count; i++)
+            if (entities[i] is StagePortal p && !p.Sealed
+                && string.Equals(p.Destination, dest, StringComparison.OrdinalIgnoreCase))
+                return p;
+        return null;
+    }
+
     public static string Label(string destination)
     {
         if (string.IsNullOrEmpty(destination)) return "Sealed";
@@ -65,7 +89,7 @@ public static class StagePortals
         return LobbyStages.Find(destination)?.Label ?? destination;
     }
 
-    // The floating label for one portal: centred above its lintel.
+    // The floating label for one portal (shown only when it opts in: ShowLabel): centred above its lintel.
     public static TutorialMarker Marker(StagePortal p)
     {
         var b = p.Region;

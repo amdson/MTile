@@ -204,8 +204,8 @@ public enum EntityKind
     // See Entities/Enemies/Types/DiveBirdEnemy.cs.
     DiveBird,
 
-    // Stage-travel opening (Entities/StagePortal.cs): the primary player stepping in
-    // raises IEntitySpawner.RequestStage(destination). The home hub's doors and the
+    // Stage-travel doorway (Entities/StagePortal.cs): the primary player entering it (Up,
+    // EnterDoorAction) raises IEntitySpawner.RequestStage(destination). The home hub's doors and the
     // return-home door on stages reached from it. Offline adventure feature.
     StagePortal,
 
