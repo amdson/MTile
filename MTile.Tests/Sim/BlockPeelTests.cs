@@ -209,38 +209,33 @@ public class BlockPeelTests(ITestOutputHelper output)
         });
     }
 
-    // Pulling past PeelSpringMax snaps the player→group spring: the attempt dies
-    // whole — state ends despite the still-held button, terrain intact, no orb.
+    // A yank far past the hardest pull (PeelSpringMax) is just a hard pull: it frees the
+    // stone it grabbed out of flat ground. It used to snap the spring and take nothing.
     [Fact]
-    public void Overpull_SnapsSpring_CancelsAttempt()
+    public void Overpull_IsAHardPull_NotAFailedOne()
     {
         WithPeel(true, () =>
         {
-            var terrain = DeepGround();
-            int before  = SolidCount(terrain, 0, 23, 3, 5);
-            var onSurf  = new Vector2(120f, 52f);
-            var jerkTo  = new Vector2(320f, 52f);   // 12.5 tiles from the group — way past the cap
-
+            float ts     = Chunk.TileSize;
+            var terrain  = FlatGroundAtRow(floorRow: 14, TileType.Stone, cols: 40);
+            var player   = new Vector2(20.5f * ts, 14f * ts - PlayerCharacter.Radius);
+            var site     = new Vector2(22.5f * ts, 14.4f * ts);
+            float capAt  = 16f * MathF.Pow(MovementConfig.Current.PeelSpringMax / MovementConfig.Current.PeelSpringCoeff,
+                                           1f / MovementConfig.Current.PeelSpringPower);
+            var yankTo   = site - new Vector2(0f, capAt * 1.4f);
             var script = new InputScript()
-                .For(10, new PlayerInput { MouseWorldPosition = onSurf })
-                .For(20, new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = onSurf })
-                .Forever(new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = jerkTo });
+                .For(10, new PlayerInput { MouseWorldPosition = site })
+                .For(15, new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = site })
+                .Forever(new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = yankTo });
 
-            bool sawGrab = false, sawOrb = false;
-            string lastAction = "";
-            SimRunner.RunMulti(Build(script, terrain, new Vector2(120f, 40f), frames: 80),
-                onFrame: (f, ps) =>
+            int harvested = 0;
+            SimRunner.RunMulti(Build(script, terrain, player, frames: 80),
+                onFrameEntities: (f, ps, es) =>
                 {
-                    if (ps[0].CurrentActionName == "BlockGrabAction") sawGrab = true;
-                    if (ps[0].CurrentActionVars.OrbHeld) sawOrb = true;
-                    if (f == 79) lastAction = ps[0].CurrentActionName;
+                    foreach (var e in es) if (e is LobbedAreaProjectile ball) harvested = Math.Max(harvested, ball.HarvestBlocks);
                 });
-
-            output.WriteLine($"action at final frame = {lastAction}");
-            Assert.True(sawGrab, "The grab should have started before the snap.");
-            Assert.False(sawOrb, "A snapped spring must not hand over an orb.");
-            Assert.NotEqual("BlockGrabAction", lastAction);   // snap ended the state mid-hold
-            Assert.Equal(before, SolidCount(terrain, 0, 23, 3, 5));
+            output.WriteLine($"hardest pull at {capAt:F0}px, yanked to {capAt * 1.4f:F0}px: {harvested} blocks");
+            Assert.True(harvested > 0, "a yank past the hardest pull should free the blocks, not cancel the grab");
         });
     }
 
@@ -409,7 +404,7 @@ public class BlockPeelTests(ITestOutputHelper output)
         return map;
     }
 
-    private static (bool brokeOut, bool snapped, int harvested) RunDirectionalPull(
+    private static (bool brokeOut, int harvested) RunDirectionalPull(
         ChunkMap terrain, Vector2 playerStart, Vector2 paintAt, Vector2 pullDir, float pullDistPx, int pullFrames = 45)
     {
         var cfg = MovementConfig.Current;
@@ -426,7 +421,7 @@ public class BlockPeelTests(ITestOutputHelper output)
                 .For(pullFrames, new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = pullTo })
                 .Forever(new PlayerInput { MouseWorldPosition = pullTo });
 
-            bool brokeOut = false, snapped = false;
+            bool brokeOut = false;
             int harvested = 0;
             SimRunner.RunMulti(Build(script, terrain, playerStart, frames: 35 + pullFrames),
                 onFrameEntities: (f, ps, es) =>
@@ -435,13 +430,12 @@ public class BlockPeelTests(ITestOutputHelper output)
                     {
                         if (e is PullPointEntity pt)
                         {
-                            if (pt.Snapped) snapped = true;
                             if (pt.HarvestBlocks > 0) { brokeOut = true; harvested = Math.Max(harvested, pt.HarvestBlocks); }
                         }
                         if (e is LobbedAreaProjectile) brokeOut = true;
                     }
                 });
-            return (brokeOut, snapped, harvested);
+            return (brokeOut, harvested);
         }
         finally
         {
@@ -477,7 +471,7 @@ public class BlockPeelTests(ITestOutputHelper output)
         var inward80    = RunDirectionalPull(inward80Map, playerStart, onWall, new Vector2(1f, 0f), pullDistPx: 80f);
         int wallAfter80 = SolidCount(inward80Map, 8, 9, 1, 4);
 
-        output.WriteLine($"{mat}: outward(56px)=({outward.brokeOut},n={outward.harvested}) inward(56px)=({inward56.brokeOut},snap={inward56.snapped}) inward(80px)=({inward80.brokeOut},snap={inward80.snapped})");
+        output.WriteLine($"{mat}: outward(56px)=({outward.brokeOut},n={outward.harvested}) inward(56px)=({inward56.brokeOut}) inward(80px)=({inward80.brokeOut})");
         Assert.True(outward.brokeOut, $"{mat} wall should break out cleanly when pulled outward into open air");
         Assert.False(inward56.brokeOut, $"{mat} wall must NOT break out when pushed directly into backing blocks at 56px");
         Assert.Equal(wallBefore, wallAfter56);
@@ -631,7 +625,6 @@ public class BlockPeelTests(ITestOutputHelper output)
                     {
                         if (e is PullPointEntity pt)
                         {
-                            if (pt.Snapped) snappedOrCanceled = true;
                             maxPeel   = Math.Max(maxPeel, pt.PeelCount);
                             maxStrain = MathF.Max(maxStrain, pt.PeelStrain);
                             if (pt.HarvestBlocks > 0 && !brokeOut)
@@ -648,8 +641,7 @@ public class BlockPeelTests(ITestOutputHelper output)
                             harvested  = ball.HarvestBlocks;
                         }
                     }
-                    // When the spring snaps, PullPointEntity sets Health=0 and is swept before
-                    // onFrameEntities, ending BlockGrabAction mid-hold without spawning a clod.
+                    // The attempt ended mid-hold without spawning a clod.
                     if (sawGrab && !brokeOut && f >= pullStartFrame && f < releaseFrame
                         && ps[0].CurrentActionName != "BlockGrabAction")
                     {

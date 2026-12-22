@@ -135,6 +135,31 @@ public class KoAndHudCombatFeedbackTests
         Assert.Equal(1f, respawned.GhostFrac, 3);
     }
 
+    // The unfinished heal is drawn past the live bar; knocked back to the start it drains
+    // away with the damage, even when the touch cost no health.
+    [Theory]
+    [InlineData(2f)]
+    [InlineData(1.5f)]
+    public void HudHealthBar_ShowsThePendingHeal_AndDrainsItWhenItIsLost(float healthAfterTouch)
+    {
+        var tracker = new HudHealthBarTracker();
+        const float dt = 1f / 60f;
+        tracker.BeginFrame(); tracker.Sample(P1, 2f, 4f, dt, 2f); tracker.EndFrame();
+        tracker.BeginFrame();
+        var healing = tracker.Sample(P1, 2f, 4f, dt, 3.5f);
+        tracker.EndFrame();
+        Assert.Equal(0.5f, healing.LiveFrac, 3);
+        Assert.Equal(0.875f, healing.PendingFrac, 3);
+
+        tracker.BeginFrame();
+        var lost = tracker.Sample(P1, healthAfterTouch, 4f, dt, healthAfterTouch);
+        tracker.EndFrame();
+        Assert.Equal(healthAfterTouch / 4f, lost.PendingFrac, 3);
+        Assert.Equal(0.875f, lost.GhostFrac, 3);
+        for (int i = 0; i < 120; i++) { tracker.BeginFrame(); lost = tracker.Sample(P1, healthAfterTouch, 4f, dt, healthAfterTouch); tracker.EndFrame(); }
+        Assert.Equal(healthAfterTouch / 4f, lost.GhostFrac, 3);
+    }
+
     [Fact]
     public void HudHealthBar_TracksMultiplePlayersIndependently_AndPrunesUnseen()
     {

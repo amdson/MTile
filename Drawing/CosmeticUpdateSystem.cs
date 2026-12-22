@@ -28,6 +28,8 @@ public sealed class CosmeticUpdateSystem
     public EntityArtSystem Art;
     // Movement/attack particles (GameConfig.MotionParticles). Null → legacy landing puff.
     public MotionFxSystem MotionFx;
+    // The absorb heal (Drawing/AbsorbRenderer.cs). Null → not drawn.
+    public AbsorbRenderer Absorb;
     public int AnimSlot = -1;
 
     // Tracked frame-to-frame so the fallback landing puff fires once on physical
@@ -160,6 +162,8 @@ public sealed class CosmeticUpdateSystem
                 }
             }
         }
+
+        if (simDt > 0f) Absorb?.Update(sim, simDt, _animator, _secondaryAnimators, _skeletonScale, _particles);
 
         // Movement/attack particles for every player (jump dust, air-jump ring, landing,
         // speed lines, dash, blade sparks …). Ticks on SIM time so a paused or slowed sim

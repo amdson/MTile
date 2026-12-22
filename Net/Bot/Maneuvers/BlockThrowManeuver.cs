@@ -44,7 +44,7 @@ public sealed class BlockThrowManeuver : BotManeuver
 
     public override float Score(BotView v)
     {
-        if (v.Self.Combat.GrabbedActive || v.Self.Combat.BlocksAttack) return 0f;
+        if (v.Self.Combat.GrabbedActive || v.Self.Combat.BlocksAttack || !ApexSense.CanBlockGrab(v)) return 0f;
         float ax = MathF.Abs(v.Dx);
         if (ax < MinRange || ax > MaxRange || MathF.Abs(v.Dy) > VerticalReach) return 0f;
         if (!v.Grounded || !v.LineOfSight()) return 0f;

@@ -88,13 +88,7 @@ internal readonly struct CellOverlayRenderer
                         float shade, float spread, bool returning)
     {
         if (spread >= 1) return;
-        var tex = _skin?.Texture ?? _grain?.Texture;
-        var src = _skin?.Source(type, x, y) ?? _grain?.SourceFor(type, x, y, ChunkRenderer.TileDrawSize) ?? default;
-        var texel = tex == null ? Vector2.Zero : new Vector2(1f / tex.Width, 1f / tex.Height);
-        var color = _skin != null && _skin.IsPainted(type) ? Color.White : TilePalette.BaseColor(type);
-        float brightness = TileVariation.Brightness(type, x, y) * shade;
-        color = new Color(color.ToVector3() * brightness);
-        _batch.SetTexture(tex);
+        var color = Material(x, y, type, shade, out var src, out var texel);
         for (int i = 0; i < tile.Pattern.Pieces.Length; i++)
         {
             var piece = tile.Pattern.Pieces[i];
@@ -104,18 +98,48 @@ internal readonly struct CellOverlayRenderer
             var delta = new Vector2((center.X - tile.Center.X) * t * .42f,
                                     OverlayTile.Unit * (returning ? 24 * t : t * t * 48 - 17 * t));
             float angle = (tile.Sample(i + 18) - .5f) * t * 1.5f;
-            float cos = MathF.Cos(angle) * (1 - t), sin = MathF.Sin(angle) * (1 - t);
-            foreach (var vertex in piece.Triangles)
-            {
-                var local = tile.World(vertex) - center;
-                var dest = center + delta + new Vector2(local.X * cos - local.Y * sin, local.X * sin + local.Y * cos);
-                var uv = tile.Offset(vertex) * .01f + new Vector2(.5f);
-                uv = new Vector2(src.X + uv.X * src.Width, src.Y + uv.Y * src.Height) * texel;
-                _batch.Vertex(dest, color, uv);
-            }
+            Place(tile, piece, center + delta, angle, 1 - t, color, src, texel);
         }
         _batch.SetTexture(null);
     }
+
+    // The block's own painted fill: binds its texture, returns the lit tint.
+    private Color Material(int x, int y, TileType type, float shade, out Rectangle src, out Vector2 texel)
+    {
+        var tex = _skin?.Texture ?? _grain?.Texture;
+        src = _skin?.Source(type, x, y) ?? _grain?.SourceFor(type, x, y, ChunkRenderer.TileDrawSize) ?? default;
+        texel = tex == null ? Vector2.Zero : new Vector2(1f / tex.Width, 1f / tex.Height);
+        var color = _skin != null && _skin.IsPainted(type) ? Color.White : TilePalette.BaseColor(type);
+        _batch.SetTexture(tex);
+        return new Color(color.ToVector3() * (TileVariation.Brightness(type, x, y) * shade));
+    }
+
+    private void Place(OverlayTile tile, TileFracture.Piece piece, Vector2 at, float angle, float scale,
+                       Color color, Rectangle src, Vector2 texel)
+    {
+        var center = tile.World(piece.Center);
+        float cos = MathF.Cos(angle) * scale, sin = MathF.Sin(angle) * scale;
+        foreach (var vertex in piece.Triangles)
+        {
+            var local = tile.World(vertex) - center;
+            var dest = at + new Vector2(local.X * cos - local.Y * sin, local.X * sin + local.Y * cos);
+            var uv = tile.Offset(vertex) * .01f + new Vector2(.5f);
+            uv = new Vector2(src.X + uv.X * src.Width, src.Y + uv.Y * src.Height) * texel;
+            _batch.Vertex(dest, color, uv);
+        }
+    }
+
+    // One fragment of a broken block, anywhere: painted with the block's material, or flat colour.
+    internal void Fragment(OverlayTile tile, int piece, Vector2 at, float angle, float scale,
+                           int x, int y, TileType type, float shade, float alpha)
+    {
+        var color = Material(x, y, type, shade, out var src, out var texel);
+        Place(tile, tile.Pattern.Pieces[piece], at, angle, scale, color * alpha, src, texel);
+        _batch.SetTexture(null);
+    }
+
+    internal void Fragment(OverlayTile tile, int piece, Vector2 at, float angle, float scale, Color color)
+        => Place(tile, tile.Pattern.Pieces[piece], at, angle, scale, color, default, Vector2.Zero);
 
     internal void Cracks(OverlayTile tile, float p, Color tint, float shade, float fade = 1)
     {

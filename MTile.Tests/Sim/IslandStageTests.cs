@@ -53,8 +53,7 @@ public class IslandStageTests
         for (int r = row; r <= voidRow + 8; r++)
             Assert.Equal(TileState.Empty, g.Chunks.GetCellState(x, r));
 
-        // Open air in the gaps between main island rims and the satellite islands, and
-        // far outside the satellites: no walls, clear void all the way past the kill plane.
+        // Open air out past both rims: no walls, clear void all the way past the kill plane.
         foreach (int col in new[] { -4, 10, 46, 114, 150, 164 })
             for (int r = top - 30; r <= voidRow + 8; r++)
                 Assert.Equal(TileState.Empty, g.Chunks.GetCellState(col, r));
@@ -174,130 +173,22 @@ public class IslandStageTests
         Assert.True(rises >= 2 && falls >= 2, $"expected multiple undulations, got {rises} rises and {falls} falls");
     }
 
+    // One island and nothing else: no perch or islet out over the void to escape to.
     [Fact]
-    public void SatelliteIslands_MatchRadiusRangeMaterialsSymmetryAndDeterminism()
+    public void NothingFloatsBesideTheIsland()
     {
-        var g1 = NewSim();
-        var g2 = NewSim();
-        const int W = 160, H = 96;
-        int voidRow = (int)(g1.VoidY / Chunk.TileSize);
+        var g = NewSim();
+        var (px, py) = Cell(g.Player.Body.Position);
+        int top = py;
+        while (g.Chunks.GetCellState(px, top) != TileState.Solid) top++;
+        int left = px, right = px;
+        while (g.Chunks.GetCellState(left - 1, top) == TileState.Solid) left--;
+        while (g.Chunks.GetCellState(right + 1, top) == TileState.Solid) right++;
 
-        // Determinism across the entire stage box.
-        for (int x = 0; x < W; x++)
-            for (int y = 0; y < H; y++)
-            {
-                Assert.Equal(g1.Chunks.GetCellState(x, y), g2.Chunks.GetCellState(x, y));
-                if (g1.Chunks.GetCellState(x, y) == TileState.Solid)
-                    Assert.Equal(g1.Chunks.GetCellType(x, y), g2.Chunks.GetCellType(x, y));
-            }
-        Assert.Equal(g1.Checksum(), g2.Checksum());
-
-        // Discover all 4-connected solid islands in the box.
-        var visited = new bool[W, H];
-        var islands = new List<List<(int x, int y)>>();
-        int[] dx = { -1, 1, 0, 0 };
-        int[] dy = { 0, 0, -1, 1 };
-        for (int x = 0; x < W; x++)
-            for (int y = 0; y < H; y++)
-            {
-                if (visited[x, y] || g1.Chunks.GetCellState(x, y) != TileState.Solid) continue;
-                var comp = new List<(int x, int y)>();
-                var q = new Queue<(int x, int y)>();
-                visited[x, y] = true;
-                q.Enqueue((x, y));
-                while (q.Count > 0)
-                {
-                    var cur = q.Dequeue();
-                    comp.Add(cur);
-                    for (int k = 0; k < 4; k++)
-                    {
-                        int nx = cur.x + dx[k], ny = cur.y + dy[k];
-                        if (nx < 0 || nx >= W || ny < 0 || ny >= H) continue;
-                        if (visited[nx, ny] || g1.Chunks.GetCellState(nx, ny) != TileState.Solid) continue;
-                        visited[nx, ny] = true;
-                        q.Enqueue((nx, ny));
-                    }
-                }
-                islands.Add(comp);
-            }
-
-        // Identify the main island (widest component) and satellite islands.
-        int mainIdx = -1, mainWidth = -1;
-        for (int i = 0; i < islands.Count; i++)
-        {
-            int minX = int.MaxValue, maxX = int.MinValue;
-            foreach (var c in islands[i]) { if (c.x < minX) minX = c.x; if (c.x > maxX) maxX = c.x; }
-            int w = maxX - minX + 1;
-            if (w > mainWidth) { mainWidth = w; mainIdx = i; }
-        }
-        Assert.True(mainIdx >= 0 && mainWidth >= 50, $"expected main island width >= 50, got {mainWidth}");
-
-        int mainMinX = int.MaxValue, mainMaxX = int.MinValue;
-        foreach (var c in islands[mainIdx]) { if (c.x < mainMinX) mainMinX = c.x; if (c.x > mainMaxX) mainMaxX = c.x; }
-
-        var satellites = new List<(int minX, int maxX, int minY, int maxY, List<(int x, int y)> cells)>();
-        for (int i = 0; i < islands.Count; i++)
-        {
-            if (i == mainIdx) continue;
-            int minX = int.MaxValue, maxX = int.MinValue, minY = int.MaxValue, maxY = int.MinValue;
-            foreach (var c in islands[i])
-            {
-                if (c.x < minX) minX = c.x;
-                if (c.x > maxX) maxX = c.x;
-                if (c.y < minY) minY = c.y;
-                if (c.y > maxY) maxY = c.y;
-            }
-            satellites.Add((minX, maxX, minY, maxY, islands[i]));
-        }
-
-        Assert.Equal(4, satellites.Count);
-
-        int leftCount = 0, rightCount = 0;
-        foreach (var sat in satellites)
-        {
-            int width = sat.maxX - sat.minX + 1;
-            float radius = width * 0.5f;
-            Assert.InRange(radius, 5f, 9f);
-
-            bool onLeft = sat.maxX < mainMinX;
-            bool onRight = sat.minX > mainMaxX;
-            Assert.True(onLeft || onRight, $"satellite [{sat.minX}..{sat.maxX}] should be clearly off main rims [{mainMinX}..{mainMaxX}]");
-            if (onLeft) leftCount++; else rightCount++;
-
-            // Both edge-to-edge gap and center offset from the nearest main rim sit in [12..25] blocks.
-            int gap = onLeft ? (mainMinX - 1 - sat.maxX) : (sat.minX - 1 - mainMaxX);
-            float center = 0.5f * (sat.minX + sat.maxX);
-            float centerDistFromRim = onLeft ? (mainMinX - 0.5f - center) : (center - (mainMaxX + 0.5f));
-            Assert.InRange(gap, 12, 25);
-            Assert.InRange(centerDistFromRim, 12f, 25f);
-
-            // Clear void below keel down to VoidY (well above the kill plane).
-            Assert.True(voidRow - sat.maxY > 25, $"satellite keel y={sat.maxY} too close to voidRow={voidRow}");
-
-            // Every column of the satellite has dirt turf on top over a stone keel.
-            var byCol = new Dictionary<int, List<int>>();
-            foreach (var c in sat.cells)
-            {
-                if (!byCol.TryGetValue(c.x, out var ys)) byCol[c.x] = ys = new List<int>();
-                ys.Add(c.y);
-            }
-            foreach (var (col, ys) in byCol)
-            {
-                ys.Sort();
-                Assert.Equal(sat.minY, ys[0]);
-                Assert.Equal(TileType.Dirt, g1.Chunks.GetCellType(col, ys[0]));
-                bool sawStone = false;
-                foreach (int r in ys)
-                {
-                    var t = g1.Chunks.GetCellType(col, r);
-                    if (t == TileType.Stone) sawStone = true;
-                    else Assert.True(t == TileType.Dirt && !sawStone, $"sat col {col} row {r}: {t} under stone");
-                }
-                Assert.True(sawStone, $"satellite col {col} should have stone beneath dirt");
-            }
-        }
-
-        Assert.Equal(2, leftCount);
-        Assert.Equal(2, rightCount);
+        int voidRow = (int)(g.VoidY / Chunk.TileSize);
+        for (int x = left - 80; x <= right + 80; x++)
+            for (int y = top - 60; y <= voidRow; y++)
+                if (g.Chunks.GetCellState(x, y) == TileState.Solid)
+                    Assert.True(x >= left && x <= right && y >= top, $"a block at ({x},{y}), off the island [{left}..{right}] from row {top}");
     }
 }

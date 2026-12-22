@@ -25,7 +25,8 @@ namespace MTile;
 // free-flying MassBall carrying the banked charge. The discriminator is the conjunction
 //   (a) real charge banked      — you spent time biting into terrain (EruptMinToFire),
 //   (b) a fast release          — the ball is genuinely moving when the button comes up.
-// Ordinary painting satisfies neither by default: no time in solid means no charge, so
+//   (c) in reach                — the wave leaves the ground within EruptReach of the player.
+// Ordinary painting misses (a) and (b) by default: no time in solid means no charge, so
 // a release is just a release. That's the answer to "don't erupt every time I let go
 // while painting." (An earlier design put the eruption in its own action armed at the
 // solid→air crossing; it stole the stroke for its arming window and a lapsed window
@@ -66,6 +67,18 @@ public class BlockPaintAction : ActionState
     // short sustained sweep the damped ball genuinely carries this speed, unlike at the
     // solid→air crossing where it always lags near zero.
     private const float EruptReleaseSpeed = 220f;
+    // How far from the player center an avalanche can be triggered (px): the cursor has to
+    // be this close for a hold in the ground to start charging, and the wave has to leave
+    // the ground this close. Only the START is bounded; the ball flies as far as it flies.
+    internal const float EruptReach = BuildReach * 2f;
+    // Extra reach allowed on a launch cell the ball crossed earlier in the flick, so a player
+    // running away from their own launch doesn't lose it in the frames before the release.
+    private const float LaunchReachSlack = 2f * Chunk.TileSize;
+    // Ceiling on the speed the released ball inherits (px/s). A cell only takes mass once a
+    // neighbour is solid or requested, so a ball much faster than this skips cells, strands
+    // its own scaffolding and lays little or nothing: an uncapped hard flick (2000+ px/s)
+    // built zero blocks. Around here is where a wave gets its longest run.
+    private const float MaxLaunchSpeed = 1000f;
     // Grace before a press inside terrain starts charging. A paint stroke often begins
     // with the cursor just inside the ground; sweeping out within this window demotes the
     // hold to an ordinary stroke without banking any charge first. Skipped when a banked
@@ -130,6 +143,8 @@ public class BlockPaintAction : ActionState
         vars.BallVel     = Vector2.Zero;
         vars.SpikeMode   = ctx.SpikesSelected;
         vars.SpikeWaveId = EntityId.None;
+        vars.ChargeOrigin  = vars.BallPos;
+        vars.HasLaunchCell = false;
         BlockEruptionHelpers.UpdateBuildAim(ctx, ab, ref vars);
         // The mode is decided HERE and does not get re-derived per frame: cursor buried at
         // the press means this hold is a charge, open air means it's a paint stroke —
@@ -154,9 +169,18 @@ public class BlockPaintAction : ActionState
             return;
         }
 
+        TrackLaunchCell(ctx, ref vars, ballFrom);
         bool locked = ab.Meters.ChargeLocksPaint;
         if (BlockEruptionHelpers.IsCursorInSolid(ctx) || locked)
         {
+            // Out of reach a hold in the ground does nothing: no charge starts, and the grace
+            // below only begins once the cursor is close enough. A charge already locked in
+            // keeps building wherever the cursor goes; the release checks reach for itself.
+            if (!locked && !InEruptReach(ctx, ctx.Input.MouseWorldPosition))
+            {
+                vars.TimeInState = 0f;
+                return;
+            }
             // Charging: BuildMeters converts reservoir into eruption charge this frame.
             // Out in open air too, once there's a charge worth protecting — the meter
             // keeps filling instead of the hold demoting into a stroke that spends it.
@@ -184,23 +208,8 @@ public class BlockPaintAction : ActionState
     public override void Exit(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
         if (ctx.Input.RightClick) return;
-        // Released while still buried mid-charge: bank the charge for a later stroke
-        // (it decays in BuildMeters) rather than erupting from inside the ground.
-        //
-        // Tested on the CURSOR rather than vars.ChargeGesture, which used to be the same
-        // question: a charged hold no longer demotes on leaving the ground (see Update),
-        // so ChargeGesture now stays true through exactly the airborne release that ought
-        // to erupt. The cursor is what the check always meant — "am I still in the wall?"
-        if (BlockEruptionHelpers.IsCursorInSolid(ctx)) return;
-        if (!ab.Meters.CanFireEruption) return;
-        if (vars.BallVel.Length() < EruptReleaseSpeed) return;
-        if (ctx.Spawner == null) return;
-
-        // The lagging paint ball often trails inside the solid ground the player charged in
-        // even after the cursor has already emerged into open air. Snap the launch point to
-        // the first open cell along BallPos -> Cursor so the MassBall never spawns trapped
-        // underground burning mass into solid rock.
-        var launchPos = BlockEruptionHelpers.EmergeFromSolid(ctx.Chunks, vars.BallPos, ctx.Input.MouseWorldPosition);
+        if (!ab.Meters.CanFireEruption || ctx.Spawner == null) return;
+        if (!TryLaunch(ctx, ref vars, out var launchPos, out var launchVel)) return;
 
         if (vars.SpikeMode)
         {
@@ -210,14 +219,116 @@ public class BlockPaintAction : ActionState
             float crystals = ab.Meters.ConsumeCrystalMass();
             if (crystals <= 0f) return;
             ctx.Spawner.SpawnEntity(new MassBall(
-                launchPos, vars.BallVel, crystals, ctx.ActiveBlockType, ctx.Faction, crystal: true) { Team = ctx.Team });
+                launchPos, launchVel, crystals, ctx.ActiveBlockType, ctx.Faction, crystal: true) { Team = ctx.Team });
             return;
         }
 
         float mass = ab.Meters.ConsumeEruptionMass(ctx.ActiveBlockType);
         if (mass <= 0f) return;
         ctx.Spawner.SpawnEntity(new MassBall(
-            launchPos, vars.BallVel, mass, ctx.ActiveBlockType, ctx.Faction) { Team = ctx.Team });
+            launchPos, launchVel, mass, ctx.ActiveBlockType, ctx.Faction) { Team = ctx.Team });
+    }
+
+    // Does this release erupt, and from where? The ball lags the cursor by design, so on a
+    // fast flick neither one is a usable launch point by itself when the button comes up: the
+    // ball may still be in the ground, or be tiles up in the air (a charged hold paints
+    // nothing on the way, so nothing there can hold a block), and the cursor may already be
+    // inside the next wall. The wave therefore starts at the ball only where it could build
+    // from there, and otherwise at the last cell along its path where it could.
+    private static bool TryLaunch(EnvironmentContext ctx, ref ActionVars vars, out Vector2 pos, out Vector2 vel)
+    {
+        pos = vars.BallPos;
+        vel = vars.BallVel;
+        var cursor = ctx.Input.MouseWorldPosition;
+        bool cursorBuried = BlockEruptionHelpers.IsCursorInSolid(ctx);
+
+        // Exit runs instead of this frame's Update, so the release frame's cursor movement has
+        // not reached the ball yet, and in a quick flick that is most of the movement there
+        // is. Take the step here. In open air it may only add speed: a cursor that stops dead
+        // as the button comes up must not cost the launch.
+        var from = vars.BallPos;
+        Vector2 stepPos = pos, stepVel = vel;
+        SmoothPen.CriticallyDampedStep(ref stepPos, ref stepVel, cursor, SmoothTime, ctx.Dt);
+        if (cursorBuried || stepVel.LengthSquared() > vel.LengthSquared())
+        {
+            pos = vars.BallPos = stepPos;
+            vel = vars.BallVel = stepVel;
+        }
+        float speed = vel.Length();
+        if (speed < EruptReleaseSpeed) return false;
+
+        // Released with the cursor in solid. Heading back toward where the charge was made is
+        // a cancel, and a ball that never crosses open air is still mid-charge; both keep the
+        // blocks in the ground. Anything else is a flick that overshot into another surface.
+        if (cursorBuried && Vector2.Dot(vars.BallPos - vars.ChargeOrigin, vel) <= 0f) return false;
+
+        TrackLaunchCell(ctx, ref vars, from);
+        if (speed > MaxLaunchSpeed) vel *= MaxLaunchSpeed / speed;
+
+        var (bx, by) = TargetCell(pos);
+        if (IsLaunchCell(ctx, bx, by, vel)) return true;
+
+        bool ballOpen = ctx.Chunks.GetCellState(bx, by).IsOpen();
+        if (vars.HasLaunchCell && InEruptReach(ctx, vars.LaunchCell, LaunchReachSlack))
+        {
+            // The exception is a ball hanging in the air and thrown back down at the ground it
+            // came from: that wave starts at the ball and banks up where it hits.
+            var away = pos - vars.LaunchCell;
+            bool slam = ballOpen && Vector2.Dot(away, vel) < -0.5f * away.Length() * vel.Length();
+            if (!slam) pos = vars.LaunchCell;
+            return !slam || InEruptReach(ctx, pos);
+        }
+        if (ballOpen) return InEruptReach(ctx, pos);
+
+        // Never out of the ground at all: the flick outran the ball. Start at the first open
+        // cell between it and the cursor.
+        return BlockEruptionHelpers.TryEmergeFromSolid(ctx.Chunks, pos, cursor, out pos)
+            && InEruptReach(ctx, pos);
+    }
+
+    private static bool InEruptReach(EnvironmentContext ctx, Vector2 p, float slack = 0f)
+        => Vector2.DistanceSquared(ctx.Body.Position, p) <= (EruptReach + slack) * (EruptReach + slack);
+
+    // Where a wave moving along `vel` can start: an open cell in reach, against something to
+    // build from, with the way ahead clear (hard up against a ceiling it would just stop).
+    private static bool IsLaunchCell(EnvironmentContext ctx, int gtx, int gty, Vector2 vel)
+    {
+        var chunks = ctx.Chunks;
+        if (!chunks.GetCellState(gtx, gty).IsOpen()) return false;
+        if (chunks.GetCellState(gtx, gty + 1).IsOpen() && chunks.GetCellState(gtx, gty - 1).IsOpen()
+         && chunks.GetCellState(gtx + 1, gty).IsOpen() && chunks.GetCellState(gtx - 1, gty).IsOpen()) return false;
+        var center = BlockEruptionHelpers.CellCenter(gtx, gty);
+        if (!InEruptReach(ctx, center)) return false;
+        float speed = vel.Length();
+        if (speed < 1e-3f) return true;
+        var (ax, ay) = TargetCell(center + vel * (Chunk.TileSize / speed));
+        return chunks.GetCellState(ax, ay).IsOpen();
+    }
+
+    // Follow a charged ball for TryLaunch: remember the last cell on its path that a wave
+    // could start from, walking every cell it crossed this frame (`from` → BallPos). A ball
+    // sitting slow in the ground is a charge, so it starts the record over; one that has come
+    // to rest out of reach has ended whatever flick carried it there.
+    private static void TrackLaunchCell(EnvironmentContext ctx, ref ActionVars vars, Vector2 from)
+    {
+        if (vars.BallVel.LengthSquared() < EruptReleaseSpeed * EruptReleaseSpeed)
+        {
+            var (bx, by) = TargetCell(vars.BallPos);
+            if (!ctx.Chunks.GetCellState(bx, by).IsOpen())
+            {
+                vars.ChargeOrigin  = vars.BallPos;
+                vars.HasLaunchCell = false;
+                return;
+            }
+            if (!InEruptReach(ctx, vars.BallPos)) vars.HasLaunchCell = false;
+        }
+        var walk = new BlockEruptionHelpers.CellWalk(from, vars.BallPos);
+        while (walk.Next(out int gtx, out int gty))
+        {
+            if (!IsLaunchCell(ctx, gtx, gty, vars.BallVel)) continue;
+            vars.LaunchCell    = BlockEruptionHelpers.CellCenter(gtx, gty);
+            vars.HasLaunchCell = true;
+        }
     }
 
     // Deposits along the ball's path this frame, `from` → `to`: every cell it crossed
@@ -695,23 +806,20 @@ internal static class BlockEruptionHelpers
         return ctx.Chunks.GetCellState(gtx, gty, TileTypes.DefaultZLayer(ctx.ActiveBlockType)) == TileState.Solid;
     }
 
-    // If `ballPos` is still buried in solid terrain while `cursorPos` has emerged into open
-    // air, walk the segment to the first open cell so a launched MassBall emerges cleanly at
-    // the surface instead of burning its mass underground.
-    internal static Vector2 EmergeFromSolid(ChunkMap chunks, Vector2 ballPos, Vector2 cursorPos)
+    // The first open cell on the segment from a ball buried at `ballPos` to the cursor, so a
+    // launched MassBall emerges cleanly at the surface instead of burning its mass
+    // underground. False when the whole segment is solid.
+    internal static bool TryEmergeFromSolid(ChunkMap chunks, Vector2 ballPos, Vector2 cursorPos, out Vector2 pos)
     {
-        if (chunks == null) return ballPos;
-        int bx = (int)MathF.Floor(ballPos.X / Chunk.TileSize);
-        int by = (int)MathF.Floor(ballPos.Y / Chunk.TileSize);
-        if (chunks.GetCellState(bx, by).IsOpen()) return ballPos;
-
         var walk = new CellWalk(ballPos, cursorPos);
         while (walk.Next(out int gx, out int gy))
         {
-            if (chunks.GetCellState(gx, gy).IsOpen())
-                return CellCenter(gx, gy);
+            if (!chunks.GetCellState(gx, gy).IsOpen()) continue;
+            pos = CellCenter(gx, gy);
+            return true;
         }
-        return cursorPos;
+        pos = ballPos;
+        return false;
     }
 
     public static (int gtx, int gty) CursorCell(EnvironmentContext ctx)

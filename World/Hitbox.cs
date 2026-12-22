@@ -159,6 +159,10 @@ public readonly struct Hitbox
     // A shove (ActionKind.Shove): against a raised guard it is not blocked — it breaks
     // the guard and lands in full (EnemyEntity.OnHit).
     public readonly bool        GuardBreak;
+    // A player's held guard BLOCKS this hit whatever its body damage (CombatState.ResolveGuard):
+    // chip and a shove, the stance stays up. Declared by the hits a shield is meant to hold
+    // against although they are over GuardHoldMaxDamage: Slash 3 and thrown clods.
+    public readonly bool        GuardHolds;
     // Melee strike that clanks against an opposing one (see ClankKind). Default None.
     public readonly ClankKind   Clank;
 
@@ -256,6 +260,7 @@ public readonly struct Hitbox
     //              · minRecoilSpeed (tile-pogo floor)
     //   Recoil cap maxRecoilSpeed (per-frame |Δv| ceiling on every recoil path; 0 = off)
     //   Occlusion  origin (null = no terrain occlusion)
+    //   Guard      guardBreak (breaks an enemy's guard) · guardHolds (a player's held guard blocks it)
     //   Launch     launchDecay (0 = plain knockback) · launchImpactMass (wall-break weight)
     //              · launchBounce (terrain restitution while launched; 0 = the body's own)
     //   Stun       stunSeconds (0 = none; declared per attack)
@@ -281,6 +286,7 @@ public readonly struct Hitbox
                   float maxRecoilSpeed = 0f,
                   Vector2? origin = null,
                   bool guardBreak = false,
+                  bool guardHolds = false,
                   float launchDecay = 0f,
                   float launchImpactMass = 1f,
                   ClankKind clank = ClankKind.None,
@@ -316,6 +322,7 @@ public readonly struct Hitbox
         Occluded             = origin.HasValue;
         Origin               = origin ?? default;
         GuardBreak           = guardBreak;
+        GuardHolds           = guardHolds;
         Region               = region;
         HitId                = hitId;
         Damage               = damage;

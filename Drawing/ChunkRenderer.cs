@@ -27,6 +27,8 @@ public sealed partial class ChunkRenderer
     public ThornArt ThornArt;
     // Launched-avalanche fill zone to shade (Game1 sets it; null → none).
     public AvalancheForecast Forecast;
+    // The absorb heal's cracks and torn-out blocks (Game1 sets it; null → none).
+    public AbsorbRenderer Absorb;
     // The zone is a promise, not matter: a light wash of the incoming block's colour.
     private const float ForecastFillAlpha = 0.28f;
 
@@ -682,7 +684,7 @@ public sealed partial class ChunkRenderer
     {
         if (_rotEdges.Count == 0 && _visibleSpikes.Count == 0 && chunks.Rot.Count == 0 &&
             chunks.Rot.Roots.Count == 0 && chunks.LivingRoots.BrokenCount == 0 &&
-            chunks.RotOverlay.DecayingCount == 0) return;
+            chunks.RotOverlay.DecayingCount == 0 && Absorb?.Active != true) return;
 
         var visible = new Rectangle(_visMinX, _visMinY, _visMaxX - _visMinX + 1, _visMaxY - _visMinY + 1);
         _spriteBatch.End();
@@ -693,6 +695,7 @@ public sealed partial class ChunkRenderer
         ThornRenderer.DrawInfection(overlay, chunks, visible, _light);
         foreach (var spike in _visibleSpikes)
             ThornRenderer.Draw(batch, chunks, spike.X, spike.Y, _light, camera.M11);
+        Absorb?.DrawGround(in overlay, batch, _light);
         batch.End();
         _spriteBatch.Begin(transformMatrix: camera);
     }

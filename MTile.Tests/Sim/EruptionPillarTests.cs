@@ -99,7 +99,8 @@ public class EruptionPillarTests
 
         for (int f = 0; f < holdFramesBeforeRelease; f++) sim.Step(Rmb(new Vector2(x, exitY)));
 
-        sim.Step(new PlayerInput());                                  // release
+        // Release where the cursor is: the release frame's cursor movement is part of the flick.
+        sim.Step(new PlayerInput { MouseWorldPosition = new Vector2(x, exitY) });
         for (int f = 0; f < 180; f++) sim.Step(new PlayerInput());    // fly + grow
 
         return (RightmostReach(chunks), BlocksAbove(chunks));
@@ -144,7 +145,7 @@ public class EruptionPillarTests
         float x = CellCenter(OriginGtx, GroundTop - 1).X;
         for (int f = 0; f < 20; f++) sim.Step(Rmb(new Vector2(x, exitY)));
         for (int f = 0; f < 6; f++) { x += 24f; sim.Step(Rmb(new Vector2(x, exitY))); }
-        sim.Step(new PlayerInput());
+        sim.Step(new PlayerInput { MouseWorldPosition = new Vector2(x, exitY) });
         for (int f = 0; f < 180; f++) sim.Step(new PlayerInput());
 
         int reach = RightmostReach(chunks);

@@ -50,6 +50,9 @@ public class PlayerAbilityState
     // in the same step and clears it (PlayerCharacter.Update clears a stale one).
     public int  DoorwayFrames;
     public bool DoorEntered;
+    // This Down press has already paid out a heal (AbsorbAction): one per press. Cleared by
+    // PlayerCharacter.Update when Down comes up.
+    public bool AbsorbSpent;
 
     // -1 or +1. Last non-zero Intent.CurrentHorizontal; persisted across standstills
     // so a standstill slash still has a side to swing toward. Refreshed by
@@ -108,6 +111,7 @@ public class PlayerAbilityState
         FailedLipDir     = o.FailedLipDir;
         DoorwayFrames    = o.DoorwayFrames;
         DoorEntered      = o.DoorEntered;
+        AbsorbSpent      = o.AbsorbSpent;
         Facing           = o.Facing;
         PassiveAirFrames = o.PassiveAirFrames;
         Condition.CopyFrom(o.Condition);

@@ -213,6 +213,7 @@ public class Game1 : Game
             _hitFlash.ReducedFlashes = value;
             SpriteSkin.ReducedFlashes = value;
             if (_motionFx != null) _motionFx.ReducedFlashes = value;
+            _absorb.ReducedFlashes = value;
         }
     }
 
@@ -305,6 +306,7 @@ public class Game1 : Game
     private readonly TelegraphList _debugQueries = new(32);   // DebugQueryShapes (hitbox overlay)
     private CosmeticUpdateSystem _cosmetics;
     private MotionFxSystem _motionFx;
+    private readonly AbsorbRenderer _absorb = new();
 
     private FileSystemWatcher _movementConfigWatcher;
     private FileSystemWatcher _animConfigWatcher;
@@ -1018,6 +1020,7 @@ public class Game1 : Game
         _events.Reset();   // fresh sim ⇒ frame counter restarts ⇒ old keys are stale
         _sparkedHitIds.Clear(); _sparkedOrder.Clear();   // HitIds restart with the sim
         _motionFx?.Clear();
+        _absorb.Clear();
         _vfx?.Clear();
         _bossBars.Clear();
         _hud?.Clear();
@@ -1218,7 +1221,7 @@ public class Game1 : Game
             _audio.Present(in e);
         }
         if (tileBreakCount > 0)
-            Effects.PresentTileBreaks(_particles, _events.Pending, _hitFeel.FrameBodyHits, reducedFlashes);
+            Effects.PresentTileBreaks(_particles, _events.Pending, _hitFeel.FrameBodyHits, reducedFlashes, _absorb.Ate);
         _events.Clear();
 
         // Level-triggered: re-derived from final sim state, so a rollback needs nothing.
@@ -1486,6 +1489,7 @@ public class Game1 : Game
             },
         };
         _cosmetics.MotionFx = _motionFx;
+        _cosmetics.Absorb = _absorb;
 
         // Audio. The bank is optional: with no clips built every kind resolves to null
         // and the mixer no-ops, so the game runs exactly as it does today.
@@ -2094,6 +2098,7 @@ public class Game1 : Game
         {
             ApplyBiome();
             float terrainTime = (float)gameTime.TotalGameTime.TotalSeconds;
+            _chunkRenderer.Absorb = _recorder.IsPlayback ? null : _absorb;   // keeps live clocks: not for scrubbing
             _chunkRenderer.Draw(_sim, terrainTime);
             _chunkRenderer.DrawOverlays(_sim.Chunks, _prims, _camera.GetDrawTransform(_screenCenter), terrainTime);
             _blobShadows.Draw(_sim);
@@ -2238,6 +2243,8 @@ public class Game1 : Game
         _cursorTrail.Draw(_draw,
             new Color(255, 240, 180, 220), new Color(255, 100, 40, 0),
             3f);
+
+        HighWindRenderer.Draw(_draw, _sim, _camera, GraphicsDevice.Viewport, (float)gameTime.TotalGameTime.TotalSeconds);
 
         // Telegraph pass, in world space on top of the bodies. Sim objects DECLARE
         // shapes into one list — players' current actions (charge dots, pulse rings;
@@ -2419,6 +2426,7 @@ public class Game1 : Game
         else _attachments.ClearHistory();
         _vfx.Update(OfflinePaused ? 0f : (float)gameTime.ElapsedGameTime.TotalSeconds);
         _vfx.Draw(camTransform);
+        if (!_recorder.IsPlayback) _absorb.DrawGlow(_prims, camTransform);
 
         if (_config.DebugDrawGlowDemo)
             _devDemos.DrawGlowDemo(camTransform,

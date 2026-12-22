@@ -287,6 +287,7 @@ public sealed class RiposteSense
     public int   Kills, Deaths;
     public int   QuietFrames;
     private float _prevTargetHp = -1f, _prevMyHp = -1f;
+    private float _prevTargetTaken, _prevMyTaken;   // damage taken this life; falls only on a respawn
 
     // On the scoreboard: ahead on kills, or level on kills with a real damage lead.
     public bool Winning => Kills != Deaths ? Kills > Deaths : Dealt - Taken >= 0.75f;
@@ -303,11 +304,12 @@ public sealed class RiposteSense
         if (_prevTargetHp >= 0f)
         {
             if (th < _prevTargetHp - 1e-4f) { Dealt += _prevTargetHp - th; QuietFrames = 0; }
-            else if (th > _prevTargetHp + 1f) { Kills++; QuietFrames = 0; }
+            else if (v.Target.Combat.DamageTaken < _prevTargetTaken) { Kills++; QuietFrames = 0; }
             if (mh < _prevMyHp - 1e-4f) { Taken += _prevMyHp - mh; QuietFrames = 0; }
-            else if (mh > _prevMyHp + 1f) { Deaths++; QuietFrames = 0; }
+            else if (v.Self.Combat.DamageTaken < _prevMyTaken) { Deaths++; QuietFrames = 0; }
         }
         _prevTargetHp = th; _prevMyHp = mh;
+        _prevTargetTaken = v.Target.Combat.DamageTaken; _prevMyTaken = v.Self.Combat.DamageTaken;
         QuietFrames++;
     }
 

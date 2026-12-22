@@ -336,13 +336,15 @@ public static class Effects
     // When `bodyHits` is supplied, any terrain break/cluster within BodyOverlapRadius of a
     // simultaneous body contact attenuates ONLY its overlapping flash/plume so body contact
     // reads clearly while distant breaks stay untouched (§5B.4).
+    // `skip`: breaks somebody else draws (AbsorbRenderer.Ate).
     public static void PresentTileBreaks(ParticleSystem ps, IReadOnlyList<PresentationEvent> events,
                                          IReadOnlyList<Vector2> bodyHits = null,
-                                         bool reducedFlashes = false)
+                                         bool reducedFlashes = false,
+                                         Func<Vector2, bool> skip = null)
     {
         int tileBreakCount = 0;
         for (int i = 0; i < events.Count; i++)
-            if (events[i].Id.Kind == PresentationKind.TileBreak) tileBreakCount++;
+            if (events[i].Id.Kind == PresentationKind.TileBreak && skip?.Invoke(events[i].Position) != true) tileBreakCount++;
         if (tileBreakCount == 0) return;
 
         // Throttle per-tile chunks and long-lived decals gracefully when an explosion
@@ -360,7 +362,7 @@ public static class Effects
         for (int i = 0; i < events.Count; i++)
         {
             var e = events[i];
-            if (e.Id.Kind != PresentationKind.TileBreak) continue;
+            if (e.Id.Kind != PresentationKind.TileBreak || skip?.Invoke(e.Position) == true) continue;
 
             var color = TilePalette.BaseColor((TileType)e.Payload);
             bool nearBody = IsNearAny(e.Position, bodyHits, BodyOverlapRadius);

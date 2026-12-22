@@ -66,7 +66,7 @@ public abstract class ActionState
     // finite window like guard's 0.2s doubles as its stun-escape window.
     //
     // The UNBOUNDED window (int.MaxValue) is the combo-chaining privilege: it
-    // spans only the player's own recovery stamp, never hit disadvantage —
+    // spans only the player's own recovery stamp, never hit disadvantage or a parry —
     // being interrupted drops your combo. `ignoreHitDisadvantage` is the
     // struggle channel's exemption (GrabbedSlash).
     protected static bool EntryOk(EnvironmentContext ctx, int maxEntryIndex = 0,
@@ -75,7 +75,8 @@ public abstract class ActionState
         if (ctx.RecoveryIndex(includeHitDisadvantage: !ignoreHitDisadvantage) is not int i)
             return false;
         if (maxEntryIndex == int.MaxValue && !ignoreHitDisadvantage
-            && ctx.HitDisadvantageFrames() > 0) return false;
+            && (ctx.HitDisadvantageFrames() > 0
+                || ctx.CurrentFrame < (ctx.Condition?.ParriedExpireFrame ?? 0))) return false;
         return i <= maxEntryIndex;
     }
 
@@ -116,6 +117,9 @@ public abstract class ActionState
     // so held horizontal input cannot turn the character mid-move (guard's backward walk, the
     // back-swipe's turn-round).
     public virtual bool LocksFacing => false;
+    // The same, for an action that owns the facing only in one of its phases (a grab once it
+    // holds someone). vars.Facing must be the facing to keep whenever this is true.
+    public virtual bool LocksFacingNow(in ActionVars vars) => LocksFacing;
 
     // A swing sheet's frame is picked from the action's own clock, so it rides the body,
     // holds on its current frame through hitstop (the action's Update is frozen) and is

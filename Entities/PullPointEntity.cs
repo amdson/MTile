@@ -21,7 +21,7 @@ namespace MTile;
 // LobbedAreaProjectile in its Tracking phase — a body of its own that follows this
 // point with a velocity-matching tracker — and keeps only its id (LinkedId). The ball
 // owns its dissipation and the detach decision; the point dies once the ball reports
-// detached (or is gone), on snap, or at GrabPointMaxSeconds after hand-off.
+// detached (or is gone), or at GrabPointMaxSeconds after hand-off.
 //
 // PEEL MECHANICS (ported verbatim from BlockGrabAction; BlockPeelEnabled). Paint and
 // pull are ONE phase, and the gaussian paint kernel is itself the mode switch. While
@@ -34,7 +34,7 @@ namespace MTile;
 // staying in the world) and the block→world glue (weight(material) × (core + outward
 // solid edges)). When the force beats the group's aggregate remaining glue, every
 // member is broken out at once and collapses into the ball. Pull harder than
-// PeelSpringMax and the spring SNAPS — the whole attempt cancels and the point dies.
+// PeelSpringMax and the spring just holds at that force; nothing cancels the attempt.
 // After hand-off the spring endpoint is the flying point and nothing paints.
 //
 // The group is a sparse snapshotted component (PeelGroupComp) marshalled in the
@@ -73,9 +73,9 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
     private PeelGroupComp _group;
 
     // Read-only summary for the action / tests.
-    public bool  Snapped    => _group.Snapped;
     public int   PeelCount  => _group.Count;
     public float PeelStrain => _group.Strain;
+    public float PeelGive   => _group.Give;     // 0..1 slide toward break-out; > 0 ⇔ the pull is winning
     public bool  HasBall    => BallId.Index > 0;
     public PeelGroupComp Group => _group;   // struct copy — for test probes
 
@@ -108,6 +108,11 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
         Body.Velocity = swipeVel;
         HandoffTime   = 0f;
     }
+
+    // Superseded by the owner's next grab (GrabSinglePull): die now. An unresolved
+    // contest simply stops (the group is dropped with the point, its blocks untouched);
+    // a ball still tracking this point sees it dead next update and detaches ballistic.
+    public void Cancel() => Health = 0f;
 
     // Legacy drag-rip (BlockPeelEnabled false): destroy every solid cell within
     // LegacyRipRadiusPx of the press site and bank the count. BreakCell (not
@@ -164,8 +169,11 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
 
     // Predicted ballistic launch velocity if the peel group broke out right now under
     // GrabAutoThrowOnBreakout (using the live mouse swipe velocity).
+    // The speed (not the direction) is floored at the fastest swipe seen while the
+    // group was working loose: break-out now lands PeelBreakoutSeconds after the yank,
+    // and a cursor that has since come to rest must not turn that yank into a dribble.
     public Vector2 ComputeAutoThrowVelocity(Vector2 origin, int blocks, TileType type, MovementConfig cfg)
-        => ComputeAutoThrowVelocityForSwipe(origin, blocks, type, cfg, Driven ? SwipeVel : Body.Velocity);
+        => ComputeAutoThrowVelocityForSwipe(origin, blocks, type, cfg, Driven ? SwipeVel : Body.Velocity, _group.PeakSwipe);
 
     // Predicted ballistic launch velocity if the player swept the mouse away from the
     // clod along the current pull angle (origin → TargetPos) at full sweep speed.
@@ -185,7 +193,7 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
         return pullVec.LengthSquared() >= 1e-4f ? Vector2.Normalize(pullVec) : new Vector2(0f, -1f);
     }
 
-    private Vector2 ComputeAutoThrowVelocityForSwipe(Vector2 origin, int blocks, TileType type, MovementConfig cfg, Vector2 mouseVel)
+    private Vector2 ComputeAutoThrowVelocityForSwipe(Vector2 origin, int blocks, TileType type, MovementConfig cfg, Vector2 mouseVel, float speedFloor = 0f)
     {
         // Static pull line: crater COM → mouse (fallback: player → mouse, or up).
         var pullDir = ResolvePullDirection(origin);
@@ -196,7 +204,7 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
         // yanks reliably hit the full mass-scaled arc without needing extreme flicks.
         float mouseSpeed    = mouseVel.Length();
         float maxMouseSpeed = MathF.Max(1f, cfg.GrabAutoThrowSwipeMaxSpeed);
-        float speedFrac     = Math.Clamp(mouseSpeed / maxMouseSpeed, 0f, 1f);
+        float speedFrac     = Math.Clamp(MathF.Max(mouseSpeed, speedFloor) / maxMouseSpeed, 0f, 1f);
 
         var dir = pullDir;
         if (mouseSpeed > 1e-2f && cfg.GrabAutoThrowVelDirWeight > 0f)
@@ -234,6 +242,7 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
         {
             var launchVel = ComputeAutoThrowVelocity(at, blocks, type, cfg);
             ball = LobbedAreaProjectile.MakeAutoThrown(at, launchVel, blocks, type, spawner.HitIds.Next(), Faction, shape, ThrowerId);
+            LobbedAreaProjectile.TellThrower(spawner, ThrowerId, ball.HitId);
         }
         else
         {
@@ -266,9 +275,11 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
             // against the flying point (T5 — "drag and release in one motion"). No
             // painting; the spring endpoint is wherever the point has flown to, so the
             // force ramps as it recedes and the group either comes free — spawning the
-            // same tracking ball — or the spring snaps. A hard cap bounds the wait.
+            // same tracking ball — or doesn't. A hard cap bounds the wait.
             HandoffTime += dt;
-            if (HandoffTime >= cfg.GrabPointMaxSeconds || _group.Count == 0
+            // A group already working loose (Give > 0) is allowed to finish: the
+            // receding point only pulls harder, so that is bounded by PeelBreakoutSeconds.
+            if ((HandoffTime >= cfg.GrabPointMaxSeconds && _group.Give <= 0f) || _group.Count == 0
                 || !cfg.BlockPeelEnabled || chunks == null)
             {
                 Health = 0f;
@@ -300,17 +311,18 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
         // 2. Paint: deposit tether on solid cells under the kernel.
         if (paint) PaintTether(chunks, cfg, dt);
 
-        if (_group.Count == 0) { _group.Strain = 0f; return; }
+        if (_group.Count == 0) { _group.Strain = 0f; _group.Give = 0f; _group.PeakSwipe = 0f; return; }
 
         // 2b. Held, the cursor pulls only from open air. While it is inside the earth it
         // is still gathering, and a spring stretched across the cells it sweeps would
         // break out the first, easy blocks of a group the player is still painting
-        // further in. Slack: no force, no wear, no snap. After hand-off the flying point
+        // further in. Slack: no force, no wear. After hand-off the flying point
         // is not the cursor, so it pulls wherever it is.
         if (paint && chunks.GetCellState((int)MathF.Floor(TargetPos.X / Chunk.TileSize),
                                          (int)MathF.Floor(TargetPos.Y / Chunk.TileSize)) == TileState.Solid)
         {
             _group.Strain = 0f;
+            SettleGive(cfg, dt);
             return;
         }
 
@@ -327,18 +339,10 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
         // Chunk.TileSize: PeelSpringCoeff/Power/Max are calibrated against this scale,
         // so letting it track tile size would silently stiffen the spring (~1.75x at
         // the 11 px grid, at Power 1.5) for the same real drag.
-        float force = cfg.PeelSpringCoeff * MathF.Pow(dist / SpringDistanceScale, cfg.PeelSpringPower);
+        // Capped, never snapped: a yank past the cap is simply the hardest pull there is.
+        float force = MathF.Min(cfg.PeelSpringMax,
+                                cfg.PeelSpringCoeff * MathF.Pow(dist / SpringDistanceScale, cfg.PeelSpringPower));
         _group.Strain = Math.Clamp(force / MathF.Max(1e-3f, cfg.PeelSpringMax), 0f, 1f);
-
-        if (force > cfg.PeelSpringMax)
-        {
-            // Pulled harder than the grip holds: the spring snaps and the whole
-            // attempt dies. Nothing persists — glue wear resets with the group.
-            _group.Snapped = true;
-            _group.Count   = 0;
-            Health = 0f;
-            return;
-        }
 
         // 4. Divide the force among members by tether share; each share erodes that
         // member's tether AND its world glue. When pushing directly into solid blocks,
@@ -391,8 +395,28 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
         }
         OrbType = DominantType(counts);
 
-        if (force >= glueTotal)
+        // 7. The viscous term. Beating the glue does not free the group on the spot: it
+        // starts it SLIDING, and it comes free once it has slid for PeelBreakoutSeconds
+        // of winning pull. That is the floor on a throw's execution time, and it is a
+        // clock rather than a distance, so no flick is fast enough to beat it. Losing
+        // the contest lets the group settle back at the same rate.
+        if (force < glueTotal) { SettleGive(cfg, dt); return; }
+
+        _group.PeakSwipe = MathF.Max(_group.PeakSwipe, (Driven ? SwipeVel : Body.Velocity).Length());
+        _group.Give = cfg.PeelBreakoutSeconds > 0f
+            ? MathF.Min(1f, _group.Give + dt / cfg.PeelBreakoutSeconds)
+            : 1f;
+        if (_group.Give >= 1f)
             BreakOutGroup(chunks, spawner, com);
+    }
+
+    // The group is not being out-pulled this frame: it slides back into its bed.
+    private void SettleGive(MovementConfig cfg, float dt)
+    {
+        _group.Give = cfg.PeelBreakoutSeconds > 0f
+            ? MathF.Max(0f, _group.Give - dt / cfg.PeelBreakoutSeconds)
+            : 0f;
+        if (_group.Give <= 0f) _group.PeakSwipe = 0f;
     }
 
     // Gaussian deposit around the target. Admission and accumulation share the kernel:
@@ -561,9 +585,13 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
         }
         _group.Count  = 0;
         _group.Strain = 0f;
-        if (taken == 0) return;
+        float peak = _group.PeakSwipe;      // read by SpawnBall's launch, then cleared
+        _group.Give = 0f;
+        if (taken == 0) { _group.PeakSwipe = 0f; return; }
         var shape = ClodShape.Build(harvested[..Math.Min(taken, harvested.Length)]);
+        _group.PeakSwipe = peak;
         SpawnBall(spawner, com, taken, DominantType(counts), shape);
+        _group.PeakSwipe = 0f;
     }
 
     // Block ownership (Plans/BLOCK_OWNERSHIP_SPIKES.md §1): a cell the grabbing player
@@ -662,17 +690,21 @@ public sealed class PullPointEntity : Entity, ITelegraphSource
         float pullLen = pullVec.Length();
         var pullDir = pullLen > 1e-3f ? pullVec / pullLen : Vector2.Zero;
         var pullPerp = new Vector2(-pullDir.Y, pullDir.X);
-        float maxShift = 2.6f * _group.Strain;
+        // Strain nudges the cells; Give slides them bodily out of their bed (most of a
+        // tile by break-out), so the pull visibly lands on the frame it starts winning.
+        float give     = _group.Give * (2f - _group.Give);          // ease-out: fast first, then hangs
+        float maxShift = 2.6f * _group.Strain + 0.7f * Chunk.TileSize * give;
 
         for (int i = 0; i < _group.Count; i++)
         {
             var m = _group.Members[i];
             float a = MathHelper.Clamp(0.14f + 0.36f * (m.Tether / 1.5f), 0f, 0.58f);
+            a = MathHelper.Lerp(a, 0.85f, give);
             float share = tetherSum > 1e-4f
                 ? MathHelper.Clamp((m.Tether / tetherSum) * _group.Count, 0.35f, 1.6f)
                 : 1f;
             float shift = maxShift * MathHelper.Clamp(share * 0.7f, 0f, 1.2f);
-            // Subtle deterministic micro-jitter near the snap threshold.
+            // Subtle deterministic micro-jitter near the hardest pull.
             float jitter = 0f;
             if (_group.Strain > 0.45f)
             {

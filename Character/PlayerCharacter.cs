@@ -97,9 +97,21 @@ public class PlayerCharacter : IHittable
     // lunge is 1.0. It was 3 under the escalation model, where direct hits cost no
     // HP at all and the pool only ever drained to crush impacts — 3 was sized for a
     // channel that fired a handful of times per life. A pool that every hit bites
-    // has to be deeper to leave room for a fight, hence 5.
-    public float   MaxHealth = 5f;
-    public float   Health;
+    // has to be deeper to leave room for a fight, hence 5. Then 4 (2026-12-21,
+    // Plans/PVP_IDEAS.md): a smaller pool, refilled by absorbing blocks (AbsorbAction).
+    public float   MaxHealth = 4f;
+    // Real health: what a hit comes off and what a KO is judged on. Any drop, whoever wrote
+    // it, breaks off a heal under way (AbsorbAction reads _lastDamageFrame).
+    public float   Health
+    {
+        get => _health;
+        set
+        {
+            if (value < _health) _lastDamageFrame = _frame;
+            _health = value;
+        }
+    }
+    private float _health;
     public float   Mass      = 2.5f;
     // Spawn protection only (COMBAT_FEEL_PLAN Phase 1). The old post-HIT invuln is
     // gone — it outlasted hitstun, which made follow-up hits (strings, juggles)
@@ -176,8 +188,8 @@ public class PlayerCharacter : IHittable
     private const float WavePinCooldownSeconds = 0.5f;
     private int _lastWavePinFrame = int.MinValue / 2;
     public  int LastWavePinFrame => _lastWavePinFrame;
-    // The last frame this player lost HP from ANY source — a landed hit or a crush.
-    // Anchors the regen delay below. Separate from _lastCrushFrame, which is the
+    // The last frame this player lost HP from ANY source or was hit. Breaks off a heal under
+    // way (AbsorbAction). Separate from _lastCrushFrame, which is the
     // crush path's own re-bill cooldown and must not be pushed forward by an
     // ordinary hit.
     private int _lastDamageFrame = int.MinValue / 2;
@@ -186,21 +198,24 @@ public class PlayerCharacter : IHittable
     // damages any immersed player. Applied directly (no shield block, no hitstun/hitstop)
     // so guard cannot cheese lava and the player can always swim or jump out.
     public const int   LavaDamageIntervalFrames = 12;     // 5 ticks/s at 60 Hz
-    public const float LavaDamagePerTick        = 0.45f;  // 2.25 HP/s (~2.2 s to KO a 5 HP player)
+    public const float LavaDamagePerTick        = 0.45f;  // 2.25 HP/s (~1.8 s to KO a 4 HP player)
     public const float LavaSubmersionThreshold  = 0.12f;
     private int _lastLavaFrame = -1000;
     public  int LastLavaFrame => _lastLavaFrame;
+    // How long this player has been up in the high wind; runs back down out of it.
+    // World/HighWind.cs owns it. Snapshotted.
+    public  int WindFrames;
 
-    // Out-of-combat HP regen. Deliberately a slow trickle behind a long delay, not
-    // the fast pool it was: under the escalation model direct hits cost no HP, so a
-    // brisk 0.8/s refill only ever undid a crush landing, and the lasting pressure
-    // lived in the (never-regenerating) percent meter. Now that every hit bites HP,
-    // that same rate would erase a clean slash in well under a second and hand the
-    // damage model straight back its irrelevance. At 0.15/s behind a 3 s delay,
-    // disengaging for ten seconds buys back one slash — enough that a fight you walk
-    // away from isn't permanent, not enough to out-heal one you're still in.
-    private const float HealthRegenPerSecond = 0.15f;
-    private const float RegenDelaySeconds    = 3.0f;
+    // Healing is AbsorbAction's gulp and nothing else (2026-12-22; there is no regen). This is
+    // Health plus what the gulp under way has built up so far. For the health bar: it protects
+    // from nothing, so damage and KOs read Health.
+    public float PendingHealth
+        => Absorbing ? MathF.Min(MaxHealth, Health + MovementConfig.Current.AbsorbHeal * _actionVars.AbsorbFill) : Health;
+    // Roughly how long until that heal lands; infinite when none is on its way.
+    public float HealSecondsLeft
+        => Absorbing ? MovementConfig.Current.AbsorbSeconds * (1f - _actionVars.AbsorbProgress) : float.PositiveInfinity;
+    private bool Absorbing
+        => IsAlive && _currentAction is AbsorbAction && !_actionVars.AbsorbGulped && _actionVars.AbsorbProgress > 0f;
     // The dt this player is being stepped at, captured at the top of Update.
     // OnHit fires from CombatSystem.Apply (after all updates, same frame), so it
     // reads the current frame's value. Not snapshotted — rewritten every Update.
@@ -256,7 +271,7 @@ public class PlayerCharacter : IHittable
         // and breaks the guard on the way in. `guard` scales the percent and the
         // knockback below; it is (1, 1) when the guard wasn't involved.
         var guard = _abilities.Combat.ResolveGuard(hit.KnockbackImpulse, hit.BodyDamage,
-                                                   _abilities.Facing, _frame, _dt);
+                                                   _abilities.Facing, _frame, _dt, hit.GuardHolds);
         if (guard.Absorbed)
         {
             float parryDv = HitResolver.Resolve(in hit, Mass, Body.Velocity).TargetDeltaV.Length();
@@ -298,9 +313,14 @@ public class PlayerCharacter : IHittable
         // no hitstun, no stun, no flinch, the guard stays up (CombatState.ResolveGuard).
         if (guard.Blocked)
         {
-            AddKnockback(res.TargetDeltaV * guard.KnockbackScale * MovementConfig.Current.KnockbackSpeedScale);
+            // Over the ordinary hold line only a Hitbox.GuardHolds hit gets here (Slash 3, a big
+            // clod). It spends itself on the shield: nobody is shoved out of the follow-up's
+            // reach, and the attacker's jump/dash lock is the long one.
+            bool heavyHeld = hit.BodyDamage > CombatState.GuardHoldMaxDamage;
+            if (!heavyHeld)
+                AddKnockback(res.TargetDeltaV * guard.KnockbackScale * MovementConfig.Current.KnockbackSpeedScale);
             GuardStoppedHit(in hit, CombatState.GuardBlockHitstopSeconds,
-                            CombatState.GuardBlockPushbackVictim, res.TargetDeltaV.Length(), isParry: false);
+                            CombatState.GuardBlockPushbackVictim, res.TargetDeltaV.Length(), isParry: false, heavyHeld);
             return res.Impulse;
         }
         // How hard this hit actually moves us, px/s — what armor, stun and hitstun read.
@@ -393,7 +413,7 @@ public class PlayerCharacter : IHittable
     // attacker off the shield along the hit/shield deflection angle via OnGuardStopped.
     // Nothing registers as a hit: no hitstun, no LastHitFrame, so no flinch on either side.
     private void GuardStoppedHit(in Hitbox hit, float seconds, float victimPush,
-                                 float hitKnockbackDv, bool isParry)
+                                 float hitKnockbackDv, bool isParry, bool heavyHeld = false)
     {
         var incomingHitDir = hit.StrikeDir.LengthSquared() > 1e-6f
             ? hit.StrikeDir
@@ -416,21 +436,26 @@ public class PlayerCharacter : IHittable
 
         // Attacker half: halt momentum into the shield, fast-decay bounce, temporary jump lock.
         CombatSystem?.NotifyAttackerGuardStopped(in hit, incomingHitDir, shieldNormal,
-                                                 hitKnockbackDv, seconds, isParry);
+                                                 hitKnockbackDv, seconds, isParry, heavyHeld);
     }
+
+    // A clod this player pulled just left their hand (LobbedAreaProjectile.TellThrower).
+    public void OnClodThrown(int hitId)
+        => _abilities.Condition.StampClodThrown(
+            hitId, SimFrames.FromSeconds(MovementConfig.Current.GrabRepeatSeconds, _dt), _frame);
 
     // Attacker side of a guarded exchange (IHittable): halt velocity into the shield, apply
     // a fast-decay Launch along the deflection angle (without setting CombatState.Launched so
     // the attacker stays grabbable), lock Jump/Dash for the recoil window without stunning,
     // and match the defender's hitstop freeze.
     public void OnGuardStopped(Vector2 incomingHitDir, Vector2 shieldNormal, float hitKnockbackDv,
-                               float hitstopSeconds, bool isParry)
+                               float hitstopSeconds, bool isParry, bool heavyHeld)
     {
         bool grounded = IsGrounded
                      || (_currentState?.GroundedForActions == true)
                      || (_currentState is FallingState && _actionVars.IsGrounded && MathF.Abs(Body.Velocity.Y) <= 90f);
         var bounceDir = CombatState.ComputeGuardBounceDir(incomingHitDir, shieldNormal, grounded);
-        var (speed, decay, lockSeconds) = CombatState.GuardBounceParams(hitKnockbackDv, isParry, grounded);
+        var (speed, decay, lockSeconds) = CombatState.GuardBounceParams(hitKnockbackDv, isParry, grounded, heavyHeld);
 
         var c = _abilities.Combat;
         ref var vel = ref (c.HoldingBody ? ref c.HeldVelocity : ref Body.Velocity);
@@ -453,8 +478,13 @@ public class PlayerCharacter : IHittable
         // shield-grab can still latch on any frame, and keeps attacks/chains unobstructed).
         LaunchSystem.Hit(Body, ref vel, bounceDir * speed, decay, impactMass: 1f, bounce: 0f);
 
-        c.BeginSlide(_frame, _dt, lockSeconds);
+        // The slide mutes friction, so it must not grow with a held heavy's long lock: that would
+        // carry the attacker out of the reach the short bounce leaves them in.
+        c.BeginSlide(_frame, _dt, heavyHeld ? CombatState.GuardRecoilMinLockSeconds : lockSeconds);
         c.BeginGuardRecoil(_frame, lockSeconds, _dt);
+        // Before the freeze below, which pushes the stamp out with everything else.
+        if (isParry)
+            _abilities.Condition.StampParried(SimFrames.FromSeconds(CombatState.ParriedRecoverySeconds, _dt), _frame);
         if (hitstopSeconds > 0f)
         {
             c.ApplyHitstop(_frame, hitstopSeconds, _dt);
@@ -486,6 +516,7 @@ public class PlayerCharacter : IHittable
         _lastCrushFrame     = int.MinValue / 2;
         _lastWavePinFrame   = int.MinValue / 2;
         _lastLavaFrame      = -1000;
+        WindFrames          = 0;
 
         _abilities.Combat.ResetForNewLife();
         _abilities.Condition.Reset();
@@ -500,6 +531,7 @@ public class PlayerCharacter : IHittable
         _abilities.GrabWallDir              = 0;
         _abilities.DropChainDir             = 0;
         _abilities.FailedLipDir             = 0;
+        _abilities.AbsorbSpent              = false;
         _abilities.PassiveAirFrames         = int.MaxValue;
 
         _currentAction = _nullAction;
@@ -528,6 +560,20 @@ public class PlayerCharacter : IHittable
         if (!c.HoldingBody) { c.HeldVelocity = Body.Velocity; c.HoldingBody = true; }
         Body.Velocity     = Vector2.Zero;
         Body.AppliedForce = -globalGravity;
+    }
+
+    // A gust of the high wind (HighWind): a shove and a token flinch. Applied here rather
+    // than as a hitbox so a shield can't block the weather, or parry it into a counter.
+    public void OnWindGust(Vector2 dv, float damage)
+    {
+        var c = _abilities.Combat;
+        if (!IsAlive || _hitInvulnRemaining > 0f || c.IsInvulnerable(_frame)) return;
+        Health -= damage;
+        c.AddDamage(damage);
+        c.OnHitRegistered(_frame, dv.Length(), _dt, hitstunSecondsOverride: HighWind.GustHitstunSeconds,
+                          muteControl: false, hitstop: false, chains: false);
+        c.LastHitDir = Vector2.Normalize(dv);
+        AddKnockback(dv);
     }
 
     // Knockback lands in the hitstop stash while the body is held, so a second hit
@@ -777,6 +823,7 @@ public class PlayerCharacter : IHittable
         _actionRegistry.Add(new GrabAction());           // 48/48 — Shift+LMB hold on a victim → grab → throw
         _actionRegistry.Add(new GrabbedSlash());         // 36/36 — struggle (exempt while grabbed)
         _actionRegistry.Add(new EnterDoorAction());      // 30/20 — Up pressed standing in a StagePortal → step in, then travel
+        _actionRegistry.Add(new AbsorbAction());         // 5/5   — hurt + Down held, still → absorb blocks, heal
         _nullAction    = _actionRegistry[0];
         _currentAction = _nullAction;
 
@@ -916,7 +963,7 @@ public class PlayerCharacter : IHittable
         // per event rather than impulse-scaled — the trigger is binary ("physics gave
         // up"), and a slow squeeze carries almost no |vnRel|, which is exactly why the
         // impulse gate above never fires for it. Shares _lastCrushFrame, so a squeeze and
-        // a slam can't both bill you inside the cooldown, and regen stays paused after.
+        // a slam can't both bill you inside the cooldown, and it breaks off a heal under way.
         else if (Body.SproutCrushCount > 0
             && _frame - _lastCrushFrame >= SimFrames.FromSeconds(CrushCooldownSeconds, dt))
         {
@@ -952,13 +999,6 @@ public class PlayerCharacter : IHittable
             }
         }
 
-        // Out-of-combat regen: HP trickles back once you've been clear of damage —
-        // hits included, not just crushes — for RegenDelaySeconds. Combat.DamageTaken
-        // does NOT regen; it's the running tally of the whole life.
-        if (IsAlive && Health < MaxHealth
-            && _frame - _lastDamageFrame >= SimFrames.FromSeconds(RegenDelaySeconds, dt))
-            Health = MathF.Min(MaxHealth, Health + HealthRegenPerSecond * dt);
-
         var input = controller.Current;
         var prev  = controller.GetPrevious(1);
 
@@ -991,6 +1031,7 @@ public class PlayerCharacter : IHittable
         _abilities.JumpJustPressed  = input.Space && !prev.Space;
         _abilities.UpJustPressed    = input.Up    && !prev.Up;
         _abilities.DownJustPressed  = input.Down  && !prev.Down;
+        if (!input.Down) _abilities.AbsorbSpent = false;
         // Doorway handshake (StagePortal / EnterDoorAction): age the door's "you are in me"
         // mark, and drop a completed entry no door claimed last step.
         if (_abilities.DoorwayFrames > 0) _abilities.DoorwayFrames--;
@@ -1002,6 +1043,11 @@ public class PlayerCharacter : IHittable
 
         // Expire combo / recovery flags whose window closed since last frame.
         _abilities.Condition.Tick(_frame);
+        // The clod we threw hit somebody last frame: no wait before the next block grab.
+        // (A guarded clod isn't in this inbox - CombatSystem doesn't credit stopped hits.)
+        if (_abilities.Condition.ThrownClodHitId != 0
+            && CombatSystem?.PeekHits(_abilities.Condition.ThrownClodHitId) > 0)
+            _abilities.Condition.EndClodWait(_frame);
         // Expire hitstun / stun whose window closed.
         _abilities.Combat.Tick(_frame, guardHeld: input.Shift, dt);
         // A launch is over once the hit's velocity share has bled out (Physics/Launch.cs),
@@ -1070,6 +1116,9 @@ public class PlayerCharacter : IHittable
         ctx.SeedBarActive        = _seedBarActive;
         ctx.SelectedSeed         = _selectedSeed;
         ctx.SeedCrouch           = SeedCrouchActive;
+        ctx.Hurt                 = IsAlive && Health < MaxHealth;
+        ctx.LastDamageFrame      = _lastDamageFrame;
+        ctx.Heal                 = 0f;
         ctx.Intents              = _intents;
         ctx.InputParser          = _inputParser;
         ctx.UpHeldFrames         = _inputParser.UpHeldFrames(_frame);
@@ -1252,7 +1301,7 @@ public class PlayerCharacter : IHittable
             if (SimTrace.Enabled) SimTrace.Write($"[action] -> {_currentAction.GetType().Name}");
             _currentAction.Enter(ctx, _abilities, ref _actionVars);
         }
-        if (_currentAction.LocksFacing)
+        if (_currentAction.LocksFacingNow(in _actionVars))
         {
             // Keep facing locked even if a movement state wrote Facing on Enter (e.g. stairs).
             if (_actionVars.Facing != 0) _abilities.Facing = _actionVars.Facing;
@@ -1341,6 +1390,8 @@ public class PlayerCharacter : IHittable
         // as "attack over" and drop its dedupe set — letting the same swing hit the same
         // target again (and pogo again) once the freeze lifts.
         else CombatSystem?.HoldHitId(_actionVars.HitId);
+        // Combat.DamageTaken does NOT heal; it's the tally of the whole life.
+        if (ctx.Heal > 0f && IsAlive) Health = MathF.Min(MaxHealth, Health + ctx.Heal);
 
         // Block-economy upkeep, once per frame per player and AFTER the action ran, so a
         // placement action has had its chance to request charging. Runs unconditionally —
@@ -1441,6 +1492,7 @@ public class PlayerCharacter : IHittable
         d.LastCrushFrame     = _lastCrushFrame;
         d.LastWavePinFrame   = _lastWavePinFrame;
         d.LastLavaFrame      = _lastLavaFrame;
+        d.WindFrames         = WindFrames;
         d.LastDamageFrame    = _lastDamageFrame;
         d.Frame              = _frame;
         d.StateIndex         = _stateRegistry.IndexOf(_currentState);
@@ -1470,6 +1522,7 @@ public class PlayerCharacter : IHittable
         _lastCrushFrame     = s.LastCrushFrame;
         _lastWavePinFrame   = s.LastWavePinFrame;
         _lastLavaFrame      = s.LastLavaFrame;
+        WindFrames          = s.WindFrames;
         _lastDamageFrame    = s.LastDamageFrame;
         _frame              = s.Frame;
 

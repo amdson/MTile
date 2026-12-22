@@ -311,8 +311,12 @@ public sealed class CombatSystem
                     // Sticky boxes keep talking to targets they already hit (below).
                     bool seen = alreadyHit.Contains(hb.Target);
                     if (seen && hit.Stick == StickPhase.None) continue;
-                    if (!HitboxWorld.Overlaps(hit.Region, hb.Region)) continue;
-                    if (hit.Shape != null && !OverlapsPolyAABB(hitVerts, hitAxes, hb.Region)) continue;
+                    // Once caught it stays caught until the release, inside the box or not: the
+                    // carry lags the tip by a frame, so a target caught at the end of the reach
+                    // used to coast off the slowing blade and miss its throw and freeze.
+                    // (OnStuck ignores anyone this attack didn't catch.)
+                    if (!seen && !HitboxWorld.Overlaps(hit.Region, hb.Region)) continue;
+                    if (!seen && hit.Shape != null && !OverlapsPolyAABB(hitVerts, hitAxes, hb.Region)) continue;
                     // Terrain between the origin and the target blocks the hit. Runs
                     // after the tile pass above, so a swing that just broke through a
                     // wall reaches whoever was behind it this same frame.
@@ -816,12 +820,16 @@ public sealed class CombatSystem
     private bool _hitstopHandledByTarget;
     private bool _guardStoppedByTarget;
     public void NotifyAttackerGuardStopped(in Hitbox hit, Vector2 incomingHitDir, Vector2 shieldNormal,
-                                           float hitKnockbackDv, float hitstopSeconds, bool isParry)
+                                           float hitKnockbackDv, float hitstopSeconds, bool isParry,
+                                           bool heavyHeld = false)
     {
         _hitstopHandledByTarget = true;
         _guardStoppedByTarget   = true;
+        // The shield's bounce is the whole recoil: a swing that also clipped the floor or a wall
+        // this frame would otherwise add that on top and carry the attacker out of reach.
+        _recoilByHitId.Remove(hit.HitId);
         _resolveDuringApply?.Invoke(hit.Source)?.OnGuardStopped(
-            incomingHitDir, shieldNormal, hitKnockbackDv, hitstopSeconds, isParry);
+            incomingHitDir, shieldNormal, hitKnockbackDv, hitstopSeconds, isParry, heavyHeld);
     }
 
     // A victim tanked this hit via superarmor (PlayerCharacter.OnHit): override the

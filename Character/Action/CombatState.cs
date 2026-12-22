@@ -197,6 +197,9 @@ public class CombatState
     // deliberately applies no knockback/hitstun, so wearing a grab down never stuns the
     // grabber (which unbalanced trades). Snapshotted (CopyFrom).
     public float GrabStrength;
+    // Also the GRABBER's: true while its grab has someone. Written by GrabAction (set each
+    // frame it carries, cleared in Exit); the holder is rooted, so it blocks jump and dash.
+    public bool  HoldingVictim;
     public void ErodeGrab(float amount)
     {
         GrabStrength -= amount;
@@ -254,7 +257,7 @@ public class CombatState
         (StunActive || GrabbedActive)
             ? MovementCapability.Jump | MovementCapability.WallCling | MovementCapability.LedgeGrab
             : (HitstunActive ? MovementCapability.WallCling | MovementCapability.LedgeGrab : MovementCapability.None)
-              | (GuardRecoilJumpLocked ? MovementCapability.Jump : MovementCapability.None);
+              | (GuardRecoilJumpLocked || HoldingVictim ? MovementCapability.Jump : MovementCapability.None);
 
     // Guard (parry) — roadmap §1.5. GuardActive is the moment-to-moment ground Shift
     // stance gate, written by GuardAction.Enter/Exit. GuardCharged is the
@@ -342,6 +345,11 @@ public class CombatState
     // every hitstop (ApplyHitstop pushes the frozen side's expiries out).
     public  const float GuardBlockHitstopSeconds     = MinHitstopSeconds;   // 4f
     public  const float GuardParryHitstopSeconds     = MaxHitstopSeconds;   // 10f
+    // End-lag a perfect parry puts on the attacker, from the end of the freeze: no attack,
+    // guard or grab, and no next combo step (ConditionState.StampParried). Long enough to
+    // walk up and land the counter (8f startup) or a quick stab on someone mashing. A floor,
+    // not an addition: a parried heavy already owes about this much of its own.
+    public  const float ParriedRecoverySeconds       = 0.75f;   // 45f
     // Pushback & recoil bounce when a guard stops a hit (block or parry):
     // - Defender: on held block, PlayerCharacter.OnHit already applies the hit's proportional
     //   chip shove (res.TargetDeltaV * GuardBlockKnockbackScale * kbScale), so extra victim
@@ -379,10 +387,12 @@ public class CombatState
     public  const float GuardPushSlideSeconds        = 0.12f;
 
     // Speed, linear decay, and jump-lockout duration for an attacker bounced off a guard.
+    // `heavyHeld` (a held shield stopped a Hitbox.GuardHolds hit over the hold line): the
+    // smallest bounce and the longest lock, so the blocker's follow-up reaches them.
     public static (float speed, float decay, float lockSeconds) GuardBounceParams(
-        float hitKnockbackDv, bool isParry, bool attackerGrounded)
+        float hitKnockbackDv, bool isParry, bool attackerGrounded, bool heavyHeld = false)
     {
-        float dv = MathF.Max(0f, hitKnockbackDv);
+        float dv = heavyHeld ? 0f : MathF.Max(0f, hitKnockbackDv);
         float speed, decay;
         if (attackerGrounded)
         {
@@ -414,7 +424,8 @@ public class CombatState
                 decay = GuardAirBlockDecay;
             }
         }
-        float lockSeconds = Math.Clamp(speed / decay, GuardRecoilMinLockSeconds, GuardRecoilMaxLockSeconds);
+        float lockSeconds = heavyHeld ? GuardRecoilMaxLockSeconds
+            : Math.Clamp(speed / decay, GuardRecoilMinLockSeconds, GuardRecoilMaxLockSeconds);
         return (speed, decay, lockSeconds);
     }
 
@@ -455,7 +466,10 @@ public class CombatState
     // string"). A hit at or under GuardHoldMaxDamage - the pokes and mids - met by a
     // raised guard outside the perfect window is BLOCKED: chip at GuardChipFraction, a
     // shove at GuardBlockKnockbackScale, no hitstun, no break, the stance stays up for as
-    // long as Shift is held. Heavies (> the line: S3, the counter, stab, kick, hammer) and
+    // long as Shift is held. So is a hit that declares Hitbox.GuardHolds, whatever its damage:
+    // Slash 3, so the shield outlasts the whole ground string and the defender gets the
+    // follow-up in S3's end-lag, and a thrown clod of any size (2026-12-21). Heavies (> the
+    // line: the counter, down-air, stab, kick, hammer) and
     // grabs (fields bypass the parry path) are what beat a held guard, and the timed parry
     // (perfect window) is still what arms the counter. Rock-paper-scissors: spam loses to
     // the hold, the hold loses to grab / heavy, grab and heavy lose to the fast poke.
@@ -791,7 +805,7 @@ public class CombatState
     // directional impulse - the source direction is the opposite (attacker -> player,
     // so the "into the cone" vector is -knockbackImpulse).
     public GuardOutcome ResolveGuard(in Vector2 knockbackImpulse, float hitDamage, int facing,
-                                     int currentFrame, float dt)
+                                     int currentFrame, float dt, bool guardHolds = false)
     {
         if (!GuardActive) return GuardOutcome.None;
         if (knockbackImpulse.LengthSquared() < 1e-4f) return GuardOutcome.None;
@@ -837,8 +851,9 @@ public class CombatState
             return GuardOutcome.Absorb;
         }
 
-        // Late and LIGHT: a held block. The stance holds; chip and a shove get through.
-        if (hitDamage <= GuardHoldMaxDamage)
+        // Late and LIGHT (or declared Hitbox.GuardHolds): a held block. The stance holds;
+        // chip and a shove get through.
+        if (guardHolds || hitDamage <= GuardHoldMaxDamage)
         {
             LastBlockFrame = currentFrame;
             LastBlockDir   = fromAttacker;
@@ -901,7 +916,7 @@ public class CombatState
         DamageTaken = o.DamageTaken;
         InvulnExpireFrame = o.InvulnExpireFrame;
         GrabbedActive = o.GrabbedActive; GrabbedExpireFrame = o.GrabbedExpireFrame;
-        GrabStrength = o.GrabStrength;
+        GrabStrength = o.GrabStrength; HoldingVictim = o.HoldingVictim;
         GuardActive = o.GuardActive;
         GuardCharged = o.GuardCharged; GuardChargedExpireFrame = o.GuardChargedExpireFrame;
         GuardStartFrame = o.GuardStartFrame;

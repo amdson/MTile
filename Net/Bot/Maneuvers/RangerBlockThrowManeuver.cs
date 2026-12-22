@@ -49,7 +49,7 @@ public sealed class RangerBlockThrowManeuver : BotManeuver
 
     public override float Score(BotView v)
     {
-        if (v.Self.Combat.GrabbedActive || v.Self.Combat.BlocksAttack) return 0f;
+        if (v.Self.Combat.GrabbedActive || v.Self.Combat.BlocksAttack || !ApexSense.CanBlockGrab(v)) return 0f;
         float ax = MathF.Abs(v.Dx);
         if (ax < MinRange || ax > MaxRange) return 0f;
         if (v.Dy < -UpReach || v.Dy > DownReach) return 0f;

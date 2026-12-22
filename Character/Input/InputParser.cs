@@ -118,6 +118,16 @@ public class InputParser
         if (_activePressFrame >= 0 && !_activePressShift) _activePressClaimed = true;
     }
 
+    // The live LMB press began under Shift, no action owns it, and it has been down too long
+    // for its release to be a Click: a hold, not a tap still in progress.
+    public bool ShiftPressIsHold(int currentFrame, float dt)
+        => _activePressFrame >= 0 && _activePressShift && !_activePressClaimed
+        && currentFrame - _activePressFrame > SimFrames.FromSeconds(ClickMaxHoldSeconds, dt);
+
+    // The frame the live Shift+LMB press began, if no action has taken it; -1 otherwise.
+    public int UnclaimedShiftPressFrame
+        => _activePressFrame >= 0 && _activePressShift && !_activePressClaimed ? _activePressFrame : -1;
+
     // playerPosition: the player's body position this frame; all cursor geometry is
     // taken relative to it (see class comment).
     public void Detect(Controller controller, IntentBuffer buffer, int currentFrame, float dt,

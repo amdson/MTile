@@ -432,8 +432,10 @@ public sealed class ApexSense
     // Sub-knobs (ablation): which edge behaviours are on.
     public bool EdgeThrow = true, EdgePin = true, EdgeGuard = true;
     public bool  TargetPinned => EdgePin && (TargetOffStage || TargetBack < PinnedPx);
-    // Side (-1/+1) of the nearer rim if one is within ThrowRimPx, else 0.
-    public int   ThrowRimSide => !EdgeThrow || MathF.Min(RimLeft, RimRight) > ThrowRimPx ? 0 : RimLeft <= RimRight ? -1 : 1;
+    // Side (-1/+1) of the rim AHEAD of us (past the target) if it is within ThrowRimPx, else 0.
+    // Never the one at our back: a backward throw is too weak (GrabAction.ThrowVelocity).
+    private bool BackIsLeft   => MyBack == RimLeft;
+    public int   ThrowRimSide => !EdgeThrow || (BackIsLeft ? RimRight : RimLeft) > ThrowRimPx ? 0 : BackIsLeft ? 1 : -1;
 
     // Ablation flag mirrored from ApexBot.Spacing so ApexRetreat's back-dash & corner-hop
     // toggle together with WalkDirection's dynamic footsies spacing.
@@ -453,6 +455,10 @@ public sealed class ApexSense
         string a = v.Self.CurrentActionName;
         return a is "NullAction" or "RecoveryAction" or "None";
     }
+
+    // Whether a block grab could start: not inside the wait after our last thrown clod.
+    public static bool CanBlockGrab(BotView v)
+        => v.SelfFrame >= v.Self.Abilities.Condition.BlockGrabReadyFrame;
 
     private int Idx(int lag)
     {

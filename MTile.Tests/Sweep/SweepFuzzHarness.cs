@@ -456,7 +456,6 @@ public static class SweepFuzzHarness
         private readonly int[] _heldActionFrames = new int[2];
         private readonly bool[] _respawned = new bool[2];
         private readonly float[] _hpBefore = new float[2];
-        private readonly int[] _lastDrop = { int.MinValue / 2, int.MinValue / 2 };
         private readonly float[] _dmgTakenBefore = new float[2];
         private Simulation _hooked;
         // Below this world Y there is no terrain at all on a non-streaming stage (the bottom of
@@ -519,21 +518,10 @@ public static class SweepFuzzHarness
                     Add(f, "hp-range", $"P{i + 1} hp {p.Health} max {p.MaxHealth}\n{Describe(sim)}");
                 if (p.Health <= 0f)
                     Add(f, "dead-after-step", $"P{i + 1} hp {p.Health} after the step (respawn runs mid-step){(_respawned[i] ? " — respawned this frame" : "")}\n{Describe(sim)}");
-                // HP only comes back by the out-of-combat regen (PlayerCharacter: 0.15/s behind a
-                // 3 s delay since the last damage) or a respawn.
-                if (!_respawned[i])
-                {
-                    float dhp = p.Health - _hpBefore[i];
-                    if (dhp < -1e-6f) _lastDrop[i] = f;
-                    else if (dhp > 1e-6f)
-                    {
-                        if (dhp > 0.15f / 60f + 1e-5f)
-                            Add(f, "hp-heal-rate", $"P{i + 1} hp {_hpBefore[i]} -> {p.Health} in one frame (regen is 0.0025/frame)\n{Describe(sim)}");
-                        if (f - _lastDrop[i] < 179)
-                            Add(f, "hp-regen-delay", $"P{i + 1} hp rose {_hpBefore[i]} -> {p.Health} only {f - _lastDrop[i]} frames after it last dropped (delay is 180)\n{Describe(sim)}");
-                    }
-                }
-                else _lastDrop[i] = int.MinValue / 2;
+                // HP only comes back by an absorbed heal (AbsorbAction) or a respawn.
+                float dhp = p.Health - _hpBefore[i];
+                if (!_respawned[i] && dhp > MovementConfig.Current.AbsorbHeal + 1e-4f)
+                    Add(f, "hp-heal-size", $"P{i + 1} hp {_hpBefore[i]} -> {p.Health}, more than one heal\n{Describe(sim)}");
                 if (p.Facing != 1 && p.Facing != -1) Add(f, "facing", $"P{i + 1} facing {p.Facing}");
                 var m = p.Abilities.Meters;
                 if (m.Build < -1e-3f || m.BuildMove < -1e-3f || m.EruptMove < -1e-3f

@@ -22,6 +22,7 @@ public sealed class AstraEdgeBot : IRemoteInputSource, IAttackPacedBot
     private PlayerInput _previous;
     private int _quiet, _watch, _stuck, _jump, _sincePress = 999, _sinceMove;
     private float _hp, _enemyHp, _gap;
+    private float _taken;   // damage taken this life; it only falls on a respawn (a heal raises HP too)
     private bool _reserveGuard;
 
     public float AttackCooldownScale { get => _pace.Scale; set => _pace.Scale = value; }
@@ -66,7 +67,7 @@ public sealed class AstraEdgeBot : IRemoteInputSource, IAttackPacedBot
         foreach (var m in _moves) if (m.CooldownLeft > 0) m.CooldownLeft--;
         if (v.MyHealth < _hp && _active is not (EscapeGrabManeuver or ApexParry) && !_throw.Holding(v))
             Stop(v, ref input);
-        if (v.MyHealth > _hp + 1f)
+        if (v.Self.Combat.DamageTaken < _taken)
         {
             Stop(v, ref input);
             _jump = _watch = _stuck = 0;
@@ -74,6 +75,7 @@ public sealed class AstraEdgeBot : IRemoteInputSource, IAttackPacedBot
         _quiet = v.TargetHealth < _enemyHp ? 0 : _quiet + 1;
         _enemyHp = v.TargetHealth;
         _hp = v.MyHealth;
+        _taken = v.Self.Combat.DamageTaken;
         ReadField(v);
         Choose(v, ref input);
         if (_active == null || !_active.OwnsLocomotion) Move(v, ref input);

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using MTile.Tests.Sim;
 using Xunit;
@@ -36,7 +37,8 @@ public class GrabTests(ITestOutputHelper output)
         .For(10, new PlayerInput { MouseWorldPosition = MouseRight })
         .Forever(new PlayerInput { Shift = true, LeftClick = true, MouseWorldPosition = MouseRight });
 
-    private static SimConfigMulti Build(InputScript attacker, InputScript victim, int frames = 70) => new SimConfigMulti
+    private static SimConfigMulti Build(InputScript attacker, InputScript victim, int frames = 70,
+                                        Vector2? victimStart = null) => new SimConfigMulti
     {
         Terrain = FlatGround(),
         Frames  = frames,
@@ -45,9 +47,51 @@ public class GrabTests(ITestOutputHelper output)
         Players = new[]
         {
             new SimPlayer { StartPosition = AttackerStart, Script = attacker },
-            new SimPlayer { StartPosition = VictimStart,   Script = victim, Faction = Faction.Neutral },
+            new SimPlayer { StartPosition = victimStart ?? VictimStart, Script = victim, Faction = Faction.Neutral },
         },
     };
+
+    // Shift stays down through a parry, then LMB goes down for `lmbFrames`. A tap is the
+    // counter and a hold is a grab; neither may leave the player sitting in guard.
+    [Theory]
+    [InlineData(1, 4, false)]
+    [InlineData(1, 60, true)]
+    [InlineData(20, 4, false)]
+    [InlineData(20, 60, true)]
+    public void AfterAParry_TapCounters_HoldGrabs(int framesAfterParry, int lmbFrames, bool grabs)
+    {
+        const int GuardFrame = 24;
+        var mouseLeft = new Vector2(0f, RestY);
+        var slasher = new InputScript()
+            .For(20, new PlayerInput { MouseWorldPosition = mouseLeft, Left = true })
+            .For(3,  new PlayerInput { MouseWorldPosition = mouseLeft, LeftClick = true })
+            .Forever(new PlayerInput { MouseWorldPosition = mouseLeft });
+
+        (HashSet<string> actions, int parry) Run(int pressAt)
+        {
+            var actions = new HashSet<string>();
+            int parry = -1;
+            var guard = new PlayerInput { MouseWorldPosition = MouseRight, Shift = true };
+            var press = guard; press.LeftClick = true;
+            var script = new InputScript().For(GuardFrame, new PlayerInput { MouseWorldPosition = MouseRight });
+            script = pressAt < 0 ? script.Forever(guard)
+                   : script.For(pressAt - GuardFrame, guard).For(lmbFrames, press).Forever(guard);
+            var cfg = Build(script, slasher, frames: 110, victimStart: new Vector2(130f, RestY));
+            SimRunner.RunMulti(cfg, onFrame: (f, ps) =>
+            {
+                if (parry < 0 && ps[0].Abilities.Combat.LastParryFrame > 0) parry = f;
+                actions.Add(ps[0].CurrentActionName);
+            });
+            return (actions, parry);
+        }
+
+        int parried = Run(-1).parry;
+        Assert.True(parried > 0, "setup: the slash should have been parried");
+        var seen = Run(parried + framesAfterParry).actions;
+        output.WriteLine($"parry @{parried}: {string.Join(" ", seen)}");
+        Assert.Equal(grabs,  seen.Contains(nameof(GrabAction)));
+        Assert.Equal(!grabs, seen.Contains(nameof(GuardRetaliateAction)));
+    }
 
     // A held grab flags the victim GrabbedActive.
     [Fact]

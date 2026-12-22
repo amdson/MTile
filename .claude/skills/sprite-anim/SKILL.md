@@ -33,16 +33,17 @@ tmp dir. A run lives in `.probe/sprite/NAME/` (gitignored).
 
 ## Budget — read first
 
-GPT image calls are scarce (the user's budget is low). `gen` makes **exactly one**
+Luna image calls are cheap: about 16 per task is fine, including regenerations that
+improve the result. Ask the user before going past that. `gen` makes **exactly one**
 `codex exec -m gpt-6-luna` call and caches the image as `sheet.png`; never loop it.
-Fix problems in `state.json`, not by regenerating. Regenerate only when the sheet is
-unusable as a whole (wrong move, broken format in most frames) — at most once per clip
-without asking the user.
+Fix a few bad frames in `state.json`; regenerate when the sheet is unusable as a whole
+(wrong move, broken format in most frames). The allowance is for luna only: with any other
+model, regenerate at most once per clip without asking.
 
 ## The workflow
 
 **0. Read the action first.** Find the clip's ActionState (`Type` in
-`SkeletonStates/<rig>/<clip>.json`; classes in `Character/Action/ActionStates.cs`) and note:
+`SkeletonStates/<rig>/<clip>.json`; classes in `Character/Action/`, timings in its `FrameData.cs`) and note:
 - grounded or airborne (`RequireAir`) → `--airborne` at assemble;
 - `Duration` → `--duration`;
 - the hitbox window (start frame / active frames at 60 fps) as a phase range;
@@ -75,7 +76,7 @@ anticipation / impact / follow-through beats into the `gen` description to match
 **Gemini backend.** `--model-backend gemini` (or env `SPRITE_ANIM_BACKEND=gemini`) draws the
 sheet with Gemini instead of luna: one `agy -p` call (model `--gemini-model`, default
 `gemini-4-neon-high`) told to relay the same prompt + refs to its image-generator subagent and save
-`gemini_K.png` in the run dir, which becomes `sheet.png`. Same budget rule (one call, cached). Used
+`gemini_K.png` in the run dir, which becomes `sheet.png`. One call, cached; the luna allowance doesn't apply. Used
 for `upswipe` / `backswipe` (2026-12-20): both sheets came back in the 4×2 format, all dots present.
 
 Write the move like a director: anticipation, the strike, follow-through, what legs and

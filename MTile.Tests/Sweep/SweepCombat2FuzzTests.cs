@@ -20,7 +20,7 @@ namespace MTile.Tests.Sweep;
 //   - one HitId registers on a victim on at most one frame;
 //   - no body-reaching hitbox is published by a player in NullAction / RecoveryAction;
 //   - no combat flag is still set two frames after its own expiry frame;
-//   - HP never rises except by regen (<= HealthRegenPerSecond * dt) or a respawn;
+//   - HP never rises except by a finished heal (straight to MaxHealth) or a respawn;
 //   - after the fight, 300 frames of neutral input bring both players back to an idle,
 //     flag-free state.
 // Code-default tuning (no shipped configs loaded).
@@ -231,8 +231,9 @@ public class SweepCombat2FuzzTests(ITestOutputHelper output)
                     hitIdFrames.TryAdd((i, hid), f);
                     Count(bout, "hit");
                 }
-                // Hitboxes outside an action.
-                if (p.CurrentActionName is "NullAction" or "RecoveryAction")
+                // Hitboxes outside an action. (On a respawn frame they are the swing of the life
+                // that just ended.)
+                if (!respawned[i] && p.CurrentActionName is ("NullAction" or "RecoveryAction"))
                 {
                     int n = sim.Hitboxes.All.Count(h => h.Source == p.Id && h.Targets != HitTargets.TilesOnly);
                     if (n > 0) bout.Violations.Add($"{who}: {n} body hitbox(es) published in {p.CurrentActionName}");
@@ -243,9 +244,9 @@ public class SweepCombat2FuzzTests(ITestOutputHelper output)
                 if (c.StunActive && c.StunExpireFrame < fr - 1) bout.Violations.Add($"{who}: stun set {fr - c.StunExpireFrame}f past expiry");
                 if (c.HitstopActive && c.HitstopExpireFrame < fr - 1) bout.Violations.Add($"{who}: hitstop set {fr - c.HitstopExpireFrame}f past expiry");
                 if (c.GrabbedActive && c.GrabbedExpireFrame < fr - 1) bout.Violations.Add($"{who}: grabbed set {fr - c.GrabbedExpireFrame}f past expiry");
-                // HP rises only by regen or respawn.
+                // HP rises only by a finished heal or respawn.
                 float rise = p.Health - prevHp[i];
-                if (rise > 0.15f / 60f + 1e-4f && !respawned[i]) bout.Violations.Add($"{who}: HP rose {rise:F3} without a respawn");
+                if (rise > 1e-4f && p.Health != p.MaxHealth && !respawned[i]) bout.Violations.Add($"{who}: HP rose {rise:F3} to {p.Health:F3}, neither healed nor respawned");
                 if (!p.IsAlive) bout.Violations.Add($"{who}: ended the frame dead (hp {p.Health:F3})");
                 prevHp[i] = p.Health;
                 // Outcome coverage.

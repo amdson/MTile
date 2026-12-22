@@ -8,7 +8,11 @@ description: Use when you need to SEE a frame of MTile — visually verifying a 
 Every capture path renders through an offscreen `RenderTarget2D`, so window focus
 doesn't matter — but a window does still open briefly (a GPU + display session is
 required; this is unattended, not truly headless). Save PNGs somewhere gitignored
-or temporary; only `screenshot_*.png` (the F12 pattern) is in `.gitignore`.
+or temporary: `.probe/` and `screenshot_*.png` (the F12 pattern) are both in `.gitignore`.
+
+**Ask the user before a windowed capture**, unless they asked for the screenshot: the window
+pops up on their screen while they work. To check your own changes, use headless tests and
+ASCII dumps (`MTile.Tests/Sim`) first.
 
 **Run from the repo root** so CWD-relative config loading reads `configs/`
 originals (same rule as normal runs), and remember the file-lock gotcha: a running
@@ -36,7 +40,7 @@ pass a scenario config as the CLI arg:
 MTILE_SCREENSHOT=/tmp/freeze.png dotnet run --project MTile.Desktop -- Testing/freeze.json
 ```
 
-`Testing/*.json` are `GameConfig` files; `FreezeFrame*` knobs (`GameConfig.cs:160`)
+`Testing/*.json` are `GameConfig` files; `FreezeFrame*` knobs (`GameConfig.cs`)
 teleport the player to a position/velocity, step the sim exactly once with a held
 input, and freeze time — the frame shows that tick's corrector trajectories
 (ballistic aqua, solved magenta, reference gold). Copy `Testing/freeze.json` and

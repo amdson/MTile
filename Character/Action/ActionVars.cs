@@ -67,7 +67,12 @@ public struct ActionVars
     public bool     OrbHeld;      // mirror: a ball is in hand (tracking a driven point)
     public float    OrbMass;      // mirror: live clod mass (blocks × PeelWeight) for carry slowdown
     public int      PeelCount;    // mirror: live group size
-    public float    PeelStrain;   // mirror: spring load / snap cap, 0..1
+    public float    PeelStrain;   // mirror: spring load / hardest pull, 0..1
+    // The misclick hand-over (GrabAction.CheckConditions -> BlockGrabAction): the frame a grab
+    // that had nobody to catch gave its press to the block under the cursor, and whether this
+    // block grab started that way (it then owes the grab's whiff lag if it takes nothing).
+    public int      GrabMissFrame;
+    public bool     FromGrabMiss;
     // (BallPos below doubles as the mirror of the held ball's position, for the animator.)
 
     // BlockPaintAction — the mass ball. Seeded at the cursor on RMB down, then
@@ -81,6 +86,12 @@ public struct ActionVars
     // "is the cursor in solid" test flips to charging the instant the first tile
     // finalizes, so a stroke could only ever place one block. See BlockPaintAction.Update.
     public bool    ChargeGesture;
+    // BlockPaintAction — where a charged release can launch from (TryLaunch). ChargeOrigin:
+    // where the ball last sat slow in the ground. LaunchCell: center of the last cell on the
+    // ball's path since then that a wave could start from, valid while HasLaunchCell.
+    public Vector2 ChargeOrigin;
+    public Vector2 LaunchCell;
+    public bool    HasLaunchCell;
     // BlockPaintAction spike mode (todo.txt #7): the hold started with Spike selected, so
     // the stroke paints spike tiles and the eruption is a crystal wave. Latched at the
     // press; switching material ends the hold.
@@ -116,6 +127,25 @@ public struct ActionVars
     // The hold ended because the victim was SLAMMED into terrain (GrabAction): the hand-off
     // keeps the victim's bounce instead of re-driving them at the swipe velocity.
     public bool     SlamReleased;
+
+    // AbsorbAction (the heal). AbsorbLo/Hi: the blocks the ring has taken, one bit per cell of an
+    // 11x11 square about AbsorbOrigin. AbsorbFill: what those blocks are worth, 0..1 of a full heal.
+    // AbsorbProgress: how close the gulp is, 0..1 (runs ahead of Fill once the blocks in reach
+    // have run out). AbsorbWork: seconds banked on AbsorbNext, the block being taken now (cell
+    // index, -1 = none; NextFrac 0..1 of it done). AbsorbRing: distance of the farthest taken
+    // block, px. AbsorbGulped: paid out, the rest is the blocks flying in (AbsorbGulpTime).
+    public int     AbsorbStartFrame;
+    public Vector2 AbsorbOrigin;
+    public ulong   AbsorbLo;
+    public ulong   AbsorbHi;
+    public float   AbsorbFill;
+    public float   AbsorbWork;
+    public int     AbsorbNext;
+    public float   AbsorbNextFrac;
+    public float   AbsorbRing;
+    public float   AbsorbProgress;
+    public bool    AbsorbGulped;
+    public float   AbsorbGulpTime;
 
     // TntSummonAction (RMB -> LMB in open air): creation/charge -> release phase tracking.
     // Flat value types so rollback snapshots copy them verbatim.

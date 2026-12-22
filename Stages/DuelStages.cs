@@ -40,6 +40,7 @@ public static partial class Stages
               : DuelAir),
             PlayerSpawn = DuelSpawn(plainW / 2 - 40, plainFloor),
             SecondSpawn = DuelSpawn(plainW / 2 + 40, plainFloor),
+            WindY       = HighWind.LineAbove(plainFloor),
             Populate    = _ => { },
         });
     }

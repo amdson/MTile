@@ -251,12 +251,34 @@ public class BlockGrabAction : ActionState
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState ab)
     {
         if (!ctx.Input.Shift || !ctx.Input.LeftClick) return false;
-        if (ctx.Controller == null || ctx.Controller.GetPrevious(1).LeftClick) return false;  // press-edge only
+        if (ctx.Controller == null || Waiting(ctx, ab)) return false;
         if (ab.Condition.RecoveryActive) return false;
+        // Handed the press by a GrabAction that ended this frame with nobody to catch.
+        if (FromGrabMiss(ctx)) return true;
         // From-set: neutral/recovery, or over a live Guard (Shift is already down).
         if (ctx.RecoveryIndex() == null && ctx.PreviousAction(0) is not GuardAction) return false;
         // Terrain-only gesture: the press must be aimed at grabbable terrain.
-        return PressIsBlockGrab(ctx);
+        return ClaimsPress(ctx, ab);
+    }
+
+    // Still inside the wait after this player's last thrown clod (MovementConfig.GrabRepeatSeconds).
+    internal static bool Waiting(EnvironmentContext ctx, PlayerAbilityState ab)
+        => ctx.CurrentFrame < ab.Condition.BlockGrabReadyFrame;
+
+    private static bool FromGrabMiss(EnvironmentContext ctx)
+        => ctx.CurrentFrame > 0 && ctx.CurrentActionVars.GrabMissFrame == ctx.CurrentFrame;
+
+    // Does the live Shift+LMB press belong to the block grab? On the press edge that is
+    // PressIsBlockGrab. A press made during the wait stays ours while it is held, so the grab
+    // starts the moment the wait ends instead of the press being lost.
+    private const int HeldPressSlackFrames = 6;
+    internal static bool ClaimsPress(EnvironmentContext ctx, PlayerAbilityState ab)
+    {
+        if (!PressIsBlockGrab(ctx)) return false;
+        if (!ctx.Controller.GetPrevious(1).LeftClick) return true;
+        int ready = ab.Condition.BlockGrabReadyFrame;
+        int press = ctx.InputParser?.UnclaimedShiftPressFrame ?? -1;
+        return press >= 0 && press < ready && ctx.CurrentFrame < ready + HeldPressSlackFrames;
     }
 
     // THE Shift+LMB arbitration rule, shared verbatim by GrabAction so the two actions
@@ -305,7 +327,7 @@ public class BlockGrabAction : ActionState
         return false;
     }
 
-    // The point this activation spawned, or null once it has died (snapped, bled out,
+    // The point this activation spawned, or null once it has died (cancelled, bled out,
     // swept). Looked up by id every time — the object is replaced by a rollback restore.
     private static PullPointEntity Point(EnvironmentContext ctx, in ActionVars vars)
         => ctx.Spawner?.Resolve(vars.PullPointId) as PullPointEntity;
@@ -323,14 +345,12 @@ public class BlockGrabAction : ActionState
         // Release always ends the state — Exit hands the point off either way.
         if (!ctx.Input.LeftClick) return false;
         var point = Point(ctx, in vars);
-        if (point == null) return false;                           // snapped / bled out
+        if (point == null) return false;                           // cancelled / bled out
         if (point.HasBall) return HeldBall(ctx, point) != null;    // carrying until it bleeds out
         if (MovementConfig.Current.BlockPeelEnabled)
         {
-            // A snapped spring kills the attempt outright; otherwise a live group
-            // keeps the state open past the press window — the pull takes as long
-            // as it takes.
-            if (point.Snapped) return false;
+            // A live group keeps the state open past the press window — the pull takes
+            // as long as it takes.
             return point.PeelCount > 0 || vars.TimeInState < GrabWindow;
         }
         return vars.TimeInState < GrabWindow;                      // still waiting for the drag
@@ -341,6 +361,7 @@ public class BlockGrabAction : ActionState
         ctx.ClaimActivePress();
         ctx.Intents?.Consume(IntentType.PressEdge, ctx.CurrentFrame);
         vars.TimeInState   = 0f;
+        vars.FromGrabMiss  = FromGrabMiss(ctx);
         vars.OrbHeld       = false;
         vars.OrbMass       = 0f;
         vars.PeelCount     = 0;
@@ -350,6 +371,13 @@ public class BlockGrabAction : ActionState
         vars.CursorAtPress = ctx.Input.MouseWorldPosition;
         vars.IsGrounded    = ctx.GroundedForActions;
         vars.GrabDir       = new Vector2(ab.Facing == 0 ? 1f : ab.Facing, 0f);
+
+        // One pull at a time: whatever this player still has out from an earlier grab
+        // (a released contest auto-pulling, a clod chasing its flying point) lets go.
+        if (MovementConfig.Current.GrabSinglePull)
+            foreach (var e in ctx.Spawner.LiveEntities)
+                if (e is PullPointEntity old && !old.IsDead && old.ThrowerId == ctx.SelfId)
+                    old.Cancel();
 
         var point = new PullPointEntity(ctx.Input.MouseWorldPosition, ctx.Faction, ctx.ActiveBlockType, ctx.SelfId)
         {
@@ -512,9 +540,21 @@ public class BlockGrabAction : ActionState
 
             // Recovery only for a grab that actually took something — a lapsed press
             // shouldn't cost the player lag.
+            // A release while the group is still sliding out (PeelGive > 0) is the same
+            // throw, landing a little later: it owes the rest of the slide plus the
+            // ordinary lag, or letting go early would be a way to skip both.
             if (point.HarvestBlocks > 0)
                 ab.Condition.StampRecoveryForSeconds(RecoverySeconds, ctx.CurrentFrame, ctx.Dt);
+            else if (point.PeelGive > 0f)
+                ab.Condition.StampRecoveryForSeconds(
+                    RecoverySeconds + (1f - point.PeelGive) * MovementConfig.Current.PeelBreakoutSeconds,
+                    ctx.CurrentFrame, ctx.Dt);
         }
+
+        // A missed grab that turned to the ground and took nothing is still a missed grab:
+        // sweeping onto a block must not be a way out of the whiff.
+        if (vars.FromGrabMiss && !(point != null && (point.HarvestBlocks > 0 || point.PeelGive > 0f)))
+            ab.Condition.StampRecoveryForSeconds(FrameData.GrabAction.EndLag, ctx.CurrentFrame, ctx.Dt);
 
         // Spend the gesture either way, so the release frame can't also route a Click
         // or LongClick intent into a slash.
@@ -603,6 +643,11 @@ public class GrabAction : ActionState
     // collision is what stops a victim pulled into the floor — and stays held while
     // inside the grabber-centred box of half-size PlayerGrabHoldReach + CarrySlack.
     private const float CarrySlack        = PlayerCharacter.Radius * 3f;
+    // The holder is rooted (2026-12-21, Plans/PVP_IDEAS.md): no walking, jumping, dashing or
+    // turning while someone is held, and the victim is never carried closer than this ahead,
+    // so it can't be swung round behind and dropped. That, with ThrowVelocity's weak backward
+    // throw, is what makes standing between an opponent and the ledge worth something.
+    private const float HoldMinAhead      = FocusDist;
     // The latch box — the grab's REACH. A short-range grab: body contact plus a little,
     // shorter than a Slash 1 (whose tip sits 1.5 × ArcRadius ≈ 47 px out, so it tags a
     // body centred ~53 px away). The box spans x ∈ [+4.8, +31.2] px ahead of the
@@ -668,13 +713,16 @@ public class GrabAction : ActionState
     public override bool CheckPreConditions(EnvironmentContext ctx, PlayerAbilityState ab)
     {
         if (!ctx.Input.Shift || !ctx.Input.LeftClick) return false;
-        if (ctx.Controller.GetPrevious(1).LeftClick) return false;      // press-edge only
+        // The press edge, or a press the guard was left holding: after a parry a TAP is the
+        // counter, so the edge is refused below, and once the press outlives a tap it is a grab.
+        bool edge = !ctx.Controller.GetPrevious(1).LeftClick;
+        if (!edge && !(ctx.PreviousAction(0) is GuardAction && ctx.ShiftPressIsHold)) return false;
         if (ctx.Combat?.BlocksAttack == true) return false;             // not while stunned/grabbed
         if (ctx.Combat?.HitstunActive == true) return false;            // not while in hitstun
         if (ab.Condition.RecoveryActive) return false;
-        // A charged parry owns the Shift+LMB press: it is the counter (GuardRetaliate, which
-        // reads the Click a frame after the press edge), not a grab (2026-11-06).
-        if (ctx.Combat?.GuardCharged == true) return false;
+        // A charged parry owns a Shift+LMB press that may still be a tap: that is the counter
+        // (GuardRetaliate, which reads the Click on release), not a grab (2026-11-06).
+        if (edge && ctx.Combat?.GuardCharged == true) return false;
         // From-set: neutral/recovery, or over a live Guard (Shift is already down).
         if (ctx.RecoveryIndex() == null && ctx.PreviousAction(0) is not GuardAction) return false;
         // Yield the press to BlockGrabAction exactly when its own rule claims it: the
@@ -682,7 +730,9 @@ public class GrabAction : ActionState
         // NEARBY no longer steals a press aimed at terrain. Aim at open air and the grab
         // still fires and WHIFFS — which preserves the punish window (the unconditional
         // recovery in Exit is the whole punish, see the header).
-        return !BlockGrabAction.PressIsBlockGrab(ctx);
+        // A hold is only the block grab's when it was pressed on a block during the wait
+        // after a thrown clod.
+        return !BlockGrabAction.ClaimsPress(ctx, ab);
     }
 
     // The field's AABB, from its focus. One helper so the latch query and the published
@@ -736,8 +786,32 @@ public class GrabAction : ActionState
         // lasts while LMB stays down for FrameData.GrabAction.Active frames after startup.
         int start = FrameData.Frames(StartupSeconds, ctx.Dt);
         if (vars.GrabVictim.IsNone)
-            return vars.FrameInState < start + FrameData.Frames(LatchWindowSeconds, ctx.Dt);
+        {
+            bool open = vars.FrameInState < start + FrameData.Frames(LatchWindowSeconds, ctx.Dt);
+            // A misclick: pressed in open air, swept onto a block, and nobody for the grab to
+            // catch. It becomes the block grab the player meant - at once when no one is near,
+            // after the latch window has had its chance when someone is.
+            if (ctx.Input.Shift && ctx.Input.LeftClick && !BlockGrabAction.Waiting(ctx, ab)
+                && BlockGrabAction.PressIsBlockGrab(ctx) && (!open || !AnyoneNear(ctx)))
+            {
+                vars.GrabMissFrame = ctx.CurrentFrame;
+                return false;
+            }
+            return open;
+        }
         return ctx.Input.LeftClick && vars.FrameInState < start + FrameData.Frames(GrabHoldMaxSeconds, ctx.Dt);
+    }
+
+    // Somebody this grab could still catch before its latch window closes: a grabbable body
+    // within the latch box's furthest reach in any direction, plus what the two of us can
+    // close in the meantime.
+    private const float NearMargin = PlayerCharacter.Radius * 2f;
+    private static bool AnyoneNear(EnvironmentContext ctx)
+    {
+        var   me   = ctx.Body.Position;
+        float half = FocusDist + LatchHalfX + NearMargin;
+        return !PickVictim(ctx, new BoundingBox(me.X - half, me.Y - half, me.X + half, me.Y + half),
+                           EntityId.None).IsNone;
     }
 
     public override void Enter(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
@@ -746,6 +820,7 @@ public class GrabAction : ActionState
         ctx.Intents?.Consume(IntentType.PressEdge, ctx.CurrentFrame);
         vars.TimeInState  = 0f;
         vars.FrameInState = 0;
+        vars.GrabMissFrame = 0;
         vars.ChargeTime   = 0f;
         vars.IsGrounded   = ctx.GroundedForActions;
         vars.Facing       = ab.Facing == 0 ? 1 : ab.Facing;
@@ -755,8 +830,30 @@ public class GrabAction : ActionState
         vars.SwipeVel     = Vector2.Zero;
         vars.PrevCursor   = ctx.Input.MouseGesturePosition;
         vars.BallPos      = ctx.Body.Position;
-        if (ctx.Combat != null) ctx.Combat.GrabStrength = GrabStrengthMax;
+        if (ctx.Combat != null)
+        {
+            ctx.Combat.GrabStrength = GrabStrengthMax;
+            ctx.Combat.GuardCharged = false;   // a parry pays for one follow-up: this one, not a counter after the throw too
+        }
     }
+
+    // The throw a release at swipe velocity `swipe` makes: the swipe itself, except that its
+    // top speed falls from PlayerGrabMaxSpeed (straight up, straight down, anything forward)
+    // to PlayerGrabBackThrowSpeed straight backward. A backward throw swaps sides; it is
+    // not a ring-out. Public so a bot predicts the throw it will really get.
+    public static Vector2 ThrowVelocity(Vector2 swipe, int facing)
+    {
+        float speed = swipe.Length();
+        if (speed < 1e-3f) return swipe;
+        float back = -swipe.X * facing / speed;     // 0 = straight up/down .. 1 = straight back
+        if (back <= 0f) return swipe;
+        var cfg = MovementConfig.Current;
+        float cap = MathHelper.Lerp(cfg.PlayerGrabMaxSpeed, cfg.PlayerGrabBackThrowSpeed, back);
+        return speed > cap ? swipe * (cap / speed) : swipe;
+    }
+
+    // Holds someone: the facing they were caught on is kept (vars.Facing, stamped at the latch).
+    public override bool LocksFacingNow(in ActionVars vars) => !vars.GrabVictim.IsNone;
 
     private static Vector2 AimDir(EnvironmentContext ctx, PlayerAbilityState ab)
     {
@@ -799,15 +896,20 @@ public class GrabAction : ActionState
             vars.GrabVictim = PickVictim(ctx, RegionAround(focus), EntityId.None);
             vars.BallPos    = focus;
             if (vars.GrabVictim.IsNone) return;
+            vars.Facing = facing;
         }
+        if (ctx.Combat != null) ctx.Combat.HoldingVictim = true;
 
-        // Carry: the victim follows the cursor's rest position on the clod tracker. One
-        // victim, locked on the field; the box around the grabber is how far the hold
-        // reaches — a victim knocked out of it is free until it comes back in.
+        // Carry: the victim follows the cursor's rest position on the clod tracker, kept at
+        // least HoldMinAhead in front. One victim, locked on the field; the box around the
+        // grabber is how far the hold reaches — a victim knocked out of it is free until it
+        // comes back in.
+        var me     = ctx.Body.Position;
         var target = BlockGrabAction.HoldTarget(ctx, ab, cursor, cfg.PlayerGrabHoldReach);
+        if ((target.X - me.X) * vars.Facing < HoldMinAhead) target.X = me.X + vars.Facing * HoldMinAhead;
         vars.BallPos = target;
+        vars.GrabDir = Vector2.Normalize(target - me);   // the arms follow the victim, not a cursor behind
         float half = cfg.PlayerGrabHoldReach + CarrySlack;
-        var me = ctx.Body.Position;
         ctx.ForceFields?.Publish(new ForceField(
             new BoundingBox(me.X - half, me.Y - half, me.X + half, me.Y + half),
             target, 0f, cfg.PlayerGrabMaxAccel, ctx.Faction, ctx.SelfId,
@@ -815,9 +917,16 @@ public class GrabAction : ActionState
             trackSmoothTime: cfg.PlayerGrabSmoothTime, trackMaxSpeed: cfg.PlayerGrabMaxSpeed));
     }
 
-    // Heavy stance while grabbing — the grabber is committed.
+    // Heavy stance while reaching — the grabber is committed. Rooted once someone is held
+    // (jump and dash are gated by CombatState.HoldingVictim).
     public override void ApplyMovementModifiers(ref MovementModifiers m, in ActionVars vars)
     {
+        if (!vars.GrabVictim.IsNone)
+        {
+            m.MaxWalkSpeed *= 0f;
+            m.MaxAirSpeed  *= 0f;
+            return;
+        }
         m.MaxWalkSpeed *= 0.4f;
         m.WalkAccel    *= 0.5f;
         m.MaxAirSpeed  *= 0.6f;
@@ -841,10 +950,14 @@ public class GrabAction : ActionState
 
     public override void Exit(EnvironmentContext ctx, PlayerAbilityState ab, ref ActionVars vars)
     {
-        ab.Condition.StampRecoveryForSeconds(RecoverySeconds, ctx.CurrentFrame, ctx.Dt);
+        // Handed over to the block grab: the whiff lag is its to pay, if it takes nothing.
+        if (vars.GrabMissFrame != ctx.CurrentFrame || ctx.CurrentFrame == 0)
+            ab.Condition.StampRecoveryForSeconds(RecoverySeconds, ctx.CurrentFrame, ctx.Dt);
+        if (ctx.Combat != null) ctx.Combat.HoldingVictim = false;
 
-        // The throw: hand the victim off to a flying point at the swipe velocity, as
-        // BlockGrabAction releases its PullPointEntity. Not when the hold was broken —
+        // The throw: hand the victim off to a flying point at the swipe velocity (weakened
+        // backward — ThrowVelocity; a slam's own bounce is not), as BlockGrabAction releases
+        // its PullPointEntity. Not when the hold was broken —
         // struggled out (strength 0) or the grabber hit — and not on a whiff.
         bool broken = ctx.Combat?.HitstunActive == true
                    || (ctx.Combat != null && ctx.Combat.GrabStrength <= 0f);
@@ -852,7 +965,7 @@ public class GrabAction : ActionState
         {
             // A slam hand-off flies at the victim's own (bounced) velocity, so the chase
             // converges at once and the bounce is what they keep.
-            var handoff = vars.SwipeVel;
+            var handoff = ThrowVelocity(vars.SwipeVel, vars.Facing);
             if (vars.SlamReleased && ctx.Spawner.ResolveBody(vars.GrabVictim) is { } vb) handoff = vb.Velocity;
             ctx.Spawner.SpawnEntity(new GrabThrowEntity(vars.BallPos, handoff, vars.GrabVictim, ctx.Faction)
             {

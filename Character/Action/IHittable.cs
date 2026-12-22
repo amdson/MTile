@@ -28,9 +28,10 @@ public interface IHittable
     // This entity's attack was STOPPED by a player's guard (block or parry): the attacker's
     // half of the exchange — halt momentum into the shield, apply a fast-decay bounce along
     // the hit/shield deflection angle, lock jump/dash briefly without stunning or setting
-    // Helpless, and freeze for the same hitstop the blocker took. Creatures ignore it.
+    // Helpless, and freeze for the same hitstop the blocker took. `heavyHeld`: a finisher the
+    // shield was built to hold (Hitbox.GuardHolds) - least bounce, longest lock. Creatures ignore it.
     void OnGuardStopped(Vector2 incomingHitDir, Vector2 shieldNormal, float hitKnockbackDv,
-                        float hitstopSeconds, bool isParry) { }
+                        float hitstopSeconds, bool isParry, bool heavyHeld) { }
 
     // Stable value identity. The combat dedupe table (HitId → set of already-hit
     // targets) keys on this, and it's what snapshots record so the table survives a

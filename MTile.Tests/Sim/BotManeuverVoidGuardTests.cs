@@ -12,6 +12,19 @@ public class BotManeuverVoidGuardTests
     private static Simulation Island()
         => new(new GameConfig { SpawnSecondPlayer = true }, Stages.Get("island"));
 
+    // A slab of stone added to a stage: columns x0..x1 from row y0 down to y1.
+    private static void Slab(Simulation sim, int x0, int x1, int y0, int y1)
+    {
+        for (int x = x0; x <= x1; x++)
+            for (int y = y0; y <= y1; y++)
+                foreach (var c in sim.Chunks)
+                    if (c.ChunkPos.X == x / Chunk.Size && c.ChunkPos.Y == y / Chunk.Size)
+                    {
+                        c.Tiles[x % Chunk.Size, y % Chunk.Size].IsSolid = true;
+                        c.Tiles[x % Chunk.Size, y % Chunk.Size].Type    = TileType.Stone;
+                    }
+    }
+
     // Drives P2 with `want` every frame, optionally filtered by a VoidGuard; P1 is AFK.
     // Returns P2's void deaths.
     private static int Drive(Simulation sim, PlayerInput want, VoidGuard guard, int frames)
@@ -216,13 +229,15 @@ public class BotManeuverVoidGuardTests
     }
 
     [Fact]
-    public void RealIsland_RecoversOntoLowerSatelliteIslet_IgnoringUpperPerchShadow()
+    public void RecoversOntoALowerIslet_IgnoringThePerchAboveIt()
     {
-        // Real `island` stage: upper aerial perch sits at x=[120..131], y=28 directly above
-        // lower recovery islet x=[124..139], y=46. Knocked past the main rim near x=122, y=42,
+        // An upper perch at x=[120..131], y=28 directly above a lower islet at x=[124..139],
+        // y=46, both off the island's right rim. Knocked past that rim near x=122, y=42,
         // VoidGuard must recover onto the lower recovery islet instead of stalling under the perch.
         const float T = Chunk.TileSize;
         var sim = Island();
+        Slab(sim, 120, 131, 28, 32);
+        Slab(sim, 124, 139, 46, 52);
         for (int i = 0; i < 20; i++) sim.Step(default, default);
         var p2 = sim.SecondaryPlayers[0].Player;
         p2.Body.Position = new Vector2(121.5f * T, 42f * T);
@@ -231,7 +246,7 @@ public class BotManeuverVoidGuardTests
         var guard = new VoidGuard();
         Assert.Equal(0, Drive(sim, default, guard, 360));
         Assert.Equal(0, sim.PlayerDeaths);
-        Assert.True(p2.IsGrounded, "should recover onto the lower recovery islet on real `island`");
+        Assert.True(p2.IsGrounded, "should recover onto the lower islet");
         Assert.InRange(p2.Body.Position.X / T, 123f, 140f);
     }
 

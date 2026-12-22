@@ -54,6 +54,16 @@ public class GardenStageWorldTests(ITestOutputHelper output)
         Assert.InRange(s.SecondSpawn.Value.X / Chunk.TileSize, -half, half);
     }
 
+    // The rest of the open duel stages are checked in HighWindTests.
+    [Fact]
+    public void HighWind_StartsOverTheHighestHill()
+    {
+        var g = Gen("garden.json");
+        int half = g.Config.BoundaryHalfWidth, hilltop = int.MaxValue;
+        for (int x = -half + 1; x < half; x++) hilltop = Math.Min(hilltop, g.SurfaceY(x));
+        Assert.Equal((hilltop - HighWind.RowsUp) * (float)Chunk.TileSize, Stages.Get("garden").WindY.Value, 2);
+    }
+
     [Fact]
     public void Inside_IsDirtOverStone_LikeAdventure()
     {

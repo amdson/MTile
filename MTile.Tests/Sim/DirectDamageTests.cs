@@ -1,3 +1,4 @@
+using System.Linq;
 using System;
 using System.Collections.Generic;
 using Microsoft.Xna.Framework;
@@ -19,7 +20,7 @@ namespace MTile.Tests;
 //
 // What these tests pin is the SHAPE of that model, not its tuning numbers: damage
 // equals the hitbox's Damage, knockback is independent of how hurt you already are,
-// regen can't out-heal a fight, and the stab is the launcher.
+// a heal pays only when it is finished, and the stab is the launcher.
 public class DirectDamageTests(ITestOutputHelper output)
 {
     private const float Dt = 1f / 60f;
@@ -75,47 +76,103 @@ public class DirectDamageTests(ITestOutputHelper output)
         Assert.Equal(fresh.Body.Velocity.X, battered.Body.Velocity.X, 3);
     }
 
-    // Regen is a slow out-of-combat trickle behind a delay, not a pool that undoes the
-    // fight. Both halves matter: at the old 0.8/s it erased a slash inside a second,
-    // which would have handed the damage model straight back its irrelevance.
-    [Fact]
-    public void Regen_WaitsOutTheDelay_ThenTricklesBack()
+    // The heal (AbsorbAction): hurt, crouched on Down and still. Nothing is paid and no block is
+    // touched until the ring is full. Every number comes from MovementConfig, never from here.
+    private sealed class HealRig
     {
-        var p  = new PlayerCharacter(new Vector2(40f, 20f));
-        var hb = new Hurtbox(p.Body.Bounds, Faction.Player1, p.Id);
-        var terrain = FlatGround();
-        var bodies  = new List<PhysicsBody> { p.Body };
-        var ctrl    = new Controller();
-        var hbx = new HitboxWorld(); var hux = new HurtboxWorld();
+        public readonly PlayerCharacter P = new(new Vector2(150f, 20f));
+        private readonly ChunkMap _terrain;
+        private readonly Controller _ctrl = new();
+        private readonly HitboxWorld _hbx = new();
+        private readonly HurtboxWorld _hux = new();
+        private readonly int _solid;
 
-        void Idle(int frames)
+        public HealRig(int floorRows)
+        {
+            _terrain = SimTerrain.FromAscii(string.Concat(Enumerable.Repeat(new string('O', 28) + "\n", 3))
+                + string.Join("\n", Enumerable.Repeat(new string('X', 28), floorRows)), originTileX: 0, originTileY: 0);
+            _solid = Solid();
+            Run(30, down: false);       // settle onto the floor first
+            Hit(); Hit(); Hit(); Hit();
+            Run(60, down: false);       // and out of the hitstun
+        }
+
+        public static int WindUp => SimFrames.FromSeconds(MovementConfig.Current.AbsorbSeconds, Dt);
+        public int  Eaten => _solid - Solid();
+        public void Hit() => P.OnHit(MakeHit(P.Body, Vector2.Zero), new Hurtbox(P.Body.Bounds, Faction.Player1, P.Id));
+        public void Run(int frames, bool down)
         {
             for (int f = 0; f < frames; f++)
             {
-                ctrl.InjectInput(default);
-                terrain.TickSprouts(Dt);
-                p.Update(ctrl, terrain, hbx, hux, Dt);
-                PhysicsWorld.StepSwept(bodies, terrain, Dt, Gravity);
+                _ctrl.InjectInput(new PlayerInput { Down = down });
+                _terrain.TickSprouts(Dt);
+                P.Update(_ctrl, _terrain, _hbx, _hux, Dt);
+                PhysicsWorld.StepSwept(new List<PhysicsBody> { P.Body }, _terrain, Dt, Gravity);
             }
         }
+        private int Solid()
+        {
+            int n = 0;
+            for (int x = 0; x < 28; x++) for (int y = 0; y < 16; y++) if (_terrain.GetCellState(x, y) == TileState.Solid) n++;
+            return n;
+        }
+    }
 
-        Idle(20);                                     // settle onto the floor first
-        p.OnHit(MakeHit(p.Body, Vector2.Zero), hb);
-        float hurt = p.Health;
+    [Fact]
+    public void Heal_PaysAndEatsTheBlocks_OnlyWhenTheRingIsFull_OncePerPress()
+    {
+        var r = new HealRig(floorRows: 8);
+        float hurt = r.P.Health;
 
-        Idle(120);                                    // 2 s at 60 Hz — inside the 3 s delay
-        Assert.Equal(hurt, p.Health, 3);
+        r.Run(HealRig.WindUp * 3 / 4, down: true);
+        output.WriteLine($"3/4: {r.P.CurrentActionName} hp {r.P.Health} showing {r.P.PendingHealth} eaten {r.Eaten} lit {AbsorbAction.TakenCount(r.P.CurrentActionVars)}");
+        Assert.Equal(hurt, r.P.Health);
+        Assert.Equal(0, r.Eaten);
+        Assert.True(r.P.PendingHealth > hurt);
 
-        Idle(180);                                    // 3 s more at 60 Hz ⇒ 2 s of actual regen
-        output.WriteLine($"hurt at {hurt}, after 5 s idle {p.Health} (max {p.MaxHealth})");
-        Assert.True(p.Health > hurt, "HP should trickle back once the delay has passed.");
-        Assert.True(p.Health < hurt + HitDamage,
-            "…but two seconds of regen must not buy back a whole slash.");
-        Assert.True(p.Health <= p.MaxHealth + 1e-4f, "HP must not overshoot MaxHealth.");
+        r.Run(HealRig.WindUp / 2, down: true);
+        output.WriteLine($"done: hp {r.P.Health} eaten {r.Eaten}");
+        Assert.Equal(hurt + MovementConfig.Current.AbsorbHeal, r.P.Health, 3);
+        int eaten = r.Eaten;
+        Assert.True(eaten > 0);
+
+        r.Run(HealRig.WindUp * 2, down: true);      // still holding: that press is spent
+        Assert.Equal(eaten, r.Eaten);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Heal_BrokenOffEarly_PaysAndEatsNothing(bool hit)
+    {
+        var r = new HealRig(floorRows: 8);
+        r.Run(HealRig.WindUp * 3 / 4, down: true);
+        if (hit) r.Hit();
+        float hp = r.P.Health;
+        r.Run(HealRig.WindUp / 2, down: hit);       // hit: keeps holding, and has to start over
+        Assert.Equal(hp, r.P.Health);
+        Assert.Equal(0, r.Eaten);
+        Assert.True(r.P.PendingHealth < hp + 0.75f * MovementConfig.Current.AbsorbHeal, "the built-up part should be gone");
+    }
+
+    [Fact]
+    public void Heal_WithTooFewBlocksInReach_DoesNothing()
+    {
+        var r = new HealRig(floorRows: 1);
+        MovementConfig.Current.AbsorbDirtBlocks *= 4f;
+        try
+        {
+            float hp = r.P.Health;
+            r.Run(HealRig.WindUp * 2, down: true);
+            Assert.True(r.P.CurrentActionVars.AbsorbStarved);
+            Assert.Equal(hp, r.P.Health);
+            Assert.Equal(0, r.Eaten);
+        }
+        finally { MovementConfig.Current.AbsorbDirtBlocks /= 4f; }
     }
 
     // A KO ends the life: full HP, a cleared tally, and — easy to miss — a cleared
-    // regen delay, or the fatal hit would lock the fresh spawn out of regen.
+    // heal clock, or the fatal hit would carry into the fresh life.
     [Fact]
     public void Respawn_ClearsTheTally_AndRefills()
     {

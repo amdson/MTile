@@ -570,3 +570,19 @@ outcome (mash-guard parry is a legal read; grab answers the hold) stays; the bea
   before S1 still blocks S1/S2 for chip (10px apart per block) and leaks S3. Jump remains the S1 -> S2 escape.
 - Bots: GuardManeuver gates its hitstun refusal on the hitstun left at the RAISE (after WaitFor), not now - the +4f on
   S1 had pushed its read late. PulseGuard tests green. Combat group: no new reds vs the pre-pass list.
+
+## 2026-12-21 - clod throws
+- Todo line: a grab pressed in open air whose cursor is then swept onto a block becomes a block grab (GrabAction.CheckConditions
+  hands the press over through ActionVars.GrabMissFrame). At once when nobody grabbable is near; when someone is, only after the
+  12f latch window has missed. If the block grab then takes nothing it owes the missed grab's end-lag, so sweeping onto a block
+  is not a way out of a whiff.
+- The throw answers the yank: PeelBreakoutSeconds 0.167 -> 0.033. A pull past PeelSpringMax (16.2 -> 25) holds at that force
+  instead of snapping; PeelWeightStone 3 -> 2.2. Flat dirt leaves 4-5f after the yank starts, flat stone 7-8f (was never).
+- The limit moved after the throw: GrabRepeatSeconds 0.5 before the next block grab, ended early if the clod hits somebody
+  (not if a shield stops it). A press held through the wait starts the grab when it ends.
+
+## 2026-12-21 - high wind, and no side islands
+- World/HighWind.cs: from 25 rows over the ground of the open duel stages (island, fractured_island, duel_plain, garden) a
+  gale pushes players toward the middle at once, hurts after 1 s, is at its worst after 5 s and eats the blocks on its
+  windward side. Blocks are cover until eaten; a shield is not. duel_hall has a roof, so none there.
+- The island stage's four satellite islands are gone.

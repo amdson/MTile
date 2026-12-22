@@ -94,6 +94,11 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
     // goes through the ordinary KO -> respawn path. +infinity = the stage has no void.
     // Set at construction from the stage; never changes mid-match, so not snapshotted.
     public float VoidY { get; private set; } = float.PositiveInfinity;
+    // The high wind (Stage.WindY, World/HighWind.cs): the line it starts at, and the middle
+    // it blows toward - halfway between the two starts. -infinity = none. As VoidY: fixed at
+    // construction, so not snapshotted.
+    public float WindY    { get; private set; } = float.NegativeInfinity;
+    public float WindMidX { get; private set; }
     // Where dead players come back. Starts at the stage's PlayerSpawn; a stage may move
     // it (a checkpoint). Snapshotted, so a stage ticker that moves it rolls back cleanly.
     private const float CoopRespawnOffsetX = 24f;
@@ -576,6 +581,8 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         Versus = stage.Versus && !stage.Coop;
         _combat.Coop = Coop;
         VoidY = stage.VoidY ?? float.PositiveInfinity;
+        WindY = stage.WindY ?? float.NegativeInfinity;
+        WindMidX = (stage.PlayerSpawn.X + (stage.SecondSpawn ?? stage.PlayerSpawn).X) * 0.5f;
         _playerSpawn = ResolveEndlessSpawn(stage.PlayerSpawn);
 
         MarkWorldStores();
@@ -795,6 +802,13 @@ public sealed class Simulation : IEntitySpawner, IChunkProvider, ITargetSource
         _entityScratch.Clear();
         foreach (var r in _world.Query<EntityRef>()) _entityScratch.Add(r.Component1.Obj);
         foreach (var e in _entityScratch) e.Update(dt, _player, _hitboxes, this);
+
+        // The high wind: its push joins the frame's forces, its gusts land with the hits.
+        if (!float.IsNegativeInfinity(WindY))
+        {
+            HighWind.Apply(_player, _chunks, WindY, WindMidX, _frame);
+            foreach (var (p, _) in _secondaryPlayers) HighWind.Apply(p, _chunks, WindY, WindMidX, _frame);
+        }
 
         _combat.Apply(_chunks, _hitboxes, _hurtboxes, _resolveHittable);
 

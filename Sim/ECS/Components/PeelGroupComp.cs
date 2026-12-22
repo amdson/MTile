@@ -38,6 +38,7 @@ public struct PeelGroupComp
 {
     public PeelMemberBuffer Members;
     public int   Count;
-    public float Strain;    // spring load / snap cap, 0..1 — sim-written, read by the overlay draw
-    public bool  Snapped;   // spring exceeded its cap: the attempt is dead
+    public float Strain;    // spring load / hardest pull, 0..1 — sim-written, read by the overlay draw
+    public float Give;      // 0..1 — how far the out-pulled group has slid toward break-out (PeelBreakoutSeconds)
+    public float PeakSwipe; // fastest cursor speed seen while Give > 0; floors the auto-throw speed
 }

@@ -46,6 +46,9 @@ public static class LatticeTracker
         var body = ctx.Body;
         float dt = ctx.Dt;
         if (s == null || dt <= 0f) return;
+        // Rooted (a held grab victim, a doorway): a held direction is no intent, so the body
+        // brakes as it does with no key held. Planning at speed 0 kept whatever speed it had.
+        if (ctx.Modifiers.MaxWalkSpeed <= 0f) dir = 0;
         int H = Math.Min(PathTracker.Horizon, BallisticPredictor.MaxHorizon);
 
         // ── The body's situation (masks and caps are frozen from it) ─────

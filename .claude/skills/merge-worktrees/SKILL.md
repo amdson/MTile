@@ -116,7 +116,7 @@ git merge --abort && git status --porcelain    # must print nothing
 
 #### 5. Sanity check the batch
 
-Once the clean merges are in, run the sweep (~18 s — it already excludes the slow outliers):
+Once the clean merges are in, run the sweep (about 10 minutes; it already excludes the slow outliers):
 
 ```bash
 scripts/test-group.py full

@@ -1,6 +1,6 @@
 ---
 name: campaign
-description: Multi-hour autonomous implementation of a written plan. Fable supervises, delegating parcels to 0+ Opus subagents and verifying their work, committing per milestone, self-pacing with wakeups until the plan is done or blocked.
+description: Multi-hour autonomous implementation of a written plan. The session model supervises, delegating parcels to 0+ Opus subagents and verifying their work, committing per milestone, self-pacing with wakeups until the plan is done or blocked.
 ---
 
 # Campaign: plan-driven autonomous implementation
@@ -103,6 +103,7 @@ plan file before trusting your memory of progress.
 ## Environment assumptions
 
 - Permissions must not stall the run: the project allows `dotnet *`; runs
-  should use acceptEdits (or auto) mode. If a permission prompt is possible
-  for a planned operation, restructure to avoid it rather than risk hanging.
+  should use acceptEdits (or auto) mode. If an operation would need the
+  user's approval, don't look for a way around the prompt: mark the item `[?]`,
+  log what needs approving, and move to independent work.
 - On the GCP box: bash, not PowerShell; push early and often.

@@ -292,6 +292,7 @@ public struct PlayerData
     public int   LastCrushFrame;
     public int   LastWavePinFrame;   // wall-pin crush re-bill cooldown (PlayerCharacter)
     public int   LastLavaFrame;      // lava burn tick cooldown (PlayerCharacter)
+    public int   WindFrames;         // time spent in the high wind (HighWind)
     // Last frame ANY HP was lost (hit or crush) — anchors the out-of-combat regen
     // delay, so it has to survive a rollback like LastCrushFrame does.
     public int   LastDamageFrame;

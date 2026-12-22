@@ -26,6 +26,14 @@ public class ConditionState
     // via EnvironmentContext.RecoveryIndex(). (The old GuardWindow flag is gone —
     // guard's late-recovery entry is its MaxEntrySeconds index gate now.)
     public bool RecoveryActive;  public int RecoveryExpireFrame;
+    // Until this frame a parried attacker's combo is dropped: the next step may not skip the
+    // countdown (ActionState.EntryOk). A plain frame, no flag, like ComboGapExpireFrame.
+    public int ParriedExpireFrame;
+    // No new block grab before this frame: the wait after a thrown clod
+    // (MovementConfig.GrabRepeatSeconds). A plain frame, no flag, like the two above.
+    // ThrownClodHitId is the clod it was started by, whose landed hit ends it early.
+    public int BlockGrabReadyFrame;
+    public int ThrownClodHitId;
 
     public void Tick(int currentFrame)
     {
@@ -54,6 +62,27 @@ public class ConditionState
         RecoveryActive = true;
     }
 
+    // This player's attack was perfectly parried (PlayerCharacter.OnGuardStopped).
+    public void StampParried(int durationFrames, int currentFrame)
+    {
+        StampRecovery(durationFrames, currentFrame);
+        ParriedExpireFrame = System.Math.Max(ParriedExpireFrame, currentFrame + durationFrames);
+    }
+
+    // A clod left this player's hand (PlayerCharacter.OnClodThrown).
+    public void StampClodThrown(int hitId, int waitFrames, int currentFrame)
+    {
+        BlockGrabReadyFrame = currentFrame + waitFrames;
+        ThrownClodHitId     = hitId;
+    }
+
+    // ...and it hit somebody: the next one may start at once.
+    public void EndClodWait(int currentFrame)
+    {
+        BlockGrabReadyFrame = System.Math.Min(BlockGrabReadyFrame, currentFrame);
+        ThrownClodHitId     = 0;
+    }
+
     public void StampRecoveryForSeconds(float seconds, int currentFrame, float dt)
         => StampRecovery(SimFrames.FromSeconds(seconds, dt), currentFrame);
 
@@ -68,6 +97,8 @@ public class ConditionState
         if (AirSlash2Ready) AirSlash2ExpireFrame += frames;
         if (RecoveryActive) RecoveryExpireFrame  += frames;
         ComboGapExpireFrame += frames;
+        ParriedExpireFrame  += frames;
+        BlockGrabReadyFrame += frames;
     }
 
     // Seconds-authored variant — durations are tuned in real time and converted at
@@ -91,6 +122,8 @@ public class ConditionState
         Slash3Ready = o.Slash3Ready; Slash3ExpireFrame = o.Slash3ExpireFrame;
         AirSlash2Ready = o.AirSlash2Ready; AirSlash2ExpireFrame = o.AirSlash2ExpireFrame;
         ComboGapExpireFrame = o.ComboGapExpireFrame;
+        ParriedExpireFrame = o.ParriedExpireFrame;
+        BlockGrabReadyFrame = o.BlockGrabReadyFrame; ThrownClodHitId = o.ThrownClodHitId;
         RecoveryActive = o.RecoveryActive; RecoveryExpireFrame = o.RecoveryExpireFrame;
     }
 }

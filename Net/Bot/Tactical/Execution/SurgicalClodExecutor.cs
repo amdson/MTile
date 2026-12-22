@@ -43,7 +43,7 @@ public sealed class SurgicalClodExecutor : IExecutor
         if (!v.Grounded) return false;
         var c = v.Self.Combat;
         if (c.BlocksAttack || c.HitstopActive || c.HitstunActive || c.StunActive || c.GrabbedActive) return false;
-        if (c.GuardCharged) return false;
+        if (c.GuardCharged || !ApexSense.CanBlockGrab(v)) return false;
         if (!ApexSense.CanAttack(v, early: 0) && v.Self.CurrentActionName != nameof(GuardAction)) return false;
         if (!ctx.Scheduler.CanStartGrabChord(v.Frame)) return false;
 

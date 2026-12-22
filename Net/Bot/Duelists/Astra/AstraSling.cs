@@ -15,6 +15,7 @@ internal sealed class AstraSling
 
     public bool Start(BotView v, ApexSense eyes, ref PlayerInput input)
     {
+        if (!ApexSense.CanBlockGrab(v)) return false;
         int d = v.Toward;
         var me = BotView.Cell(v.Me);
         for (int k = 5; k >= 2; --k)
@@ -48,7 +49,7 @@ internal sealed class AstraSling
             float slope = MathF.Max(0.3f, g > 0 ? (s2 - MathF.Sqrt(disc)) / (g * run) : -delta.Y / run);
             var dir = Vector2.Normalize(new Vector2(d, -slope));
             if (v.Solid(origin + dir * 36) || v.Solid(origin + dir * 64)) continue;
-            // One firm swipe just inside the shipped spring snap length.
+            // One firm swipe.
             _pull = origin + dir * 65;
             _age = 0;
             Pulled = false;

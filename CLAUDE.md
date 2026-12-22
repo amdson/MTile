@@ -45,28 +45,30 @@ dotnet run --project MTile.Desktop          # launches the game window
 scripts/test-group.py combat                # one group, ~2 s
 scripts/test-group.py combat animation      # several groups
 scripts/test-group.py list                  # what the groups contain
-scripts/test-group.py full                  # the periodic sweep, ~10 min (was ~18 s)
+scripts/test-group.py full                  # the periodic sweep, ~10 min
 dotnet test MTile.Tests/MTile.Tests.csproj --filter "FullyQualifiedName~SnapshotRoundTrip"   # single class/test
 dotnet watch test --project MTile.Tests/MTile.Tests.csproj   # re-run on change
 ```
 
 ## Which tests to run
 
-The suite is ~1,970 tests across ~280 test files (measured 2026-11-14; the per-group sizes in the table below predate that growth, so read them as relative). **Default to the group(s) your change touches**
+The full sweep takes about 10 minutes. **Default to the group(s) your change touches**
 (`scripts/test-group.py <group>`) — that is seconds to a minute, and a spot change to one subsystem cannot
 break the others. Reach for `full` at the END of a piece of work, before committing, or when a
 change is genuinely cross-cutting (a shared base class, `Hitbox`/`HitResolver`, the ECS, a config
 loader). Do not run the whole suite after every edit.
 
-| Group | Run it when you touched | ≈ |
-|---|---|---|
-| `combat` | `Character/Action/`, `Character/Input/`, `Entities/`, `World/Hitbox.cs`, `World/CombatSystem.cs`, `Physics/HitResolver.cs`, `Presentation/` | 2 s / 238 |
-| `movement` | `Character/Movement/`, `Character/Sensing/` | 3 s / 177 |
-| `corrector` | `Character/Corrector/` (incl. the lattice + fold engines) | 9 s / 130 |
-| `terrain` | `World/` tiles + chunks, the block build/paint/burst/peel actions | 2 s / 151 |
-| `physics` | `Physics/` | 1 s / 20 |
-| `animation` | `Animation/`, `Skeletons/`, `SkeletonStates/`, `Drawing/` rig code | 1 s / 91 |
-| `simcore` | `Simulation.cs`, `Sim/`, `Net/`, `configs/`, `Stage.cs` | 4 s / 69 |
+| Group | Run it when you touched |
+|---|---|
+| `combat` | `Character/Action/`, `Character/Input/`, `Entities/`, `World/Hitbox.cs`, `World/CombatSystem.cs`, `Physics/HitResolver.cs`, `Presentation/` |
+| `movement` | `Character/Movement/`, `Character/Sensing/` |
+| `corrector` | `Character/Corrector/` (incl. the lattice + fold engines) |
+| `terrain` | `World/` tiles + chunks, the block build/paint/burst/peel actions |
+| `physics` | `Physics/` |
+| `animation` | `Animation/`, `Skeletons/`, `SkeletonStates/`, `Drawing/` rig code |
+| `simcore` | `Simulation.cs`, `Sim/`, `Net/`, `configs/`, `Stage.cs` |
+| `bot` | `Net/Bot/` |
+| `sweep` | `MTile.Tests/Sweep/` (bug-sweep repros, red until their bug is fixed) |
 
 Groups overlap on purpose. A term is matched as a substring of the test's fully-qualified name
 (`FullyQualifiedName~term`), so it hits the class name wherever the class lives (`GrabTests` is in
@@ -88,7 +90,8 @@ Task-specific workflows live in skills under `.claude/skills/`, loaded on demand
 `MTILE_SHOT` on the demo tools, freeze-frame scenario configs, the `--strip` exporter).
 
 **Never plain-`dotnet publish` the web build** — it ships the 2.7 fps interpreted build instead of
-the ~40 fps AOT one. Always `pwsh scripts/publish-web.ps1`. Details: `/web-publish`.
+the ~40 fps AOT one. Always use your platform's publish script (`scripts/publish-web.sh` on
+macOS/Linux, `scripts/publish-web.ps1` on Windows). Details: `/web-publish`.
 
 **Don't hand-edit** the `GENERATED SOUNDS` region of `Content/Content.mgcb` or
 `Audio/SoundManifest.g.cs` — `scripts/sync-sounds.ps1` regenerates both. Adding a clip:
@@ -100,7 +103,7 @@ conversion, headless build VM).
 Quickest correctness check while iterating on game logic: `dotnet build MTile.Core.csproj`.
 
 Parallelization is disabled assembly-wide on purpose (`MTile.Tests/TestAssemblySetup.cs`) — sim tests
-mutate `MovementConfig.Current`, so classes race. 22 of 103 test files touch process-wide statics.
+mutate `MovementConfig.Current`, so classes race. Many test files touch process-wide statics.
 Don't re-enable it without moving those into a shared `[Collection]` first.
 
 **Adding an `ActionState` subclass requires an authored clip** whose `Type` equals the class name, or
@@ -114,12 +117,13 @@ Content (`.xnb`) is built from `Content/Content.mgcb` by `MonoGame.Content.Build
 
 ## Config & assets at runtime
 
-All five runtime configs live in **`configs/`**:
+The runtime configs live in **`configs/`**:
 
 - `configs/movement_config.json` — movement tuning, **hot-reloaded** via `FileSystemWatcher` (gated by `GameConfig.HotReloadMovementConfig`, and forced off whenever `Game1` has a `NetSetup`). Edit while the game runs to retune.
 - `configs/game_config.json` — match/stage config (`GameConfig`).
 - `configs/anim_solver_config.json` — animation-solver weights/limits. Render-only, so hot-reload is always safe (no multiplayer gate).
 - `configs/impact_profiles.json`, `configs/material_strengths.json` — per-body impact tuning and per-tile-type strength/build cost. Loaded once at boot: both are sim-affecting, so a mid-match reload would desync rollback peers.
+- `configs/fighter_costs.json` — the fighter cost table (`FighterCosts`), loaded at boot.
 - `Levels/*.json` — terrain: chunk-position → ASCII-file map + Perlin params, loaded by `TerrainLoader`.
 
 Each host copies `configs/` into its own output, **at the same sub-path** (Desktop: `configs/` beside the binary; Web: `wwwroot/configs/`). That match is load-bearing rather than cosmetic: every config is loaded by one string that resolves CWD-relative first — so launching from the repo root reads the file you actually edit, which is what makes hot-reload work — and falls back to title-relative, which reads the host copy. Move the source without updating a host's copy rule and it still compiles; the game just boots with silently-defaulted tuning, because every loader no-ops on a missing file. `MTile.Tests/ConfigLayoutTests.cs` guards the pairing.
@@ -146,15 +150,15 @@ Note that `Plans/ROLLBACK_ROADMAP.md`'s checklist is **stale** — several unche
 
 ## Where the live work is
 
-**[BACKLOG.md](BACKLOG.md) is the single list of outstanding work** — movement, animation, combat, engineering debt, and the deliberately-skipped tests, each with a verified status and file evidence. It replaced the old scattered `todo.txt` / `anim_todo.txt` / `movement_todo.md` files; add new items there.
+**[BACKLOG.md](BACKLOG.md) is the tracked list of outstanding work** — movement, animation, combat, engineering debt, and the deliberately-skipped tests, each with a verified status and file evidence. `todo.txt`, `todo_movement.txt` and `todo_stages.txt` also hold live items; add new ones to BACKLOG.md.
 
-- **The corrector** (`Character/Corrector/LatticePathPlanner.cs`, `LatticeTracker.cs`, `PathTracker.cs`, `CorrectorChannels.cs`, `CorrectionSolver.cs`, …) — free-state locomotion is solver-driven on ONE fold engine, the lattice (the `qp`/`ref`/`lm` engines and the `FoldEngine` knob were removed 2026-11-09), and this is the actively-tuned area. `BallisticPredictor` + `ManeuverCorrector` survive as the climb family's trigger probe (`ManeuverCorrector.Apply` is dead; only `Run` is called), plus `BallisticPredictor`'s reach constants, which `EnvironmentContext.Support` and the lattice planner still read. Ablation knobs: `CorrectorClimbEnabled`, `FoldRedirectEnabled` (both code defaults in `MovementConfig`; neither is in the JSON, so add the key to toggle one). A refactor toward environment → resources → states is planned in `Plans/MOVEMENT_RESOURCE_MODEL.md` (goals in `todo_movement.txt`).
+- **The corrector** (`Character/Corrector/LatticePathPlanner.cs`, `LatticeTracker.cs`, `PathTracker.cs`, `CorrectorChannels.cs`, `CorrectionSolver.cs`, …) — free-state locomotion is solver-driven on ONE fold engine, the lattice (the `qp`/`ref`/`lm` engines and the `FoldEngine` knob were removed 2026-11-09), and this is the actively-tuned area. The climb family checks feasibility with the same clip-or-lattice planner it executes; `ManeuverCorrector` has no callers. `BallisticPredictor` survives for the climb family's launch-speed math and captured arc, and for its reach and horizon constants, which `EnvironmentContext.Support`, the trackers and the lattice planner still read. Ablation knobs: `CorrectorClimbEnabled`, `FoldRedirectEnabled` (both in `configs/movement_config.json`). The refactor toward environment → resources → states is built; design and build log in `Plans/MOVEMENT_RESOURCE_MODEL.md` (goals in `todo_movement.txt`).
 - **The animation solver** (`Animation/`) — vertical cadence/constraints shipped; horizontal `d.x`/ComOffset, joint limits, and local-SDF non-penetration are still open (`Plans/ANIMATION_SOLVER_PLAN.md` §11.6 Phase 4).
-- **Clip annotations** (points / elements / contacts / curves, and the `MTile.Demo` editor that authors them) — **read [Plans/ANIMATION_ANNOTATIONS.md](Plans/ANIMATION_ANNOTATIONS.md) first.** It covers the data model, how `ContactSource` becomes a solver row, the invariants that bite (a shared-static default curve, a resolver that throws in the solve path but must not in draw paths, loop-seam spans), and the clip-content reds in BACKLOG §5.0. That section was written when the clip library was blank stubs; as of 2026-11-14 it is re-authored (64 clips per rig, 61 with real multi-key poses), so check the current red list instead of assuming ~96.
-- **Browser PvP** — works end to end (WebRTC + Firestore room codes, deployed to GitHub Pages). What's left before strangers can play: TURN (STUN-only today, so symmetric NAT/CGNAT fails), desync/disconnect handling, and a Firestore-path smoke test. `Plans/INTERNET_READY_PLAN.md`.
+- **Clip annotations** (points / elements / contacts / curves, and the `MTile.Demo` editor that authors them) — **read [Plans/ANIMATION_ANNOTATIONS.md](Plans/ANIMATION_ANNOTATIONS.md) first.** It covers the data model, how `ContactSource` becomes a solver row, the invariants that bite (a shared-static default curve, a resolver that throws in the solve path but must not in draw paths, loop-seam spans), and the clip-content reds in BACKLOG §5.0. That section still describes the clip library as blank stubs; the clips have since been re-authored, so check which clip tests are red now instead of using its counts.
+- **Browser PvP** — works end to end (WebRTC + Firestore room codes, deployed to GitHub Pages). What's left before strangers can play: TURN (STUN-only by default, so symmetric NAT/CGNAT fails). Desyncs and disconnects are shown to the players, but a match can't resync or reconnect. The Firestore-path smokes are `MTile.Web/smoke/rooms.py` and `quick_match.py`, run against local emulators. `Plans/INTERNET_READY_PLAN.md`.
 - **Terrain building** — the paint/place/burst/peel + mass-economy rework replaced the old eruption planners. Actively evolving.
 - **Plants** (`Entities/Plants/`, `World/ThornPatches.cs`, `World/BlockEaterInfection.cs`) — owned, growable threats planted from a seed bar. `F` (`PlayerInput.F`, now read in `PlayerCharacter.Update`) swaps the number row between the block bar and the seed bar; plain RMB then plants through `SeedPlanting.TryPlant`. The `garden` stage (adventure terrain walled with `Hardened`) is the duel arena; `plant_show*` are debug stages, not in the lobby. Overview section "Plants"; design in `Plans/PLANT_SEEDS_PLAN.md`; open items BACKLOG 3.19. Plant tests match the `Sim.Plant` / `Tests.Plant` terms in `scripts/test-group.py` (they run in the combat, terrain and simcore groups); name new plant test classes `Plant*`.
-- Known gaps worth not rediscovering: 7 tests are deliberately `Skip`ped with reasons; `Game1.cs` render/HUD extraction is half-done.
+- Known gaps worth not rediscovering: some tests are deliberately `Skip`ped, each with its reason; `Game1.cs` render/HUD extraction is half-done.
 
 `MTile.Tests/Sim/` (`SimRunner`, `SimTerrain`, `InputScript`, `SimReport`) is the headless analogue of the sim — scenario tests with ascii terrain + scripted input, following the same phase ordering as `Simulation.Step` but only a partial mirror of it (`Run` has no entities or combat; `RunMulti` skips terrain streaming, tickers, respawn, spikes, crystals and charged blasts — `Sim/MAP.md`). Use it for deterministic gameplay tests; build a real `Simulation` when the test needs the whole loop.
 
@@ -164,7 +168,7 @@ Note that `Plans/ROLLBACK_ROADMAP.md`'s checklist is **stale** — several unche
 - **Forces are accelerations** — `PhysicsBody` has no mass (`Velocity += AppliedForce * dt`); mass appears only in `ImpactDamage`/`Entity` knockback.
 - **Movement must not read action state.** Actions may read movement; the only channels the other way are `MovementModifiers` (multiplicative scalars on baseline config) and `Body.AppliedForce`.
 - **State priorities**: `Character/Movement/MovementPriorities.cs` is the single source of truth — read it rather than trusting a band summary. Preemption compares the **candidate's Passive** to the **current state's Active**; getting that backwards is how the climb family sat at an unbeatable 46/46 for a while.
-- **Combat is direct HP damage** (changed 2026-08-30 from a Smash-style escalation percent). `MaxHealth` 5; a hit takes `Hitbox.BodyDamage` straight off — tiered since 2026-11-05: pokes 0.20–0.30 (S1/S2/DashSlash), mids 0.35–0.50, finishers 0.60, heavies 0.6–0.9 (+ sweet spots); every attack's startup/active/tails live in `FrameData` atop `Character/Action/ActionStates.cs`. `Hitbox.Damage` is the TILE number and `BodyDamage` defaults to it — they differ only for attacks that must carve stone to work (Zeus's beams, the rail bolt). Crush impact into terrain is a second HP channel, not the only one. Knockback is a flat property of the attack; the heavies (Stab, AirWhipKick, AirHammer, GroundSlash3) launch (`Hitbox.LaunchDecay`); stab/kick/hammer are safe on hit through authored hitstun, S3 is a few frames minus but launches its victim out of reach. A held guard blocks pokes and mids (≤ 0.5 body damage) with chip; heavies and grabs beat it; the 7f perfect-window parry arms the counter. Hitstun / launched / stun are three separate `CombatState` flags — stun is declared per hitbox (`StunSeconds`), never inferred from knockback — and hitstop is frame-neutral.
+- **Combat is direct HP damage** (changed 2026-08-30 from a Smash-style escalation percent). `MaxHealth` 4; there is no regen: the only heal is `AbsorbAction` (2026-12-22, a draft being playtested) — hurt, crouched on Down and still, a ring takes nearby blocks nearest first and after ~2 s tears them all out at once for 1.5 HP; anything that ends it early pays nothing and leaves the blocks alone (`MovementConfig.Absorb*`; `PlayerCharacter.PendingHealth` is display only and protects from nothing); a hit takes `Hitbox.BodyDamage` straight off — tiered since 2026-11-05: pokes 0.20–0.30 (S1/S2/DashSlash), mids 0.35–0.50, finishers 0.60, heavies 0.6–1.3 (+ sweet spots, charge); every attack's startup/active/tails live in `FrameData` (`Character/Action/FrameData.cs`). `Hitbox.Damage` is the TILE number and `BodyDamage` defaults to it — they differ only for attacks that must carve stone to work (Zeus's beams, the rail bolt). Crush impact into terrain is a second HP channel, not the only one. Knockback is a flat property of the attack; the heavies (Stab, AirWhipKick, AirHammer, GroundSlash3) launch (`Hitbox.LaunchDecay`); stab/kick/hammer are safe on hit through authored hitstun, S3 is a few frames minus but launches its victim out of reach. A held guard blocks pokes and mids (≤ 0.5 body damage), Slash 3 and thrown clods of any size (`Hitbox.GuardHolds`) with chip; other heavies and grabs beat it; a grab's holder is rooted and its backward throw is weak (`GrabAction.ThrowVelocity`); the 7f perfect-window parry arms the counter. Hitstun / launched / stun are three separate `CombatState` flags — stun is declared per hitbox (`StunSeconds`), never inferred from knockback — and hitstop is frame-neutral.
 - **World reactions go through events** (`ChunkMap.OnTileBroken`), not polling.
 - **Sim-side code never draws.** `ActionState`, `EnemyState<TVars>`, and `ITelegraphSource` entities declare overlay shapes via `Telegraph(TelegraphList t, …)` (`Presentation/TelegraphList.cs` — no graphics types); `Drawing/TelegraphRenderer` draws the list. Don't hand a `SpriteBatch` into `Character/` or `Entities/`, and don't add a second primitive helper — `DrawContext` is the one immediate API.
 - **Core gameplay attributes are read-only** unless explicitly asked: `PlayerCharacter.Radius`/`BodyWidthScale`, `Simulation.Gravity`, `Chunk.TileSize`, `FixedDt`. Everything tuned in the corrector and impact stacks is calibrated against them.

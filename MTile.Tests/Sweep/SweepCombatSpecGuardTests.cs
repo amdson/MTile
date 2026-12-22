@@ -17,7 +17,8 @@ public class SweepCombatSpecGuardTests(ITestOutputHelper output)
     // all say "7f". We only ever probe well inside (<= 3f) or well outside (>= 12f) it.
     private const int SafelyInside = 3, SafelyOutside = 14;
 
-    internal static RoleScript Slash1 => Clicks(AtB, 5);
+    // Late enough that a guard raised SafelyOutside before the hit starts after frame 0.
+    internal static RoleScript Slash1 => Clicks(AtB, 25);
     internal static RoleScript StabAtB => Stab(new Vector2(-10f, Y), new Vector2(50f, Y), 5);
 
     // First frame B is hit in an unguarded run (B idle).
@@ -61,15 +62,15 @@ public class SweepCombatSpecGuardTests(ITestOutputHelper output)
         output.WriteLine($"stab boxes (BodyDamage/Damage): {string.Join(" ", hb.Select(h => $"{h.BodyDamage:F3}/{h.Damage:F3}").Distinct())}; parry charged counter: {t.B.Any(r => r.GuardCharged)}");
     }
 
-    // R26 + R27 across a string: a held guard blocks S1 and S2 (pokes) with chip and keeps the
-    // stance; S3 (a 0.6 finisher, over GuardHoldMaxDamage 0.5) gets through.
+    // R26 across a string: a held guard blocks all three slashes with chip and keeps the stance
+    // (S3 is over GuardHoldMaxDamage but declares Hitbox.GuardHolds, 2026-12-21).
     [Fact]
-    public void HeldGuard_vs_SlashString_PokesBlocked_FinisherGetsThrough()
+    public void HeldGuard_vs_SlashString_AllThreeBlocked()
     {
-        var unguarded = SweepRun.Run(new SweepScenario { A = Clicks(AtB, 5, 14, 24), B = Idle(AtA), Frames = 70 });
-        var s = new SweepScenario { A = Clicks(AtB, 5, 14, 24), B = Guard(AtA, 0), Frames = 70 };
+        var unguarded = SweepRun.Run(new SweepScenario { A = Clicks(AtB, 25, 34, 44), B = Idle(AtA), Frames = 90 });
+        var s = new SweepScenario { A = Clicks(AtB, 25, 34, 44), B = Guard(AtA, 0), Frames = 90 };
         var t = SweepRun.Run(s);
-        output.WriteLine(t.Dump(0, 60));
+        output.WriteLine(t.Dump(0, 80));
         var drops = Enumerable.Range(1, t.Count - 1).Where(f => t.B[f].Health < t.B[f - 1].Health - 1e-5f)
                               .Select(f => (f, d: t.B[f - 1].Health - t.B[f].Health, act: t.A[f].Action)).ToList();
         foreach (var d in drops) output.WriteLine($"frame {d.f}: lost {d.d:F3} to {d.act}");
@@ -78,10 +79,10 @@ public class SweepCombatSpecGuardTests(ITestOutputHelper output)
         output.WriteLine($"unguarded hits: {string.Join(", ", full.Select(x => x.ToString("F3")))}");
         int s3 = t.FirstFrame(r => r.Action == "GroundSlash3", true);
         Assert.True(s3 >= 0, "the string should reach S3 against a guard");
-        foreach (var d in drops.Where(d => d.f < s3))
-            Assert.True(d.d < 0.5f * full[0], $"frame {d.f}: {d.d} is not chip");
-        Assert.DoesNotContain(t.B.Take(s3), r => r.Hitstun);
         Assert.Contains(drops, d => d.f >= s3);
+        foreach (var d in drops)
+            Assert.True(d.d < 0.5f * full[0], $"frame {d.f}: {d.d} is not chip");
+        Assert.DoesNotContain(t.B, r => r.Hitstun);
         SweepChecks.Standard(s, t, output);
     }
 

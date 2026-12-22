@@ -2,7 +2,7 @@
 name: anim-probe
 description: >-
   Use when authoring or debugging MTile skeletal animation — walk/run/idle clips
-  in SkeletonStates/*.json, the biped rig in Skeletons/biped.json, or any
+  in SkeletonStates/<rig>/*.json, the biped rig in Skeletons/biped.json, or any
   joint-angle question (backward knees, feet not planting, limbs swinging the
   wrong way, foot bob/slip). Drives the work by converting joint angles to world
   positions with MotionProbe and a throwaway test harness, so geometry is read as
@@ -19,7 +19,7 @@ transform as **`R·T·S`**): a bone attaches at its parent's tip, `Rotation` is 
 **full local angle** (rest + swing) about that joint, and it runs `Length` to its own
 tip. Crucially, **`world[i].Translation` IS the bone's far tip** (the point its
 children attach to) — do NOT add `Length` along local +X again to "get the tip"
-(that overshoots a whole bone; it was a real renderer/solver bug). A bone's *near*
+(that overshoots a whole bone). A bone's *near*
 joint is its **parent's** `.Translation`. `bindRot` carries the rest orientation, so
 an authored `Rotation` is the full local angle, not a deviation. The rule of this
 workflow: **never guess limb geometry — measure it.** Pose the rig, run forward
@@ -35,11 +35,10 @@ These are the lessons that cost the most time. They generalize beyond any one cl
    then stop blaming it and look at the rig/clip data. Don't inherit a prior
    "maybe it's a bug" framing — re-measure.
 2. **`world[i].Translation` reads as an anatomical landmark — it's the bone's far tip.**
-   `leg_*_upper`→KNEE, `leg_*_lower`→ANKLE, `foot_*`→TOE, `arm_*_lower`→HAND,
+   `leg_*_upper`→KNEE, `leg_*_lower`→SOLE (biped has no foot bones), `arm_*_lower`→HAND,
    `chest`→shoulders/neck. A bone's near joint is its parent's translation (so
    `leg_*_upper`'s joint is the hip). Still prefer computing these world points + the
-   signed-cross knee test over eyeballing angles. (Pre-migration consumers that built a
-   tip as `world[i] + Length·localX` overshot by a bone — that's fixed; tip = `.Translation`.)
+   signed-cross knee test over eyeballing angles.
 3. **Verify on the ASSEMBLED clip, not just discrete poses.** Every keyframe pose
    can look correct while the *interpolated* in-between grazes the ground or pops.
    After authoring, re-run `MotionProbeTests` and read the 16-sample track.
@@ -74,8 +73,7 @@ These are the lessons that cost the most time. They generalize beyond any one cl
    ```
    **Parallel/worktree workers: build and run the probe from YOUR OWN checkout.** The probe
    reads and writes `SkeletonStates/` relative to its own DLL's checkout, not your cwd —
-   running another checkout's DLL silently authors your clip into that other tree (a real
-   calibration-run bug: a worker's clip landed in the main checkout and nearly missed its commit).
+   running another checkout's DLL silently authors your clip into that other tree.
 
    Use the fast `MTile.Probe -- digest <clip>` for every iteration; only fall back to the test sweep
    when you need the raw `.probe/<clip>.md` tables or a batch refresh. Read the digest output (whether
@@ -114,7 +112,7 @@ These are the lessons that cost the most time. They generalize beyond any one cl
    P=MTile.Probe/bin/Debug/net8.0/MTile.Probe.dll
    dotnet $P new <name> <Type> --dur 0.8 --from crouch      # create; pose copied from an existing clip (or rest)
    dotnet $P addkey <clip> 0.25 [--from clip@t]             # insert key; default = own C1 sample (shape-preserving)
-   dotnet $P ik <clip> 0.25 foot_l --to 4.5,15 --write      # place limb tips (the main posing tool)
+   dotnet $P ik <clip> 0.25 leg_l_lower --to 4.5,15 --write # place limb tips (the main posing tool)
    dotnet $P contact <clip> 0.1 0.6 support_l [planned]     # author a contact SPAN (phase start/end)
    #   end may exceed 1 to wrap a loop seam (0.8 1.2 = one stance); 'none' as the first arg clears all;
    #   --clear drops that point's existing spans first, so re-running retimes instead of stacking.
@@ -134,9 +132,10 @@ These are the lessons that cost the most time. They generalize beyond any one cl
      `addkey` with no `--from` seeds from the clip's OWN current C1 sample at that time —
      neither walks the reference clip's later keys; use `addkey <clip> <t> --from ref@t`
      per key if you want the reference's timeline.
-   - **`rot` sets ANY bone** (legs and arms included) — the "torso/head" wording is about
-     typical use, not a restriction. Iterating `rot` + digest is a legitimate fully
-     measurement-driven fallback when IK fights you.
+   - **`rot` sets ANY bone, but don't pose limbs with it.** Limb poses come from `ik`, an
+     existing clip, or the user in the editor, not from typed angles. On a limb, `rot` is only
+     the repair step the IK recipes below call for: reset a wrapped or drifted angle, change a
+     fold, lock a joint. If IK still fights you, copy a neighboring pose or leave it to the user.
    - **The probe rig has NO knife bone** (`ExtraBones` are clip-local and never composed
      into the probe's rig), so `new`/`addkey` silently DROP the knife entry from copied
      keyframes and `rot`/`ik` can't touch it. Every knife-carrying keyframe needs its
@@ -178,19 +177,17 @@ orientation, so a
 clip's authored `Rotation` already includes it — a synthetic test that means "swing
 the thigh ±δ from rest" must write `Bind.Rotation + δ`, not `δ`.
 
-**Anatomical joint chain (joints now line up — post-migration):**
-`hip (pelvis) → leg_*_upper.tip = leg_*_lower.joint (= KNEE) → foot_*.joint (= ANKLE)
-→ foot_*.tip (= TOE)`. The foot is a single ankle→toe segment (the old heel dummy was
-collapsed). Arms: `arm_*_upper.tip = arm_*_lower.joint (= elbow) → arm_*_lower.tip
-(= hand)`.
+**Anatomical joint chain (`biped`):** `hip → leg_*_upper.tip = leg_*_lower.joint (= KNEE)
+→ leg_*_lower.tip (= SOLE)`; the `support_l` / `support_r` points sit on those tips.
+`biped_rabbit` adds a short `foot_*` bone below each lower leg and has its support points
+there. Arms: `arm_*_upper.tip = arm_*_lower.joint (= elbow) → arm_*_lower.tip (= hand)`.
 
 **Bind orientations** (rest `Rotation`, radians): chest `-π/2` (up), head `0`, legs
-`+π/2` (down), `*_lower` `0` (straight), arms `+π` (hang), foot `≈-1.33`. A swing is a
+`+π/2` (down), `*_lower` `0` (straight), arms `+π` (hang). A swing is a
 deviation from these — **forward = swing toward +X** (e.g. thigh `Rotation < π/2`),
-but **measure swing signs with the digest** rather than trusting a remembered sign:
-the migration re-mapped every authored value, so old sign lore (and
-[[project_rig_leg_asymmetry]]) no longer applies verbatim. Knee direction (recurvatum
-vs forward) is auto-flagged in `.probe/<clip>.digest.md` — read it.
+but **measure swing signs with the digest** rather than trusting a remembered sign.
+Knee direction (recurvatum vs forward) is auto-flagged in `.probe/<clip>.digest.md` —
+read it.
 
 ## Verification checklist (the digest computes all of this — FLAGS + the lines below)
 
@@ -201,24 +198,23 @@ here explain what its labels/flags mean and how to fix a bad one.
   PLANTED/swing labels (relative to the pose's lowest point) and the "planted-foot bob
   ≈ 0" trajectory hint — for a clip with zero Contact labels these are NOISE, not gate
   items. The planted/bob criteria below apply only to clips with authored Contacts.
-- **Planted foot** (the keyframe's Contact node): toe/ankle `y` ≈ constant across
+- **Planted foot** (the keyframe's Contact node): sole `y` ≈ constant across
   the stance keyframes (no bob), and `tipX` sweeps **monotonically backward**
   (the body moves forward over a fixed foot).
-- **Swing foot:** toe `y` rises well above stance level at mid-swing (clears).
-- **Knees forward:** for each leg, signed cross of (knee − hip) × (ankle − hip)
-  should be **positive** (knee on the +x/front side of the hip→ankle line).
+- **Swing foot:** sole `y` rises well above stance level at mid-swing (clears).
+- **Knees forward:** for each leg, signed cross of (knee − hip) × (sole − hip)
+  should be **positive** (knee on the +x/front side of the hip→sole line).
   Negative = recurvatum — flip the `leg_*_lower` sign / make it positive.
 - **STEEP-interval flag** — the *other* auto-FLAG, and the usual gate blocker for fast
   overlays (throws/slashes): a bone whose angle travels ≥ **8 rad/phase** between adjacent
   keyframes (`MotionProbe.cs`). The digest's "walk max ≈ 4" line is a reference stat, NOT
   the threshold — don't burn iterations chasing 4. STEEP counts as a gate FLAG. Fix by
-  widening the phase gap between keys or splitting the travel across an extra key; the
-  shipping snappy overlay `energyball` tops out ≈ 6.3 and is a good ceiling to match.
+  widening the phase gap between keys or splitting the travel across an extra key.
   Rig reality: a hand cocked truly *behind* the shoulder needs a deep elbow fold whose
   unwind trips STEEP on short clips — author "over-shoulder" throws as raised overhand
   lobs (clearly up, only marginally back, elbow fold carrying the cocked read).
-  **How STEEP is computed and what actually fixes it** (five batch workers burned cycles
-  on this): rate = WrapAngle(Δauthored-rotation) / Δkeyframe-Time between ADJACENT keys
+  **How STEEP is computed and what actually fixes it:**
+  rate = WrapAngle(Δauthored-rotation) / Δkeyframe-Time between ADJACENT keys
   (keyframe `Time` is normalized [0,1]; clip `Duration` plays no role). Therefore:
   - **Adding keyframes does NOT help.** Subdividing an interval splits Δrot and Δt
     proportionally — the rate survives (measured: 16.3 → {16, 17.5}). Pigeonhole: if
@@ -250,10 +246,7 @@ look *good*. Aim for all of them, and prefer measuring (IK harness below) over e
   (arms ≈ `lower -0.5..-0.9`). Straight only at the very instant of a full-extension strike.
 - **Differentiate the stance — don't mirror both legs (or arms) identically.** Equal left/right
   angles look flat and posed. Stagger them like idle: one leg forward, one back
-  (`leg_l_upper 1.18` fwd / `leg_r_upper 1.62` back, with different `_lower`/foot too).
-  For overlay legs, the batch doc's verbatim idle lower-body block is CANONICAL — live
-  `idle.json` has drifted from it (1.064/1.813; both flag-free), so paste the block
-  rather than trusting `--from idle` to match the documented numbers.
+  (live `idle` staggers both the uppers and the `_lower`s).
 - **Blend from the locomotion pose.** An overlay attack should START (and, for a looping clip,
   END) close to the idle/run pose so it eases in/out without a pop: make the first keyframe ≈
   idle (or run), and the last keyframe == the first for a seamless loop. Hold the locomotion
@@ -279,12 +272,12 @@ look *good*. Aim for all of them, and prefer measuring (IK harness below) over e
   (`crouch`, `stab`, `guardretaliate`) and interpolate from their authored values — faster
   and safer than bind math.
 
-**IK by target — use the built-in `ik` command, don't guess angles.** To place a toe/hand at a
+**IK by target — use the built-in `ik` command, don't guess angles.** To place a sole/hand at a
 point, nudge it from wherever the keyframe currently puts it:
 ```bash
 dotnet MTile.Probe/bin/Debug/net8.0/MTile.Probe.dll ik <clip> <keyTime> <tip> <dx,dy>   # move BY delta
-#   ... ik run 0.32 foot_l -2,-3            # toe 2 back + 3 up (rig units, +y DOWN); dry-run prints angles
-#   ... ik idle 0 foot_r --to 6,17          # absolute root-local target instead of a delta
+#   ... ik run 0.32 leg_l_lower -2,-3       # sole 2 back + 3 up (rig units, +y DOWN); dry-run prints angles
+#   ... ik idle 0 leg_r_lower --to 6,17     # absolute root-local target instead of a delta
 #   flags: --write (save into the clip)  --chain a,b,c (override the solved bones; default = the tip's limb)
 ```
 It solves the limb's angles by least squares from the CURRENT keyframe pose (minimal-change: the
@@ -295,7 +288,7 @@ Workflow: `digest` to read positions → `ik` with a delta → `--write` → `di
 (`Animation/PoseIk.cs` is the callable core if a harness needs it, e.g. sweeping an arc of
 targets across keyframes the way the slash was authored.)
 
-Three solver gotchas (each cost a calibration worker real iterations):
+Three solver gotchas:
 - **Per-call clamp:** every invocation clamps solved joints to **±2.5 rad from the current
   pose** (`PoseIk` `range`) — this applies to `--to` absolute targets too, so a long reach
   can undershoot with a large reported miss. **Reissue the identical `ik` call**: it reseeds
@@ -319,42 +312,37 @@ Three solver gotchas (each cost a calibration worker real iterations):
   — sidesteps the ambiguity entirely; (c) keep the hand's distance-from-shoulder roughly
   constant across an arc — a mid-path dip toward the shoulder passes near the fold
   singularity and inflates deltas even with fine subdivision.
-- **Tip-bone naming is asymmetric:** the arm's IK tip is `arm_*_lower` (hand = its tip);
-  the foot's is `foot_*` (toe). There is no `arm_l` bone.
+- **Tip-bone naming:** on `biped` the arm's IK tip is `arm_*_lower` (hand) and the leg's is
+  `leg_*_lower` (sole). Only `biped_rabbit` has `foot_*` bones. There is no `arm_l` bone.
 
 ## Cadence gotchas (CharacterAnimator solver)
 
-- **One planted Contact per keyframe.** Two simultaneous contacts moving opposite
+- **One planted contact at a time.** Two simultaneous contacts moving opposite
   ways (lead sweeping back + trailing toe-off) cancel in the slip minimizer and
   **freeze** Δφ ≈ 0 (the walk won't advance). Use a single dominant foot.
-- **Contact timing = AUTHORED SPANS, NOT foot detection and no longer keyframes.** A
+- **Contact timing = AUTHORED SPANS, not foot detection and not keyframes.** A
   contact is an interval `[Start, End)` on the clip (`ContactSpan`), independent of where
   the keyframes fall, and its strength across that interval is an `AnimCurve` — unauthored
-  means an ease-in / hold / ease-out ramp over 15% of the span at each end. There is no
-  global `FeatherWidth` any more: a short plant eases quickly, a long one slowly. The target
+  means an ease-in / hold / ease-out ramp over 15% of the span at each end. A short
+  plant eases quickly, a long one slowly. The target
   is captured ONCE when the contact appears and held until it drops
-  ([WeightedContactsAtPhase](../../../Animation/CharacterAnimator.cs)).
+  ([WeightedContactsAtPhase](../../../Animation/GaitClip.cs)).
 - **The freeze rule (run/short stance).** If a contact (even at tiny residual
   weight) is still alive when the planted foot **reverses** (toe-off → swings
   forward), its now-stale target can't be reached, the slip term pins Δφ→0, and
   the **phase freezes** at that value. Diagnose by printing per-frame phase — it
   sticks. So the contact must fully fade BEFORE the foot's rearmost point.
-- **Extending the pin across the whole stance (now trivial).** Author ONE span covering the
-  whole stance. The old recipe — label the strike and mid-stance keys, then place a
-  no-contact drop key a feather-width before rearmost so the fade lands inside the backward
-  sweep — was entirely about steering an interval you could not state directly. State it:
+- **Extending the pin across the whole stance.** Author ONE span covering the whole stance:
   set `End` so the ramp-out completes before the foot reverses. Find rearmost from the probe
-  (min toe.X / where toe vX flips sign) and end the span there; the ramp-out occupies the
+  (min sole.X / where sole vX flips sign) and end the span there; the ramp-out occupies the
   last 15% of the span, so the effective release begins at `End − 0.15·(End − Start)`.
 - **A stance that crosses the loop seam is one span**, written with `End > 1`
   (`contact walk 0.8 1.2 support_l`) — not two spans meeting at the seam.
 - Slip is **horizontal-only** by design (penalizing the foot's vertical arc froze
   the cadence below run speed).
-- Re-authoring a clip shifts its cadence objective, so the experimental
-  LM-vs-golden **parity** test (`AnimSolverTests`, only the opt-in `AnimSolver`
-  path) can drift out of `[0.85,1.15]`. The production path is golden-section;
-  gate on the **behavioral** `RealWalkJson/RealRunJson_AdvancesPhase` tests, not
-  parity. Parity is solver-tuning (see Plans/ANIMATION_SOLVER_PLAN.md).
+- Re-authoring a clip shifts its cadence. Gate on the behavioral tests
+  `RealWalkJson_AdvancesPhase_WhenWalkingForward` and
+  `RealRunJson_AdvancesPhase_BothDirections` (`CharacterAnimatorTests`).
 
 ## Key files
 
@@ -369,7 +357,7 @@ Three solver gotchas (each cost a calibration worker real iterations):
 - `MTile.Tests/Animation/MotionProbeTests.cs` — dumps `.probe/<clip>.digest.md` (every clip),
   `.probe/<clip>.md` (locomotion subset raw tables), and a diff example. The full (slow) sweep.
 - `Drawing/Skeleton.cs`, `SkeletonPose.cs`, `Affine2.cs` — rig + FK (R·T·S).
-- `Skeletons/biped.json`, `SkeletonStates/*.json` — rig + clips.
+- `Skeletons/biped.json`, `SkeletonStates/<rig>/*.json` — rig + clips.
 - `Animation/CharacterAnimator.cs` — cadence solver / contacts.
 
 ## Throwaway harness template
@@ -397,7 +385,7 @@ public class ZzzThing
         var sb = new StringBuilder();
         sb.AppendLine("# +x forward, +y DOWN");
 
-        // Pose one leg at (upper, lower) and report knee/ankle/toe + knee direction.
+        // Pose one leg at (upper, lower) and report knee/sole + knee direction.
         foreach (var (up, lo) in new[] { (-0.5f, 0.6f), (0f, 0.2f), (0.5f, 0.5f), (-0.5f, 0.15f) })
         {
             var p = rig.CreatePose(); p.SetToDefault();
@@ -406,12 +394,11 @@ public class ZzzThing
             var w = p.ComputeWorld(root);
             Vector2 hip   = w[rig.IndexOf("hip")].Translation;
             Vector2 knee  = w[rig.IndexOf("leg_l_upper")].Translation;   // tip = KNEE
-            Vector2 ankle = w[rig.IndexOf("leg_l_lower")].Translation;   // tip = ankle
-            Vector2 toe   = w[rig.IndexOf("foot_l")].Translation;        // tip = TOE (NOT +Length)
-            Vector2 d = ankle - hip; float L = d.Length();
+            Vector2 sole  = w[rig.IndexOf("leg_l_lower")].Translation;   // tip = SOLE (NOT +Length)
+            Vector2 d = sole - hip; float L = d.Length();
             float side = L > 1e-4f ? ((knee.X-hip.X)*d.Y - (knee.Y-hip.Y)*d.X)/L : 0f;
             sb.AppendLine($"up={up,5:0.00} lo={lo,5:0.00} | knee=({knee.X,5:0.0},{knee.Y,5:0.0})"
-                + $" toe=({toe.X,5:0.0},{toe.Y,5:0.0}) side={side,5:0.0} "
+                + $" sole=({sole.X,5:0.0},{sole.Y,5:0.0}) side={side,5:0.0} "
                 + (side > 0.2f ? "FWD" : side < -0.2f ? "BACK(recurv)" : "straight"));
         }
 

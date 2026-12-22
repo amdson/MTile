@@ -67,18 +67,21 @@ public class StabAction : ActionState
     // Doubled with the active-window cut (22f → 7f) so the channel still digs — see
     // the window comment above.
     private const float DamagePerFrame        = TileDamage.TileMaxHP / 2f;
-    // What a stab takes off a BODY before the dive/charge boosts: 1.5× a stock slash
-    // (0.75 HP). Split from DamagePerFrame so the dig stays tuned on its own — the
-    // launcher should hurt more without carving more.
-    private const float BodyDamageBase        = 1.8f * SlashLikeAction.SlashDamagePerFrame;   // 0.9 HP (todo F; was 1.5x = 0.75)
-    // Ceiling on dive x charge for BODY damage: a max stab is ~2.25 HP, not 4.5 (todo F).
+    // What a stab takes off a BODY before the dive/charge boosts. Split from DamagePerFrame
+    // so the dig stays tuned on its own — the launcher should hurt more without carving more.
+    // 1.3 HP (2026-12-21, Plans/PVP_IDEAS.md; was 0.9): a quick stab out-damages the slash
+    // string, an overheld one does 2.1, and a PERFECT release 3.4 of a 4 HP bar (a kill from
+    // full with the dive boost on top).
+    private const float BodyDamageBase        = 2.6f * SlashLikeAction.SlashDamagePerFrame;
+    // Ceiling on dive x charge for BODY damage (todo F); the perfect multiplier rides on top.
     private const float MaxCombinedBoost      = RecoveryAction.MaxBodyDamageBoost;
     // Safe on hit (todo H): past the stab's own ~25f remaining + 24f tail.
     private const float HitstunSeconds        = 0.85f;
-    // Sticky stab freezes (see Update): catch + throw = the heavy tier's 12f, and the
-    // sweet spot's 15f at x1.25.
+    // Sticky stab freezes (see Update): the throw carries the whole heavy tier's 12f, and
+    // the sweet spot's 15f at x1.25. It was 4f, which also made a stab's flash, shake and
+    // sound read as a poke's (HitFeelSystem tiers on this number).
     private const float StickCatchHitstop    = 0f;        // experiment 2026-12-10: no freeze on the catch (was 8f / 60f)
-    private const float StickReleaseHitstop  = 4f / 60f;
+    private const float StickReleaseHitstop  = CombatState.HeavyHitstopSeconds;
     private const float StickSweetSpotScale  = 1.25f;
     // Collision-mode striker (HitResolver.Resolve): the stab is a virtual body
     // flying at StrikeSpeed along the thrust, on top of the attacker's real

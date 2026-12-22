@@ -233,9 +233,11 @@ public static class BallisticProbes
         var mc = MovementConfig.Current;
         var dir = NormalizeOrDefault(throwDir, new Vector2(v.Toward, -0.25f));
         float speed = Math.Clamp(speedFrac, 0.25f, 1f) * mc.PlayerGrabMaxSpeed;
+        // Weak when thrown backward (the grabber faces its target and can't turn while holding).
+        var vel = GrabAction.ThrowVelocity(dir * speed, v.Toward);
         // GrabThrowEntity claims victim velocity with cfg.ThrowLaunchDecay directly.
         float decay = mc.ThrowLaunchDecay;
-        return SimulateLaunch(v, targetPos, dir * speed, decay, extraSolidCell, extraSolidCells);
+        return SimulateLaunch(v, targetPos, vel, decay, extraSolidCell, extraSolidCells);
     }
 
     // AirHammerAction (HeavyActions.cs + MovementConfig.Current).

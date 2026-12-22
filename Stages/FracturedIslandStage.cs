@@ -405,6 +405,7 @@ public static partial class Stages
             PlayerSpawn = DuelSpawn(FracP1SpawnX, FracSpawnSurface),
             SecondSpawn = DuelSpawn(FracP2SpawnX, FracSpawnSurface),
             VoidY       = FracVoidRow * Chunk.TileSize,
+            WindY       = HighWind.LineAbove(FracSpawnSurface),
             Backdrop    = CreateFloatingIslandBackdrop(FracSpawnSurface),
             Populate    = _ => { },
         });

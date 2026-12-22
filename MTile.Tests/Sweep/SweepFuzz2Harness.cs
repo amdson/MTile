@@ -761,7 +761,7 @@ public static class SweepFuzz2
     {
         private readonly string _stage; private readonly int _seed; private readonly List<Violation> _out; private readonly Coverage _cov; private readonly int _cap;
         private readonly Dictionary<string, int> _perKind = new();
-        private int[] _buried = new int[8], _buriedExt = new int[8], _heldFrames = new int[8], _lastDrop = Enumerable.Repeat(int.MinValue / 2, 8).ToArray();
+        private int[] _buried = new int[8], _buriedExt = new int[8], _heldFrames = new int[8];
         private Vector2[] _prev = new Vector2[8], _start = new Vector2[8];
         private string[] _held = new string[8];
         private bool[] _respawned = new bool[8], _fellOut = new bool[8];
@@ -810,17 +810,8 @@ public static class SweepFuzz2
                 if (!float.IsFinite(b.Position.X + b.Position.Y + b.Velocity.X + b.Velocity.Y)) Add(f, "nan-player", $"P{i + 1} pos {b.Position} vel {b.Velocity}\n{DescribeAll(sim)}");
                 if (!float.IsFinite(p.Health) || p.Health > p.MaxHealth + 1e-4f) Add(f, "hp-range", $"P{i + 1} hp {p.Health}\n{DescribeAll(sim)}");
                 if (p.Health <= 0f) Add(f, "dead-after-step", $"P{i + 1} hp {p.Health}{(_respawned[i] ? " (respawned this frame)" : "")} channel {DeathChannel(sim, p)}\n{DescribeAll(sim)}");
-                if (!_respawned[i])
-                {
-                    float dhp = p.Health - _hpBefore[i];
-                    if (dhp < -1e-6f) _lastDrop[i] = f;
-                    else if (dhp > 1e-6f)
-                    {
-                        if (dhp > 0.15f / 60f + 1e-5f) Add(f, "hp-heal-rate", $"P{i + 1} hp {_hpBefore[i]} -> {p.Health}\n{DescribeAll(sim)}");
-                        if (f - _lastDrop[i] < 179) Add(f, "hp-regen-delay", $"P{i + 1} hp rose {_hpBefore[i]} -> {p.Health} {f - _lastDrop[i]} frames after a drop\n{DescribeAll(sim)}");
-                    }
-                }
-                else _lastDrop[i] = int.MinValue / 2;
+                float dhp = p.Health - _hpBefore[i];
+                if (!_respawned[i] && dhp > MovementConfig.Current.AbsorbHeal + 1e-4f) Add(f, "hp-heal-size", $"P{i + 1} hp {_hpBefore[i]} -> {p.Health}, more than one heal\n{DescribeAll(sim)}");
                 if (p.Facing != 1 && p.Facing != -1) Add(f, "facing", $"P{i + 1} facing {p.Facing}");
                 var m = p.Abilities.Meters;
                 if (m.Build < -1e-3f || m.BuildMove < -1e-3f || m.EruptMove < -1e-3f

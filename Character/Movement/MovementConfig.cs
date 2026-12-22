@@ -12,6 +12,8 @@ public class MovementConfig
     // the entry-speed gates keyed off them) was scaled x0.8 on 2026-10-19 to slow
     // movement ~20%, then x0.75 again on 2026-11-03 (todo #9: "combat is still way too
     // fast"; dash, the stab lunge and knockback-into-players went x0.75 with it).
+    // Trial 2026-12-21: running x1.2 (60 -> 72), with the air cap and the two entry-speed
+    // gates that are fractions of it; crouch, wall jump and dash speeds left alone.
     // Gravity is fixed, so jumps are scaled by HEIGHT, not speed: on 2026-11-03 every
     // jump's launch velocity and hold force went x0.875, which (solved numerically
     // with the 0.12 s hold and quadratic drag) lands each apex at 75% — a ground jump
@@ -20,7 +22,7 @@ public class MovementConfig
     // 0.9x MaxWalkSpeed (todo K2, 2026-11-05; play-tested up from 0.7x): 90 (1.5x walk)
     // was an oversight that made the air the fastest way to travel. This caps what air
     // control can ADD; a jump keeps the lateral speed it took off with (AirControl).
-    public float MaxAirSpeed { get; set; } = 54f;
+    public float MaxAirSpeed { get; set; } = 64.8f;
     // Descent-only gravity scale (todo L): gravity x this while airborne and moving DOWN,
     // full gravity on the way up, so jump height and every take-off calibration are
     // untouched and only the fall is floatier - a floaty body is easier to juggle and a
@@ -96,7 +98,7 @@ public class MovementConfig
     // player off stone) lower this so the swept-impact path sees the hit.
     public float MaxGroundEngageVnRel { get; set; } = 300f;
     public float WalkAccel { get; set; } = 450f;
-    public float MaxWalkSpeed { get; set; } = 60f;
+    public float MaxWalkSpeed { get; set; } = 72f;
     // Legacy: used to be StandingState/CrouchedState's brake force when no input.
     // Now the equivalent role is played by SurfaceContact.Friction (set on floor
     // contacts at collision time, value below).
@@ -118,13 +120,13 @@ public class MovementConfig
     // running in — |vx along dir| at or above this — AND Up is held
     // (movement_todo #6). Half of MaxWalkSpeed: moving with intent, without
     // demanding a full-speed runway.
-    public float ArcJumpRunSpeed { get; set; } = 30f;
+    public float ArcJumpRunSpeed { get; set; } = 36f;
 
     // Running Jump
     // The running jump is the jump entered with speed: horizontal speed at
-    // least this, in the direction being pressed. Under the 59.6 px/s steady
-    // walk (a walk's first frames are 48.6, 54.0, 56.7, 58.2, 58.9).
-    public float RunJumpEntrySpeed { get; set; } = 57f;
+    // least this, in the direction being pressed. 0.95x MaxWalkSpeed, just under
+    // the steady walk.
+    public float RunJumpEntrySpeed { get; set; } = 68.4f;
 
 
     // Ledge Grab / Pull
@@ -442,18 +444,14 @@ public class MovementConfig
     public float PeelJoinThreshold { get; set; } = 0.25f;
     // Player→group spring: F = Coeff * (|mouse − group COM| / 16px)^Power. The
     // divisor is a FIXED px scale, not Chunk.TileSize — see PullPointEntity.
-    // Exceeding Max snaps the spring and cancels the whole attempt instantly.
-    // Calibrated with PeelGlueFloor/Core/Weight* so:
-    //   - 1 dirt on flat ground peels fast;
-    //   - 3–4 stone embedded in flat ground (5–6 outward edges) are pullable but
-    //     require sustained straining near max pull tension (~68 px snap distance);
-    //   - 5+ stone embedded in flat ground (7+ outward edges) have a glue floor
-    //     above PeelSpringMax and are impossible to rip straight out;
-    //   - 10 disconnected (or 1–2 edge attached) stone blocks stay cleanly pullable
-    //     because PeelGlueCore is low while outward edges dominate.
+    // Max is the hardest pull there is (reached ~90 px out): a yank past it holds there,
+    // it never cancels the attempt (2026-12-21; it used to snap at 16.2). A firm yank
+    // frees dirt or a stroke of stone out of flat ground in well under 0.2 s; what still
+    // resists is a group whose glue floor is above Max, and one pushed into solid rock
+    // (PeelPushResistance).
     public float PeelSpringCoeff { get; set; } = 1.85f;
     public float PeelSpringPower { get; set; } = 1.5f;
-    public float PeelSpringMax   { get; set; } = 16.2f;
+    public float PeelSpringMax   { get; set; } = 25f;
     // Wear rates, per (force·second): group→block tethers erode with each block's
     // share of the spring force (dropping the block from the group at zero), and
     // the block→world glue erodes the same way — that's the "peeling" itself.
@@ -462,6 +460,11 @@ public class MovementConfig
     // Glue never wears below this fraction of its live base value — the residual
     // stickiness that makes oversized groups permanently unliftable.
     public float PeelGlueFloor { get; set; } = 0.66f;
+    // How long a group that is being out-pulled takes to slide free (seconds of winning
+    // pull; it settles back at the same rate when the pull stops winning). Kept to 2f, so
+    // the throw answers the yank; the limit on throwing is GrabRepeatSeconds, after it.
+    // 0 = break out on the spot.
+    public float PeelBreakoutSeconds { get; set; } = 0.033f;
     // Per-block base glue = weight(material) * (Core + Σ outward-edge factors),
     // where an outward edge is a solid neighbor NOT in the group: 1.0 same
     // material, PeelCrossMaterialEdge if different. Core is the per-block term
@@ -475,12 +478,12 @@ public class MovementConfig
     //   PeelPushResistance * blockedFrac^1.5 * sqrt(avgNeighborWeight / PeelWeightDirt)
     //   + PeelPushPerFace * weightedBlockedFaces * blockedFrac
     // Calibrated well above PeelSpringMax so stone/dirt blocks pushed straight into solid
-    // neighbors snap the grip instead of ripping through terrain, while outward and shallow
+    // neighbors stay put instead of ripping through terrain, while outward and shallow
     // surface peels stay untouched.
     public float PeelPushResistance    { get; set; } = 50f;
     public float PeelPushPerFace       { get; set; } = 8f;
     // Material weights, descending by toughness (rough energy-to-break).
-    public float PeelWeightStone { get; set; } = 3.0f;
+    public float PeelWeightStone { get; set; } = 2.2f;
     public float PeelWeightDirt  { get; set; } = 0.8f;
     public float PeelWeightSand  { get; set; } = 0.45f;
     public float PeelWeightFoam  { get; set; } = 0.3f;
@@ -494,6 +497,16 @@ public class MovementConfig
     // grab ends empty (Plans/BLOCK_THROW_PLAN.md T1). Longer = the clod can be carried
     // further before it crumbles away.
     public float GrabDissipateSeconds { get; set; } = 8.0f;
+
+    // ── The heal (Character/Action/AbsorbAction.cs) ──────────────────────────────
+    public float AbsorbHeal       { get; set; } = 1.5f;   // HP per gulp
+    public float AbsorbSeconds    { get; set; } = 2.0f;   // whole wind-up on natural dirt or stone, delay included
+    public float AbsorbDelay      { get; set; } = 0.2f;   // crouched this long before anything shows
+    public float AbsorbDirtBlocks { get; set; } = 15f;    // natural dirt blocks to a gulp; others by PeelWeight
+    public float AbsorbReach      { get; set; } = 56f;    // px, at most 60 (the cell mask)
+    public float AbsorbLightTime  { get; set; } = 0.6f;   // sand/foam: share of the wind-up a full gulp takes
+    public float AbsorbOwnShare   { get; set; } = 0.5f;   // own fresh block: fills this much of what it would...
+    public float AbsorbOwnTime    { get; set; } = 0.5f;   // ...and a full gulp of them takes this much of the time
     // ── Block throw (Plans/BLOCK_THROW_PLAN.md §5) ───────────────────────────────
     // Held position: the clod follows the cursor freely in both axes out to this far
     // from the body center (tanh-saturated), clamped short of terrain along the line
@@ -567,6 +580,14 @@ public class MovementConfig
     public float GrabSwipeSmoothing  { get; set; } = 0.35f;
     // Lifetime of a released point that still has a peel contest to finish.
     public float GrabPointMaxSeconds { get; set; } = 0.25f;
+    // One pull at a time: a new block-grab press cancels every point this player
+    // already has out — a released contest still auto-pulling stops (blocks stay in
+    // the ground), and a clod still chasing its released point detaches where it is.
+    public bool  GrabSinglePull      { get; set; } = true;
+    // After a clod leaves the hand, the thrower can't start another block grab for this
+    // long - unless the clod hits somebody, which ends the wait (a shielded clod doesn't).
+    // Only block grabs wait; everything else is free after the throw's ordinary end-lag.
+    public float GrabRepeatSeconds   { get; set; } = 0.5f;
     // ── Player grab-throw (GrabAction / GrabThrowEntity) ────────────────────────────
     // Started 2026-10-18 as a copy of the block throw's numbers above, kept separate so
     // carrying a body can be tuned apart from carrying a clod. Held: the victim tracks
@@ -580,6 +601,9 @@ public class MovementConfig
     public float PlayerGrabSmoothTime       { get; set; } = 0.08f;
     public float PlayerGrabChaseSmoothTime  { get; set; } = 0.05f;
     public float PlayerGrabMaxSpeed         { get; set; } = 800f;
+    // Throw-speed cap straight BACKWARD (GrabAction.ThrowVelocity blends the two by angle):
+    // enough to swap sides, not enough to ring someone out off the ledge at your back.
+    public float PlayerGrabBackThrowSpeed   { get; set; } = 250f;
     public float PlayerGrabCatchSpeed       { get; set; } = 40f;
     public float PlayerGrabChaseMaxSeconds  { get; set; } = 0.25f;
     public float PlayerGrabSwipeSmoothing   { get; set; } = 0.35f;
@@ -615,7 +639,7 @@ public class MovementConfig
     // contact's STRENGTH (armor, recoil); the victim moves at the tip's real velocity,
     // and leaves at StabThrowSpeed along the thrust, on top of the attacker's own.
     public bool  StabSticky                 { get; set; } = true;
-    public float StabThrowSpeed             { get; set; } = 260f;
+    public float StabThrowSpeed             { get; set; } = 320f;   // on the flat: ~9 tiles for a quick stab, ~25 for a perfect one
     public float StabLaunchDecay            { get; set; } = 100f;
     public float StabLaunchImpactMass       { get; set; } = 4f;
     // Restitution the stab's victim meets a wall with (Launch.Bounce): the wall slam pops

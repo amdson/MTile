@@ -18,7 +18,7 @@ internal sealed class EdgeSling(ApexSense sense) : BotManeuver
 
     public override float Score(BotView v)
     {
-        if (!v.Grounded || !ApexSense.CanAttack(v, 0) || v.Previous.LeftClick ||
+        if (!v.Grounded || !ApexSense.CanAttack(v, 0) || !ApexSense.CanBlockGrab(v) || v.Previous.LeftClick ||
             v.Self.Combat.GuardCharged || sense.IncomingProj != null ||
             MathF.Abs(v.Dx) is < 65 or > 345 || v.Dy is < -110 or > 130 ||
             sense.PredictedGap(v, 6) < 57) return 0;

@@ -10,13 +10,15 @@ public readonly struct HealthBarVisual
 {
     public readonly float   LiveFrac;
     public readonly float   GhostFrac;
+    public readonly float   PendingFrac;   // how far the unfinished heal has got; >= LiveFrac
     public readonly float   FlashAlpha;
     public readonly Vector2 ShakeOffset;
 
-    public HealthBarVisual(float liveFrac, float ghostFrac, float flashAlpha, Vector2 shakeOffset)
+    public HealthBarVisual(float liveFrac, float ghostFrac, float pendingFrac, float flashAlpha, Vector2 shakeOffset)
     {
         LiveFrac    = liveFrac;
         GhostFrac   = ghostFrac;
+        PendingFrac = pendingFrac;
         FlashAlpha  = flashAlpha;
         ShakeOffset = shakeOffset;
     }
@@ -41,6 +43,7 @@ public sealed class HudHealthBarTracker
     private sealed class BarState
     {
         public float LastFrac;
+        public float LastPending;
         public float GhostFrac;
         public float HoldRemaining;
         public float FlashRemaining;
@@ -76,16 +79,18 @@ public sealed class HudHealthBarTracker
             _bars.Remove(_stale[i]);
     }
 
-    public HealthBarVisual Sample(EntityId id, float health, float maxHealth, float dt)
+    // pendingHealth = PlayerCharacter.PendingHealth; left out, the bar has no heal running.
+    public HealthBarVisual Sample(EntityId id, float health, float maxHealth, float dt, float pendingHealth = 0f)
     {
         _seen.Add(id);
         float frac = maxHealth > 0f ? MathHelper.Clamp(health / maxHealth, 0f, 1f) : 0f;
+        float pending = maxHealth > 0f ? MathHelper.Clamp(pendingHealth / maxHealth, frac, 1f) : frac;
 
         if (!_bars.TryGetValue(id, out var st))
         {
-            st = new BarState { LastFrac = frac, GhostFrac = frac };
+            st = new BarState { LastFrac = frac, LastPending = pending, GhostFrac = frac };
             _bars[id] = st;
-            return new HealthBarVisual(frac, frac, 0f, Vector2.Zero);
+            return new HealthBarVisual(frac, frac, pending, 0f, Vector2.Zero);
         }
 
         float drop = st.LastFrac - frac;
@@ -117,7 +122,15 @@ public sealed class HudHealthBarTracker
                 st.HoldRemaining = 0f;
             }
         }
-        st.LastFrac = frac;
+        // An unfinished heal that was knocked back to the start (with or without HP lost)
+        // drains away as part of the same chunk.
+        if (pending < st.LastPending - 0.0005f && frac <= st.LastFrac + 0.0005f)
+        {
+            st.GhostFrac     = MathF.Max(st.GhostFrac, st.LastPending);
+            st.HoldRemaining = HoldSeconds;
+        }
+        st.LastFrac    = frac;
+        st.LastPending = pending;
 
         // Tick timers on non-trigger frames so frame 0 of a hit displays peak flash & kick.
         if (!dropped && dt > 0f)
@@ -171,7 +184,7 @@ public sealed class HudHealthBarTracker
         }
 
         float ghost = MathHelper.Clamp(MathF.Max(st.GhostFrac, frac), 0f, 1f);
-        return new HealthBarVisual(frac, ghost, flashAlpha, shake);
+        return new HealthBarVisual(frac, ghost, pending, flashAlpha, shake);
     }
 }
 
@@ -673,15 +686,16 @@ public sealed class HudRenderer
         return y + Pad;
     }
 
-    // Health is the whole damage model now: every landed hit comes off it (a stock
-    // slash is 0.5 of MaxHealth 5), plus crush impact into terrain. There is little
+    // Health is the whole damage model now: every landed hit comes off it (a poke is
+    // ~0.25 of MaxHealth 4), plus crush impact into terrain. There is little
     // enough of it that a smooth bar reads as noise, so it is segmented at 1 HP — a
-    // lost point is a visibly lost chunk — and the slow out-of-combat regen is what
-    // makes the leading segment partial. rightAligned mirrors the row for the right side of
+    // lost point is a visibly lost chunk. The pale part is the heal being absorbed, not
+    // yours until the ring fills (PlayerCharacter.PendingHealth); the number is real health.
+    // rightAligned mirrors the row for the right side of
     // the duel strip: the bar drains toward the screen edge and the number sits on its left.
     private void DrawHealthRow(PlayerCharacter p, int x, int y, int width, float dt, bool rightAligned)
     {
-        var vis = _healthBars.Sample(p.Id, p.Health, p.MaxHealth, dt);
+        var vis = _healthBars.Sample(p.Id, p.Health, p.MaxHealth, dt, p.PendingHealth);
 
         int bx = x + (int)MathF.Round(vis.ShakeOffset.X);
         int by = y + (int)MathF.Round(vis.ShakeOffset.Y);
@@ -696,6 +710,10 @@ public sealed class HudRenderer
             var ghostColor = Color.Lerp(new Color(235, 78, 68), new Color(255, 244, 224), vis.FlashAlpha);
             _spriteBatch.Draw(_pixel, new Rectangle(rightAligned ? bx + width - ghostW : bx + liveW, by, ghostW - liveW, HealthBarH), ghostColor);
         }
+
+        int pendingW = (int)(width * vis.PendingFrac);
+        if (pendingW > liveW)
+            _spriteBatch.Draw(_pixel, new Rectangle(rightAligned ? bx + width - pendingW : bx + liveW, by, pendingW - liveW, HealthBarH), AbsorbAction.Glow);
 
         if (liveW > 0)
         {

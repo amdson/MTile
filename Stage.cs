@@ -52,6 +52,9 @@ public sealed class Stage
     // below this world Y (px, Y-down) is KO'd and respawns like any other death.
     // Null = no void. See Simulation.VoidY, Stages/IslandStage.cs.
     public float?             VoidY;
+    // Where the high wind starts (world Y, px): a player above it is blown toward the middle
+    // of the stage and, if they stay, hurt. Null = none. See World/HighWind.cs.
+    public float?             WindY;
     // Background light: a render-only light floor, 0..1 (TerrainLightField.Ambient). Terrain,
     // the back wall and characters are never drawn darker than this, so it is what a roofed
     // stage looks like away from any sky or Glowstone ('Y' in a level file). 0 = sky and
@@ -88,6 +91,10 @@ public sealed class StageBackdrop
 public static partial class Stages
 {
     private static readonly Dictionary<string, Stage> _registry = new(StringComparer.OrdinalIgnoreCase);
+
+    // The highest ground in the garden's generated hills (WorldGenerator.SurfaceY between its
+    // walls); GardenStageWorldTests checks it against the level file.
+    private const int GardenHilltopRow = -2;
 
     static Stages()
     {
@@ -510,6 +517,7 @@ public static partial class Stages
             PlayerSpawn   = new Vector2(-300f, 0f),
             SecondSpawn   = new Vector2(300f, 0f),
             Versus        = true,
+            WindY         = HighWind.LineAbove(GardenHilltopRow),
             Populate      = _ => { },
         });
 

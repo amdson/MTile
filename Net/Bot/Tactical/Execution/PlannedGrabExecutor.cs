@@ -232,7 +232,9 @@ public sealed class PlannedGrabExecutor : IExecutor
             float left  = ctx.Void.RimDistance(v, v.Me.X, feet, -1);
             float right = ctx.Void.RimDistance(v, v.Me.X, feet,  1);
             int side    = left < right ? -1 : 1;
-            if (MathF.Min(left, right) < 116f && !ctx.Void.HasJumpableGap(v, v.Me.X, feet, side, out _, out _, out _))
+            // Forward only: a backward throw is too weak to ring anyone out (GrabAction.ThrowVelocity).
+            if (side == v.Toward
+                && MathF.Min(left, right) < 116f && !ctx.Void.HasJumpableGap(v, v.Me.X, feet, side, out _, out _, out _))
                 return Vector2.Normalize(new Vector2(side, -0.14f));
         }
 

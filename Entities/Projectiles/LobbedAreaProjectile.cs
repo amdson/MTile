@@ -151,6 +151,16 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
     public bool     ContactPending => _contactPending;
     public Vector2  SpawnPos       => _spawnPos;
     public EntityId ThrowerId      => _throwerId;
+    public int      HitId          => _hitId;
+
+    // A clod left `thrower`'s hand: start their wait before the next block grab, which a hit
+    // by `hitId` ends (PlayerCharacter.OnClodThrown).
+    internal static void TellThrower(IEntitySpawner spawner, EntityId thrower, int hitId)
+    {
+        if (spawner == null || thrower.IsNone) return;
+        foreach (var p in spawner.Players)
+            if (p.Id == thrower) p.OnClodThrown(hitId);
+    }
     public bool     SelfHarmArmed  => _selfHarmArmed;
 
     // hitId/tileType are immutable (ctor) — recorded so Rehydrate can reconstruct via
@@ -266,7 +276,7 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
         if (_contactPending)
         {
             _contactPending = false;
-            if (_tracking) Detach();
+            if (_tracking) Detach(spawner);
             Body.Velocity = _contactVel;
             Detonate(hitboxes, spawner, bodyHit: _contactBody);
             Body.Velocity = Vector2.Zero;
@@ -687,6 +697,7 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
                 origin: center,
                 launchDecay: coreDecay,
                 hitstunSecondsOverride: coreStun,
+                guardHolds: isClod,          // a raised shield stops a clod of any size
                 hitstopSecondsOverride: BurstHitstopSeconds,
                 selfHarmTarget: selfHarmTarget));
 
@@ -792,7 +803,7 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
     {
         var cfg   = MovementConfig.Current;
         var point = spawner?.Resolve(_pointId) as PullPointEntity;
-        if (point == null || point.IsDead) { Detach(); return false; }
+        if (point == null || point.IsDead) { Detach(spawner); return false; }
 
         if (point.Driven)
         {
@@ -875,7 +886,7 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
         // immediately with the clod's own built-up velocity.
         if (outsideT >= 0.5f)
         {
-            Detach();
+            Detach(spawner);
             return false;
         }
 
@@ -906,13 +917,14 @@ public class LobbedAreaProjectile : Projectile, IContactSensor
 
         if ((chaseVel - targetVel).Length() < cfg.GrabCatchSpeed
             || _chaseTime >= cfg.GrabChaseMaxSeconds)
-            Detach();
+            Detach(spawner);
         return false;
     }
 
     // Let go of the point: a free ballistic lob from here.
-    private void Detach()
+    private void Detach(IEntitySpawner spawner)
     {
+        TellThrower(spawner, _throwerId, _hitId);
         _tracking      = false;
         _selfHarmArmed = false;
         GravityScale   = MovementConfig.Current.GrabClodGravityScale;

@@ -5,6 +5,9 @@
   //pvp: island, fractured_
   // minigame: bird_cliff
   // adventure: home (the hub where adventure mode starts - the web lobby's "Adventure"; doors travel to other stages, offline only)
+  // bosses with new triangle-drawn art (2026-12-20), by the stage that hosts each:
+  //   "warlord" (Warlord) | "hill" (Zeus, at the summit) | "prism" (Prism) | "warden" (Warden) | "quillback" (Quillback) - the five picked for further work
+  //   "hand" (The Hand - the new block-placing boss; also behind the cave door in "home")
   "Stage": "island",
   "WindowWidth": 1000,
   "WindowHeight": 900,
@@ -46,7 +49,7 @@
   "DebugDrawMetaballDemo": false,
   "DebugDrawGlowDemo": false,
   "SpawnSecondPlayer": true,
-  "BotOpponent": "Tactician",
+  "BotOpponent": "Master",
   "SecondPlayerOffsetX": 96,
   "SecondPlayerOffsetY": 0,
   "TimeScale": 1.0

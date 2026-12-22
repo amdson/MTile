@@ -27,18 +27,18 @@ public static class FrameData
     //    Smash model — no hit-confirm recovery discount, so hit/block/whiff share one rhythm
     //    and misspaced shield hits stay grabbable on ~250 ms human reaction). Next combo
     //    step still ignores the recovery countdown via EntryFromAnyRecoveryIndex.
-    //    S3's startup is 7 so the string stays a true combo (S2's full hitstun ends the
-    //    frame S3 lands).
-    public static class GroundSlash1  { public const float Total = 12   / F, Startup =  5   / F, Active = 3    / F, EndLag = 20   / F; }
-    public static class GroundSlash2  { public const float Total = 10.8f/ F, Startup =  4   / F, Active = 3    / F, EndLag = 26   / F; }   // +30% over S1: stopping or getting blocked at S2 costs more; S3 ignores it
-    public static class GroundSlash3  { public const float Total = 16.2f/ F, Startup =  7   / F, Active = 4    / F, EndLag = 24   / F; }
-    public static class CrouchSlash   { public const float Total = 13.8f/ F, Startup =  7   / F, Active = 3    / F, EndLag = 16   / F; }
+    //    2f startup on every ground and air slash (trial, 2026-12-21; was 4-7f, down-air 10f):
+    //    Total dropped by the same amount, so the follow-through and EndLag are unchanged.
+    public static class GroundSlash1  { public const float Total =  9   / F, Startup =  2   / F, Active = 3    / F, EndLag = 20   / F; }
+    public static class GroundSlash2  { public const float Total =  8.8f/ F, Startup =  2   / F, Active = 3    / F, EndLag = 26   / F; }   // +30% over S1: stopping or getting blocked at S2 costs more; S3 ignores it
+    public static class GroundSlash3  { public const float Total = 11.2f/ F, Startup =  2   / F, Active = 4    / F, EndLag = 24   / F; }
+    public static class CrouchSlash   { public const float Total =  8.8f/ F, Startup =  2   / F, Active = 3    / F, EndLag = 16   / F; }
 
     // ── Air slashes (AS1 → AS2; AS1's tail is skipped when chaining into AS2).
-    public static class AirSlash1     { public const float Total = 12   / F, Startup =  6   / F, Active = 3    / F, EndLag = 14   / F; }
-    public static class AirSlash2     { public const float Total = 13.8f/ F, Startup =  7   / F, Active = 4    / F, EndLag = 16   / F; }
-    public static class AirTurnSlash  { public const float Total = 12   / F, Startup =  7   / F, Active = 3    / F, EndLag = 16   / F; }
-    public static class DownAirSlash  { public const float Total = 16.2f/ F, Startup = 10   / F, Active = 4    / F, EndLag = 16   / F; }
+    public static class AirSlash1     { public const float Total =  8   / F, Startup =  2   / F, Active = 3    / F, EndLag = 14   / F; }
+    public static class AirSlash2     { public const float Total =  8.8f/ F, Startup =  2   / F, Active = 4    / F, EndLag = 16   / F; }
+    public static class AirTurnSlash  { public const float Total =  7   / F, Startup =  2   / F, Active = 3    / F, EndLag = 16   / F; }
+    public static class DownAirSlash  { public const float Total =  8.2f/ F, Startup =  2   / F, Active = 4    / F, EndLag = 16   / F; }
     // DashSlash (todo I): space-creating poke with 8f startup and one consistent 22f tail.
     public static class DashSlash     { public const float Total = 13   / F, Startup =  8   / F, Active = 4    / F, EndLag = 22   / F; }
 

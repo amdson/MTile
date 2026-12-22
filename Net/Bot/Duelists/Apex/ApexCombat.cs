@@ -815,7 +815,7 @@ public sealed class ApexClodThrow : BotManeuver
 
     public override float Score(BotView v)
     {
-        if (!v.Grounded || !ApexSense.CanAttack(v, early: 0)) return 0f;
+        if (!v.Grounded || !ApexSense.CanAttack(v, early: 0) || !ApexSense.CanBlockGrab(v)) return 0f;
         if (v.Self.Combat.BlocksAttack || v.Self.Combat.GuardCharged) return 0f;
         if (ApexSiegeDodge.IsImminentDanger(v, v.Me)) return 0f;
         if (ApexSense.IsImminentTntDanger(v, v.Me)) return 0f;

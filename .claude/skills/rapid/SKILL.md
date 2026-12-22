@@ -23,9 +23,9 @@ explicitly NOT the metric.
 - **Answer questions as answers.** If the user asks "why does X happen" or
   "is Y plausible", read the code and answer — don't fix, don't instrument,
   don't propose a workplan unless asked.
-- **Keep replies short.** Lead with what changed or the answer, 1–4 sentences.
-  No headers, no bullet lists of implications, no expectation-setting about what
-  they'll observe. They're about to observe it.
+- **Reply with what the user needs for their next in-game try.** Lead with what
+  changed or the answer, and leave out predictions of what they'll observe.
+  They're about to observe it.
 - **Mark throwaway edits** with a brief `TEMP EXPERIMENT` comment so the session's
   accumulated hacks are greppable. Keep a running mental list; when the user asks
   "where are we" or "what did we change", summarize the TEMP set concisely.

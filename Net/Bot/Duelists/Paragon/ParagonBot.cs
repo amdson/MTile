@@ -29,6 +29,7 @@ public sealed class ParagonBot : IRemoteInputSource, IAttackPacedBot
     private readonly SpikeGuard    _spikes   = new();
     private readonly AstraCrossing _crossing = new();
     private readonly AttackPacing  _pace     = new();
+    private readonly ParagonPlan   _plan;
 
     private readonly BotManeuver[]    _moves;
     private readonly EdgeThrow        _throw;
@@ -38,12 +39,15 @@ public sealed class ParagonBot : IRemoteInputSource, IAttackPacedBot
     private readonly EdgeSling        _sling;
     private readonly ApexClodThrow    _clod;
     private readonly ParagonAirSpike  _airSpike;
+    private readonly ParagonStandoff  _standoff;
+    private readonly ParagonParryStab _parryStab;
 
     private BotManeuver _active;
     private PlayerInput _previous;
     private bool _inCrossing;
     private int  _idle, _quiet, _watch, _stuck, _jump, _dashAt = -100, _sincePress = 999, _sinceMove;
     private float _hp, _enemyHp, _gap;
+    private float _taken;   // damage taken this life; it only falls on a respawn (a heal raises HP too)
     private bool _reserveGuard;
 
     // Diverse-play tracking across the 4 neutral/setup families (CrystalStrip, WallTrap,
@@ -62,12 +66,30 @@ public sealed class ParagonBot : IRemoteInputSource, IAttackPacedBot
 
     public float AttackCooldownScale { get => _pace.Scale; set => _pace.Scale = value; }
     internal ApexSense Sense => _sense;
+    internal ParagonPlan Plan => _plan;
+
+    // Ablation: turn one part of the plan layer off (heal / deny / siege / finish).
+    public ParagonBot Set(string knob, bool on)
+    {
+        switch (knob)
+        {
+            case "heal":   _plan.HealOn   = on; break;
+            case "deny":   _plan.DenyOn   = on; break;
+            case "siege":  _plan.SiegeOn  = on; break;
+            case "finish": _plan.FinishOn = on; break;
+            case "standoff":  _standoff.Enabled  = on; break;
+            case "parrystab": _parryStab.Enabled = on; break;
+            default: throw new ArgumentException($"unknown knob '{knob}'");
+        }
+        return this;
+    }
     internal string Active => _active?.Name ?? (_inCrossing ? "AstraCrossing" : "-");
 
     public ParagonBot(int seed = 1, int selfIndex = 0)
     {
         _side = selfIndex;
         _view = new BotView { Rng = new Random(seed) };
+        _plan     = new ParagonPlan(_sense);
         _throw    = new EdgeThrow(_sense);
         _strip    = new ParagonCrystalStrip(_sense);
         _wall     = new ParagonWallBuild(_sense);
@@ -75,6 +97,8 @@ public sealed class ParagonBot : IRemoteInputSource, IAttackPacedBot
         _sling    = new EdgeSling(_sense);
         _clod     = new ApexClodThrow(_sense) { FinishDrag = true };
         _airSpike = new ParagonAirSpike(_sense);
+        _standoff  = new ParagonStandoff(_sense, _plan) { Enabled = false };
+        _parryStab = new ParagonParryStab(_sense);
 
         _moves = new BotManeuver[]
         {
@@ -91,6 +115,8 @@ public sealed class ParagonBot : IRemoteInputSource, IAttackPacedBot
             _strip,
             _wave,
             _airSpike,
+            _standoff,
+            _parryStab,
             new EdgeKick(_sense),
             new PivotSlash(_sense),
             new ApexAirCombat(_sense),
@@ -124,7 +150,7 @@ public sealed class ParagonBot : IRemoteInputSource, IAttackPacedBot
 
         if (v.MyHealth < _hp && _active is not (EscapeGrabManeuver or ApexParry) && !_throw.Holding(v))
             Stop(v, ref input);
-        if (v.MyHealth > _hp + 1f)
+        if (v.Self.Combat.DamageTaken < _taken)
         {
             Stop(v, ref input);
             _jump = _watch = _stuck = 0;
@@ -133,6 +159,7 @@ public sealed class ParagonBot : IRemoteInputSource, IAttackPacedBot
         _quiet   = v.TargetHealth < _enemyHp ? 0 : _quiet + 1;
         _enemyHp = v.TargetHealth;
         _hp      = v.MyHealth;
+        _taken = v.Self.Combat.DamageTaken;
         ReadField(v);
 
         // Continue committed fissure crossing unless grabbed or a point-blank DownAir spike opens.
@@ -192,6 +219,7 @@ public sealed class ParagonBot : IRemoteInputSource, IAttackPacedBot
         s.TargetBack     = s.TargetOffStage ? 0f : s.Void.RimDistance(v, v.TargetPos.X,
             v.TargetPos.Y + feet - v.Me.Y, v.Toward);
         _gap          = s.PredictedGap(v, 5);
+        _plan.Update(v, _gap);
         _watch        = s.Action == nameof(BlockGrabAction) ? 18 : Math.Max(0, _watch - 1);
         _reserveGuard = _watch > 0 && _gap is > 85f and < 265f && _quiet < 150;
         _clod.RepeatFrames = s.OpponentUsesClods ? 2 : 14;
@@ -253,6 +281,30 @@ public sealed class ParagonBot : IRemoteInputSource, IAttackPacedBot
         return rawScore + delta > 0.1f ? delta : 0f;
     }
 
+    // What the plan makes of this move right now.
+    private float PlanDelta(BotView v, BotManeuver m, Family fam)
+    {
+        if (fam == Family.Reflex) return 0f;
+        switch (_plan.Now)
+        {
+            case ParagonPlan.Goal.Heal:
+                // Nothing that walks into reach. What keeps them off, or busy at range, is fine.
+                if (m == _standoff) return 0f;
+                if (fam == Family.Melee && _gap > 60f || m is PivotPursuit) return -9f;
+                if (fam == Family.WallTrap && _gap < 170f) return 0.45f;
+                if (fam == Family.CrystalStrip && _gap < 150f) return 0.25f;
+                return 0f;
+            case ParagonPlan.Goal.Deny when _plan.Urgent:
+                // Only what can touch them before the heal is through.
+                if (fam is Family.WallTrap || fam == Family.CrystalStrip && _gap > 95f) return -9f;
+                if (fam == Family.Clod && !_sense.TargetGuarding) return 0.35f;
+                if (fam is Family.Melee or Family.Aerial) return 0.2f;
+                return 0f;
+            default:
+                return 0f;
+        }
+    }
+
     private void Choose(BotView v, ref PlayerInput input)
     {
         BotManeuver best = null;
@@ -275,7 +327,8 @@ public sealed class ParagonBot : IRemoteInputSource, IAttackPacedBot
 
             float raw = m.Score(v);
             if (raw <= 0f) continue;
-            float score = raw + DiversityDelta(v, m, fam, raw);
+            float score = raw + DiversityDelta(v, m, fam, raw) + PlanDelta(v, m, fam);
+            if (score <= 0f) continue;
             // Reflex defense preempts non-reflex actions cleanly (1.5f catches parry/dodge!).
             if (_active != null && score < 1.5f) continue;
             if (score > threshold) { best = m; threshold = score; }
@@ -363,9 +416,12 @@ public sealed class ParagonBot : IRemoteInputSource, IAttackPacedBot
         if (_reserveGuard) pocket = 95f;
         if (MathF.Abs(v.Dy) > 28f && !s.TargetOffStage) pocket = 8f;
         if (s.TargetOffStage) pocket = 20f;
+        bool healing = _plan.Now == ParagonPlan.Goal.Heal;
+        if (healing) pocket = _plan.HealPocket;
+        else if (_plan.Now == ParagonPlan.Goal.Deny && _plan.Urgent && !attack) pocket = 19f;
 
         int dir = _gap > pocket + 4f ? v.Toward : _gap < pocket - 6f ? -v.Toward : 0;
-        if (dir == -v.Toward && (s.MyBack < 7 * T || s.WallBehind(v) || (chase && !attack))) dir = 0;
+        if (dir == -v.Toward && (s.MyBack < 7 * T || s.WallBehind(v) || (chase && !attack && !healing))) dir = 0;
         if (dir == 0 && v.Facing != v.Toward && _gap < 80f) dir = v.Toward;
 
         if (dir != 0 && v.Grounded && (dir > 0 ? s.RimRight : s.RimLeft) <= 3 * T)

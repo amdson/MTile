@@ -72,12 +72,14 @@ internal sealed class AvalancheLauncher
     }
 
     // Walk back along the line from the launch point until the cursor is buried with a
-    // solid cell under it too (so a chipped surface can't un-bury the charge mid-hold).
+    // solid cell under it too (so a chipped surface can't un-bury the charge mid-hold). Out
+    // of BlockPaintAction.EruptReach the hold would never charge, so those points don't count.
     public static bool FindChargePoint(BotView v, Vector2 origin, Vector2 dir, float runUp, out Vector2 p)
     {
         for (float back = runUp; back <= runUp + 8f * Chunk.TileSize; back += Chunk.TileSize * 0.5f)
         {
             p = origin - dir * back;
+            if (Vector2.Distance(v.Me, p) > BlockPaintAction.EruptReach) continue;
             if (v.Solid(p) && v.Solid(p + new Vector2(0f, Chunk.TileSize))) return true;
         }
         p = default;

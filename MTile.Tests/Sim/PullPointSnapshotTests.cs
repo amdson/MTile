@@ -51,7 +51,7 @@ public class PullPointSnapshotTests(ITestOutputHelper output)
             if (e is PullPointEntity pt)
             {
                 var g = pt.Group;
-                sb.Append($"|driven{pt.Driven}|tgt{Bits(pt.TargetPos.X)},{Bits(pt.TargetPos.Y)}|harv{pt.HarvestBlocks}|ball{pt.BallId.Index}.{pt.BallId.Generation}|n{g.Count}|s{Bits(g.Strain)}|snap{g.Snapped}");
+                sb.Append($"|driven{pt.Driven}|tgt{Bits(pt.TargetPos.X)},{Bits(pt.TargetPos.Y)}|harv{pt.HarvestBlocks}|ball{pt.BallId.Index}.{pt.BallId.Generation}|n{g.Count}|s{Bits(g.Strain)}|give{Bits(g.Give)}");
                 for (int i = 0; i < g.Count; i++)
                 {
                     var m = g.Members[i];

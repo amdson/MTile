@@ -254,6 +254,33 @@ public class GuardTests(ITestOutputHelper output)
         Assert.Equal(0f, c.LastBlockLeak, 3);
     }
 
+    // A thrown clod hits harder the more blocks it holds, but a raised shield stops it
+    // whatever its size: chip, no hitstun, and the stance stays up.
+    [Theory]
+    [InlineData(2)]
+    [InlineData(9)]
+    public void HeldGuardBlocksAThrownClodOfAnySize(int blocks)
+    {
+        float y = 6f * Chunk.TileSize - PlayerCharacter.Radius;
+        var terrain = SimTerrain.FromAscii(string.Join("\n",
+            System.Linq.Enumerable.Repeat(new string('O', 40), 6).Concat(System.Linq.Enumerable.Repeat(new string('X', 40), 2))));
+        var sim = new Simulation(terrain, new Vector2(100f, y));
+        var guard = new PlayerInput { Shift = true, MouseWorldPosition = new Vector2(400f, y) };
+        for (int f = 0; f < 40; f++) sim.Step(guard);
+        var p = sim.Player;
+        Assert.True(p.Abilities.Combat.GuardActive, "setup: the guard should be up");
+        float before = p.Health;
+        sim.SpawnEntity(LobbedAreaProjectile.MakeAutoThrown(p.Body.Position + new Vector2(80f, 0f),
+            new Vector2(-400f, -20f), blocks, TileType.Dirt, 9001, Faction.Enemy));
+        for (int f = 0; f < 40 && p.Abilities.Combat.LastBlockFrame <= 0; f++) sim.Step(guard);
+
+        var c = p.Abilities.Combat;
+        output.WriteLine($"{blocks} blocks: lost {before - p.Health:F3} of {LobbedAreaProjectile.BodyDamage(blocks):F2}");
+        Assert.True(c.LastBlockFrame > 0, "setup: the clod should have met the guard");
+        Assert.True(c.GuardActive && !c.GuardBroken && !c.HitstunActive, "the shield holds");
+        Assert.True(before - p.Health < 0.5f * LobbedAreaProjectile.BodyDamage(blocks), "chip only");
+    }
+
     // ...and the same late hit one weight class up leaks and breaks (the heavies and
     // grabs are what beat a held guard).
     [Fact]
@@ -506,6 +533,62 @@ public class GuardTests(ITestOutputHelper output)
         Assert.True(back > 0, "Guard should come back after the cooldown.");
         Assert.True(back - lastOfFirstRun > cooldown,
             $"Re-press must wait out the cooldown (gap {back - lastOfFirstRun}, cooldown {cooldown}).");
+    }
+
+    // ── What a perfect parry costs the attacker ─────────────────────────────────
+
+    // A masher throws the ground string into a guard. Blocked, the string keeps coming; its
+    // first hit perfectly parried, they may not start anything until the parry's lag is over.
+    [Theory]
+    [InlineData(18, true)]
+    [InlineData(5, false)]
+    public void PerfectParry_StopsAMashersString(int guardFrame, bool parries)
+    {
+        const float SimDt = 1f / 60f;
+        float y = 2f * Chunk.TileSize - PlayerCharacter.Radius;
+        var terrain = SimTerrain.FromAscii(@"
+            OOOOOOOOOOOOOOOOOOOOOOOOOOOO
+            OOOOOOOOOOOOOOOOOOOOOOOOOOOO
+            XXXXXXXXXXXXXXXXXXXXXXXXXXXX", originTileX: 0, originTileY: 0);
+        var aimRight = new Vector2(220f, y);
+        var aimLeft  = new Vector2(0f, y);
+        var guard = new InputScript()
+            .For(guardFrame, new PlayerInput { MouseWorldPosition = aimRight })
+            .Forever(new PlayerInput { MouseWorldPosition = aimRight, Shift = true });
+        var masher = new InputScript().For(20, new PlayerInput { MouseWorldPosition = aimLeft, Left = true });
+        for (int i = 0; i < 30; i++)
+            masher = masher.For(2, new PlayerInput { MouseWorldPosition = aimLeft, LeftClick = true })
+                           .For(2, new PlayerInput { MouseWorldPosition = aimLeft });
+
+        int stopped = -1, next = -1;
+        bool parried = false, firstOver = false;
+        SimRunner.RunMulti(new SimConfigMulti
+        {
+            Terrain = terrain, Frames = 140, Dt = SimDt, Gravity = new Vector2(0f, 600f),
+            Players = new[]
+            {
+                new SimPlayer { StartPosition = new Vector2(70f, y),  Script = guard },
+                new SimPlayer { StartPosition = new Vector2(125f, y), Script = masher, Faction = Faction.Neutral },
+            },
+        },
+        onFrame: (f, ps) =>
+        {
+            var c = ps[0].Abilities.Combat;
+            if (stopped < 0 && (c.LastParryFrame > 0 || c.LastBlockFrame > 0)) { stopped = f; parried = c.LastParryFrame > 0; }
+            if (stopped < 0 || next >= 0) return;
+            bool slashing = ps[1].CurrentAction is SlashLikeAction;
+            if (!slashing) firstOver = true;
+            else if (firstOver || ps[1].CurrentAction is not GroundSlash1) next = f;
+        });
+
+        int lag = SimFrames.FromSeconds(CombatState.ParriedRecoverySeconds, SimDt)
+                + SimFrames.FromSeconds(CombatState.GuardParryHitstopSeconds, SimDt);
+        output.WriteLine($"stopped @{stopped} parried={parried}, next attack @{next}, lag {lag}");
+        Assert.True(stopped > 0, "setup: the first slash should have met the guard");
+        Assert.Equal(parries, parried);
+        Assert.True(next > 0, "the masher should get to attack again eventually");
+        if (parries) Assert.True(next - stopped >= lag, $"attacked {next - stopped}f after being parried");
+        else         Assert.True(next - stopped <  lag, $"a plain block should not cost this much ({next - stopped}f)");
     }
 
     // ── Movement & locked facing while guarding ─────────────────────────────────

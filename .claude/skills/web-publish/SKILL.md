@@ -37,7 +37,7 @@ MonoGame's own mgcb tool (pinned in `.config/dotnet-tools.json` — run `dotnet 
 `.fx` compile needs `d3dcompiler_47.dll`, which has no macOS build at all. So the Mac web build uses
 the shader-free `Content.Mac.mgcb`, and `CapsuleSplat`/`MetaballComposite` are absent from the
 payload. Harmless today — their only consumer is the metaball dev preview that `game_config.json`
-leaves off, and `Game1.cs:485-489` catches the `ContentLoadException` — but publish from Windows if
+leaves off, and `Game1.cs` catches the `ContentLoadException` — but publish from Windows if
 those shaders ever reach the real render path.
 
 Browser smoke tests (Playwright, headless Chromium + SwiftShader) live in `MTile.Web/smoke/`:

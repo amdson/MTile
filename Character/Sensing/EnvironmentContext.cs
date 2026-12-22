@@ -45,10 +45,17 @@ public class EnvironmentContext
     // meanings (dropdown off a ledge, fast-fall, ledge/wall drop, tumble DI) fire, and by
     // CrouchSlashAction, which declines a crouch held only by this request.
     public bool     SeedCrouch;
+    // For AbsorbAction. Hurt: alive and below max HP. LastDamageFrame: the last frame HP was lost
+    // to anything. Heal: HP the action asks for this frame, paid by PlayerCharacter.Update right
+    // after the action runs.
+    public bool     Hurt;
+    public int      LastDamageFrame;
+    public float    Heal;
     public IntentBuffer Intents;      // gesture-parsed action intents (Click, LongClick, Stab, PressEdge); action FSM reads + consumes
     public InputParser  InputParser;  // gesture parser; actions that claim an active LMB hold suppress its release intents
     public void ClaimActivePress()     => InputParser?.ClaimActivePress();
     public void ClaimBareActivePress() => InputParser?.ClaimBareActivePress();
+    public bool ShiftPressIsHold       => InputParser?.ShiftPressIsHold(CurrentFrame, Dt) == true;
     public ConditionState Condition;  // combat condition flags (Slash2Ready, RecoveryActive, …) — lives on PlayerAbilityState
     public CombatState    Combat;     // defensive condition: hitstun, stun, last-hit data — gates jump preconditions etc.
     public CombatSystem   CombatSystem; // sim-shared hit resolver — actions read PeekRecoil(HitId) to apply Newton's-third-law back-impulse
