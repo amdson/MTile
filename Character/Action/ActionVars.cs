@@ -128,24 +128,8 @@ public struct ActionVars
     // keeps the victim's bounce instead of re-driving them at the swipe velocity.
     public bool     SlamReleased;
 
-    // AbsorbAction (the heal). AbsorbLo/Hi: the blocks the ring has taken, one bit per cell of an
-    // 11x11 square about AbsorbOrigin. AbsorbFill: what those blocks are worth, 0..1 of a full heal.
-    // AbsorbProgress: how close the gulp is, 0..1 (runs ahead of Fill once the blocks in reach
-    // have run out). AbsorbWork: seconds banked on AbsorbNext, the block being taken now (cell
-    // index, -1 = none; NextFrac 0..1 of it done). AbsorbRing: distance of the farthest taken
-    // block, px. AbsorbGulped: paid out, the rest is the blocks flying in (AbsorbGulpTime).
-    public int     AbsorbStartFrame;
-    public Vector2 AbsorbOrigin;
-    public ulong   AbsorbLo;
-    public ulong   AbsorbHi;
-    public float   AbsorbFill;
-    public float   AbsorbWork;
-    public int     AbsorbNext;
-    public float   AbsorbNextFrac;
-    public float   AbsorbRing;
-    public float   AbsorbProgress;
-    public bool    AbsorbGulped;
-    public float   AbsorbGulpTime;
+    // AbsorbAction: 0..1 through its clip. The heal itself is PlayerAbilityState.Absorb.
+    public float   AbsorbPose;
 
     // TntSummonAction (RMB -> LMB in open air): creation/charge -> release phase tracking.
     // Flat value types so rollback snapshots copy them verbatim.

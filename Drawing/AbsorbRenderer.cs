@@ -11,13 +11,14 @@ namespace MTile;
 //             face nearest the player, with sap light in the cracks; one ink-and-jade contour
 //             runs round the whole claimed patch, which is the crater to come. Sap streams from
 //             the blocks to the chest. How close it is: the cracks and the light on the chest
-//             go from jade to hot sap, and in the last tenth the cracks open wide.
+//             go from jade to hot sap, and in the last tenth the cracks open a little.
+//             They are hairlines the light barely shows through (user), not a drawn pattern.
 //   payoff  — the blocks' real painted fragments pop up and whip into the chest, turning to
-//             light on the way; one flash, one ring, a few motes.
+//             light on the way; one flash, a few motes.
 //   broken off — the light dies and the cracks close again, in BreakSeconds.
 //
-// Render-only. It reads the action's state once per stepped frame and keeps its own clocks, so
-// the payoff plays out even if the player leaves the action the moment it is paid.
+// Render-only. It reads AbsorbState once per stepped frame and keeps its own clocks, so
+// the payoff plays out whatever the player does the moment it is paid.
 // Two layers: DrawGround (alpha, over the terrain and under the characters, called by
 // ChunkRenderer.DrawOverlays) and DrawGlow (light, over everything, called by Game1).
 public sealed class AbsorbRenderer
@@ -38,7 +39,7 @@ public sealed class AbsorbRenderer
 
     private sealed class Track
     {
-        public int     Start = int.MinValue;    // AbsorbStartFrame of the wind-up being shown
+        public int     Start = int.MinValue;    // AbsorbState.StartFrame of the wind-up being shown
         public float   Show;                    // 1 winding up, runs to 0 when broken off
         public float   Rip = -1f;               // seconds since the payoff, -1 = none
         public bool    Hit;                     // the motes at HitTime have been spawned
@@ -49,6 +50,7 @@ public sealed class AbsorbRenderer
         public readonly TileType[] Type  = new TileType[N];
         public readonly float[]    Shade = new float[N];
         public readonly Point[]    Cell  = new Point[N];
+        public readonly bool[]     Wall  = new bool[N * 4];   // at the payoff: solid ground beyond this side
 
         public void Clear()
         {
@@ -106,40 +108,42 @@ public sealed class AbsorbRenderer
         if (anim != null) anim.TryDrawnBoneOrigin("chest", AttackGlowSystem.RigRoot(p, anim, scale), anim.DisplayFacing, out t.Chest);
         t.Feet = new Vector2(p.Body.Position.X, p.Body.Bounds.Bottom);
 
-        var  vars   = p.CurrentActionVars;
-        bool acting = p.IsAlive && p.CurrentAction is AbsorbAction && vars.AbsorbProgress > 0f;
-        if (acting && !vars.AbsorbGulped)
+        var  heal   = p.Abilities.Absorb;
+        bool acting = p.IsAlive && heal.On && heal.Progress > 0f;
+        if (acting && !heal.Gulped)
         {
-            if (t.Start != vars.AbsorbStartFrame) { t.Clear(); t.Start = vars.AbsorbStartFrame; }
+            if (t.Start != heal.StartFrame) { t.Clear(); t.Start = heal.StartFrame; }
             t.Show     = 1f;
-            t.Progress = vars.AbsorbProgress;
-            t.Fill     = vars.AbsorbFill;
-            t.Origin   = vars.AbsorbOrigin;
-            t.Next     = vars.AbsorbNext;
-            t.NextFrac = vars.AbsorbNextFrac;
+            t.Progress = heal.Progress;
+            t.Fill     = heal.Fill;
+            t.Origin   = heal.Origin;
+            t.Next     = heal.Next;
+            t.NextFrac = heal.NextFrac;
             t.Flow    += dt * MathHelper.Lerp(0.9f, 2.2f, t.Progress);
             for (int i = 0; i < N; i++)
             {
-                bool taken = AbsorbAction.IsTaken(in vars, i);
+                bool taken = AbsorbAction.IsTaken(in heal, i);
                 if (!taken) t.Age[i] = -1f;
                 if (!taken && i != t.Next) continue;
-                Remember(t, in vars, i, chunks);
+                Remember(t, in heal, i, chunks);
                 if (!taken) continue;
                 if (t.Age[i] < 0f) { t.Age[i] = 0f; Chips(ps, t, i); }
                 else t.Age[i] += dt;
             }
         }
-        else if (acting && t.Rip < 0f && t.Start == vars.AbsorbStartFrame)
+        else if (acting && t.Rip < 0f && t.Start == heal.StartFrame)
         {
             // The last block is claimed on the very frame it goes, so its type is the one
             // remembered while it was next.
             for (int i = 0; i < N; i++)
-                if (AbsorbAction.IsTaken(in vars, i) && t.Age[i] < 0f)
+                if (AbsorbAction.IsTaken(in heal, i) && t.Age[i] < 0f)
                 {
                     t.Age[i] = 0f;
-                    if (i != t.Next) Remember(t, in vars, i, null);
+                    if (i != t.Next) Remember(t, in heal, i, null);
                 }
-            t.Rip = 0f; t.Show = 0f; t.Progress = 1f; t.Fill = vars.AbsorbFill; t.Next = -1;
+            for (int i = 0; i < N * 4; i++)
+                t.Wall[i] = t.Age[i / 4] >= 0f && chunks.GetCellState(t.Cell[i / 4].X + SideX(i & 3), t.Cell[i / 4].Y + SideY(i & 3)) == TileState.Solid;
+            t.Rip = 0f; t.Hit = false; t.Show = 0f; t.Progress = 1f; t.Fill = heal.Fill; t.Next = -1;
             Grit(ps, t);
         }
         else if (t.Rip < 0f && t.Show > 0f)
@@ -154,9 +158,9 @@ public sealed class AbsorbRenderer
         if (t.Rip >= RipSeconds) t.Clear();
     }
 
-    private static void Remember(Track t, in ActionVars vars, int i, ChunkMap chunks)
+    private static void Remember(Track t, in AbsorbState heal, int i, ChunkMap chunks)
     {
-        var (x, y) = AbsorbAction.Cell(in vars, i);
+        var (x, y) = AbsorbAction.Cell(in heal, i);
         t.Cell[i] = new Point(x, y);
         t.Type[i] = chunks != null ? chunks.GetCellType(x, y) : TileType.Dirt;
     }
@@ -166,21 +170,25 @@ public sealed class AbsorbRenderer
     {
         foreach (var t in _tracks)
         {
-            if (t.Rip >= 0f) { Fragments(t, in overlay, glow: false); continue; }
+            if (t.Rip >= 0f) { Fragments(t, in overlay, glow: false); overlay.Plain(); continue; }
             if (t.Show <= 0f) continue;
             for (int i = 0; i < N; i++)
                 if (t.Age[i] >= 0f || i == t.Next) t.Shade[i] = light.ShadeAt(t.Cell[i].X, t.Cell[i].Y);
 
             for (int i = 0; i < N; i++)
                 if (t.Age[i] >= 0f) Contour(batch, t, i, wash: true, t.Show);
-            var core = Color.Lerp(Ash, Heat(t.Progress), t.Show);
+            var   core = Color.Lerp(Ash, Heat(t.Progress), t.Show);
+            float hot  = Smooth((t.Progress - 0.25f) / 0.75f);
             for (int i = 0; i < N; i++)
             {
                 float grow = Crack(t, i);
                 if (grow <= 0f) continue;
-                float w = CrackWidth(t);
-                Cracks(batch, t, i, grow, w,         Ink  * (0.85f * t.Show));
-                Cracks(batch, t, i, grow, w * 0.55f, core * (0.9f * t.Show));
+                // Hairlines: the block's own colour gone dark, and a thread of light down in it.
+                float w    = CrackWidth(t);
+                var   rock = TilePalette.BaseColor(t.Type[i]);
+                var   dark = Color.Lerp(rock, Color.Black, 0.78f - 0.42f * rock.G / 255f);   // less on snow
+                Cracks(batch, t, i, grow, w,         dark * (0.34f * t.Show));
+                Cracks(batch, t, i, grow, w * 0.45f, core * (MathHelper.Lerp(0.18f, 0.34f, hot) * t.Show), patchy: true);
             }
             for (int i = 0; i < N; i++)
                 if (t.Age[i] >= 0f) Contour(batch, t, i, wash: false, t.Show);
@@ -211,17 +219,16 @@ public sealed class AbsorbRenderer
         {
             float grow = Crack(t, i);
             if (grow <= 0f) continue;
-            // Lit from inside: a wide soft light along the cracks and a thin hot line in them.
+            // Lit from inside: a soft light along the cracks. DrawGround paints the cracks themselves.
             float flash = t.Age[i] >= 0f ? 0.5f * (1f - Smooth(t.Age[i] / 0.18f)) : 0f;
             float beat  = 0.85f + 0.15f * MathF.Sin(t.Flow * MathHelper.TwoPi * 1.5f + i);
             float w     = CrackWidth(t);
-            Cracks(batch, t, i, grow, w * 3.2f, Light(heat, lit * (0.10f + 0.16f * hot + 0.3f * last + 0.3f * flash) * beat), soft: true);
-            Cracks(batch, t, i, grow, w * 0.4f, Light(heat, lit * (0.25f + 0.45f * hot + 0.3f * last + flash) * beat));
+            Cracks(batch, t, i, grow, w * 5f, Light(heat, lit * (0.03f + 0.07f * hot + 0.09f * last + 0.10f * flash) * beat), soft: true, patchy: true);
         }
 
         for (int i = 0; i < N; i++)
         {
-            if (t.Age[i] < 0.1f) continue;
+            if (t.Age[i] < 0.1f || (i & 1) != 0) continue;     // every other block: enough to see where it goes
             float phase = t.Flow + Hash(t, i, 3);
             phase -= MathF.Floor(phase);
             Stream(batch, t, i, phase, heat, lit * (0.45f + 0.35f * hot));
@@ -247,19 +254,12 @@ public sealed class AbsorbRenderer
 
         float power = 0.65f + 0.35f * t.Fill;
         float flash = (ReducedFlashes ? 0.45f : 1f) * Smooth((t.Rip - 0.12f) / (HitTime - 0.12f)) * (1f - Smooth((t.Rip - HitTime) / 0.14f));
-        Disc(batch, t.Chest, 26f * power, 1f, Light(Sap, 0.55f * flash));
-        Disc(batch, t.Chest, 12f * power, 1f, Light(Color.White, 0.7f * flash));
+        Disc(batch, t.Chest, 26f * power, 1f, Light(Sap, 0.4f * flash));
+        Disc(batch, t.Chest, 11f * power, 1f, Light(Sap, 0.4f * flash));
+        float held = 1f - Smooth((t.Rip - 0.1f) / 0.12f);
+        Disc(batch, t.Chest, 11f * power, 1f, Light(Sap, 0.35f * held));
         float after = Smooth((t.Rip - HitTime) / 0.05f) * (1f - Smooth((t.Rip - HitTime) / (RipSeconds - HitTime)));
         Disc(batch, t.Chest, MathHelper.Lerp(8f, 15f, after), 1f, Light(Jade, 0.45f * after));
-
-        float ring = (t.Rip - HitTime + 0.02f) / 0.2f;
-        if (ring is <= 0f or >= 1f) return;
-        float o = 1f - (1f - ring) * (1f - ring) * (1f - ring), r = MathHelper.Lerp(6f, 28f * power, o);
-        float half = MathHelper.Lerp(0.9f, 0.2f, ring);
-        var c = Light(Sap, 0.7f * (1f - ring));
-        const int Segs = 36;
-        for (int k = 0; k < Segs; k++)
-            Stroke(batch, t.Chest + Dir(k * MathHelper.TwoPi / Segs) * r, t.Chest + Dir((k + 1) * MathHelper.TwoPi / Segs) * r, half, half, c, c);
     }
 
     // The torn-out blocks. Painted stone and earth while they lift, light by the time they land.
@@ -273,7 +273,7 @@ public sealed class AbsorbRenderer
             if (t.Age[i] < 0f) continue;
             var   tile = Tile(t, i);
             float age  = t.Rip - FarDelay * Vector2.Distance(tile.Center, t.Origin) / far;
-            float pop  = MathHelper.Clamp(age / PopSeconds, 0f, 1f);
+            float pop  = MathHelper.Clamp(t.Rip / PopSeconds, 0f, 1f);     // all of it parts at once
             pop = 1f - (1f - pop) * (1f - pop);
             for (int k = 0; k < tile.Pattern.Pieces.Length; k++)
             {
@@ -290,7 +290,7 @@ public sealed class AbsorbRenderer
                 float scale = MathHelper.Lerp(1f, 0.3f, fly);
                 if (glow)
                 {
-                    if (bright > 0f) overlay.Fragment(tile, k, at, spin, scale, Light(Color.Lerp(Jade, Sap, bright), 0.8f * bright));
+                    if (bright > 0f) overlay.Fragment(tile, k, at, spin, scale, Light(Color.Lerp(Jade, Sap, bright), (0.18f + 0.14f * t.Fill) * bright * (1f - Smooth((fly - 0.7f) / 0.3f))));
                 }
                 else if (bright < 1f)
                     overlay.Fragment(tile, k, at, spin, scale, t.Cell[i].X, t.Cell[i].Y, t.Type[i], t.Shade[i], 1f - bright);
@@ -303,17 +303,19 @@ public sealed class AbsorbRenderer
     {
         var from = Middle(t.Cell[i]) + new Vector2(Hash(t, i, 11) - 0.5f, Hash(t, i, 12) - 0.5f) * 8f;
         var to   = t.Chest - from;
-        var ctrl = (from + t.Chest) * 0.5f + new Vector2(-to.Y, to.X) * ((Hash(t, i, 13) - 0.5f) * 0.7f);
-        float fade = MathF.Sin(MathHelper.Pi * MathF.Min(1f, phase * 1.05f));
-        const int Segs = 7;
+        var ctrl = (from + t.Chest) * 0.5f + new Vector2(-to.Y, to.X) * ((Hash(t, i, 13) - 0.5f) * 0.6f) + new Vector2(0f, -10f);
+        float fade = Smooth(phase / 0.15f) * (1f - Smooth((phase - 0.88f) / 0.12f));
+        const int Segs = 10;
+        static float Ease(float p) => MathHelper.Lerp(p, p * p, 0.35f);
         for (int k = 0; k < Segs; k++)
         {
             float u0 = k / (float)Segs, u1 = (k + 1) / (float)Segs;
-            float p0 = MathF.Max(0f, phase - 0.22f * (1f - u0)), p1 = MathF.Max(0f, phase - 0.22f * (1f - u1));
+            float p0 = MathF.Max(0f, phase - 0.4f * (1f - u0)), p1 = MathF.Max(0f, phase - 0.4f * (1f - u1));
             if (p1 <= p0) continue;
-            Stroke(batch, Curve(from, ctrl, t.Chest, p0 * p0), Curve(from, ctrl, t.Chest, p1 * p1),
-                   0.75f * u0, 0.75f * u1, Light(color, alpha * fade * u0), Light(color, alpha * fade * u1));
+            Stroke(batch, Curve(from, ctrl, t.Chest, Ease(p0)), Curve(from, ctrl, t.Chest, Ease(p1)),
+                   0.9f * u0, 0.9f * u1, Light(color, alpha * fade * u0), Light(color, alpha * fade * u1));
         }
+        Disc(batch, Curve(from, ctrl, t.Chest, Ease(phase)), 2.4f, 1f, Light(color, alpha * fade));
     }
 
     // How far a block's cracks have grown. While it is being claimed they creep in; once it is
@@ -322,25 +324,35 @@ public sealed class AbsorbRenderer
     {
         if (t.Age[i] < 0f) return i == t.Next ? 0.4f * t.NextFrac * t.Show : 0f;
         float snap = 1f - MathHelper.Clamp(t.Age[i] / 0.14f, 0f, 1f);
-        return (MathHelper.Lerp(0.62f, 0.4f, snap * snap * snap) + 0.38f * Smooth((t.Progress - 0.3f) / 0.6f)) * t.Show;
+        return (MathHelper.Lerp(0.62f, 0.4f, snap * snap * snap) + 0.38f * Smooth((t.Progress - 0.3f) / 0.6f))
+             * MathHelper.Lerp(0.78f, 1.05f, Hash(t, i, 31)) * t.Show;
     }
 
     private static float CrackWidth(Track t)      // px, at the root
-        => MathHelper.Lerp(1.1f, 1.7f, t.Progress) + 1.3f * Smooth((t.Progress - 0.9f) / 0.1f);
+        => MathHelper.Lerp(0.75f, 0.95f, t.Progress) + 0.35f * Smooth((t.Progress - 0.9f) / 0.1f);
 
-    private static void Cracks(PrimitiveBatch batch, Track t, int i, float grow, float width, Color color, bool soft = false)
+    // Every block leaves out a few limbs of its fracture, so the patch does not read as one stamp
+    // repeated. Limb: the branch each one grows from, so nothing is left hanging in mid-block.
+    private static readonly int[] Limb = { -1, 0, 0, 0, 1, 0, 0, 2, 1, 3 };
+    private static bool Bare(Track t, int i, int n) => n > 0 && Hash(t, i, 40 + n) < 0.3f;
+
+    // `patchy`: light that shows through in some places and not in others, drifting along the crack.
+    private static void Cracks(PrimitiveBatch batch, Track t, int i, float grow, float width, Color color, bool soft = false, bool patchy = false)
     {
         var tile = Tile(t, i);
-        foreach (var b in tile.Pattern.Branches)
+        for (int n = 0; n < tile.Pattern.Branches.Length; n++)
         {
-            if (grow <= b.Start) continue;
+            var b = tile.Pattern.Branches[n];
+            if (grow <= b.Start || Bare(t, i, n) || (Limb[n] > 0 && Bare(t, i, Limb[n]))) continue;
             float end = MathF.Min(1f, (grow - b.Start) / b.Duration) * (b.Points.Length - 1);
+            float drift = Hash(t, i, 60 + n) * MathHelper.TwoPi + t.Flow * 1.6f;
+            float Patch(float s) => patchy ? 0.1f + 0.9f * Smooth(0.5f + 0.75f * MathF.Sin(drift - s * 1.1f)) : 1f;
             float Half(float s) => 0.5f * width * b.Width * (1f - 0.55f * s / end) * MathHelper.Clamp((end - s) * 1.8f, 0f, 1f);
             for (int k = 0; k < end; k++)
             {
                 float u = MathF.Min(1f, end - k);
                 var a = tile.World(b.Points[k]);
-                Stroke(batch, a, Vector2.Lerp(a, tile.World(b.Points[k + 1]), u), Half(k), Half(k + u), color, color, soft);
+                Stroke(batch, a, Vector2.Lerp(a, tile.World(b.Points[k + 1]), u), Half(k), Half(k + u), color * Patch(k), color * Patch(k + u), soft);
             }
         }
     }
@@ -354,14 +366,14 @@ public sealed class AbsorbRenderer
         float ease = Smooth(t.Age[i] / 0.14f + (light ? 1f : 0f));
         for (int s = 0; s < 4; s++)
         {
-            int dx = s == 1 ? 1 : s == 3 ? -1 : 0, dy = s == 2 ? 1 : s == 0 ? -1 : 0;
-            if (Claimed(t, cell.X + dx, cell.Y + dy)) continue;
+            int dx = SideX(s), dy = SideY(s);
+            if (Claimed(t, cell.X + dx, cell.Y + dy) || (light && !t.Wall[i * 4 + s])) continue;
             var a = s switch { 0 => new Vector2(x, y), 1 => new Vector2(x + T, y), 2 => new Vector2(x + T, y + T), _ => new Vector2(x, y + T) };
             var b = s switch { 0 => new Vector2(x + T, y), 1 => new Vector2(x + T, y + T), 2 => new Vector2(x, y + T), _ => new Vector2(x, y) };
             var inward = new Vector2(-dx, -dy);
             if (wash)
             {
-                var c = Emerald * (0.5f * ease * alpha);
+                var c = Emerald * (0.36f * ease * alpha);
                 batch.Quad(a, b, b + inward * 6f, a + inward * 6f, c, c, Color.Transparent, Color.Transparent);
                 continue;
             }
@@ -370,18 +382,21 @@ public sealed class AbsorbRenderer
             {
                 var next = Vector2.Lerp(a, b, k / 4f);
                 if (k < 4) next += inward * ((Hash(t, i, 20 + s * 4 + k) - 0.35f) * 1.3f);
-                if (light) Stroke(batch, prev, next, 0.8f, 0.8f, Light(Jade, alpha), Light(Jade, alpha));
+                if (light) Stroke(batch, prev, next, 0.8f, 0.8f, Light(Sap, alpha), Light(Sap, alpha));
                 else
                 {
-                    var ink = Ink * (0.8f * ease * alpha);
-                    var jade = Color.Lerp(Ash, Heat(t.Progress), t.Show) * (0.9f * ease * alpha);
-                    Stroke(batch, prev, next, 0.75f, 0.75f, ink, ink);
-                    Stroke(batch, prev, next, 0.35f, 0.35f, jade, jade);
+                    var ink = Ink * (0.42f * ease * alpha);
+                    var jade = Color.Lerp(Ash, Heat(t.Progress), t.Show) * (0.5f * ease * alpha);
+                    Stroke(batch, prev, next, 0.55f, 0.55f, ink, ink);
+                    Stroke(batch, prev, next, 0.2f, 0.2f, jade, jade);
                 }
                 prev = next;
             }
         }
     }
+
+    private static int SideX(int s) => s == 1 ? 1 : s == 3 ? -1 : 0;   // top, right, bottom, left
+    private static int SideY(int s) => s == 2 ? 1 : s == 0 ? -1 : 0;
 
     private static bool Claimed(Track t, int x, int y)
     {
@@ -445,7 +460,7 @@ public sealed class AbsorbRenderer
     }
 
     // ── Drawing helpers ─────────────────────────────────────────────────────────
-    private static Color Heat(float progress) => Color.Lerp(Jade, Sap, Smooth((progress - 0.35f) / 0.55f));
+    private static Color Heat(float progress) => Color.Lerp(Jade, Sap, Smooth((progress - 0.4f) / 0.6f));
 
     // Adds light instead of covering (premultiplied, zero alpha), so both layers' colours share a batch.
     private static Color Light(Color c, float a)

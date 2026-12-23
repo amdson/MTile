@@ -77,6 +77,7 @@ public enum SoundKind
     PaintHiss,      // loop: BlockPaintAction active granular deposition
     PeelTension,    // loop: BlockGrabAction PeelStrain (0..1)
     PeelSnap,       // LobbedAreaProjectile tear-free snap
+    AbsorbHum,      // loop: the absorb heal winding up (AbsorbState), shield up or not
 
     // World contraptions & enemy lifecycle.
     TutorialPlate,   // TutorialPlate pressed
@@ -185,6 +186,6 @@ public static class SoundKinds
     // the frame it stops being sustained.
     public static bool IsLoop(SoundKind k) => k is
         SoundKind.WallScrape or SoundKind.GroundBrace or SoundKind.ChargeLoop
-        or SoundKind.EruptCharge or SoundKind.PaintHiss or SoundKind.PeelTension
+        or SoundKind.EruptCharge or SoundKind.PaintHiss or SoundKind.PeelTension or SoundKind.AbsorbHum
         or SoundKind.SiegeCharge or SoundKind.AmbientWind or SoundKind.AmbientNature;
 }

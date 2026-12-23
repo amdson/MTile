@@ -210,12 +210,12 @@ public class PlayerCharacter : IHittable
     // Health plus what the gulp under way has built up so far. For the health bar: it protects
     // from nothing, so damage and KOs read Health.
     public float PendingHealth
-        => Absorbing ? MathF.Min(MaxHealth, Health + MovementConfig.Current.AbsorbHeal * _actionVars.AbsorbFill) : Health;
+        => Absorbing ? MathF.Min(MaxHealth, Health + MovementConfig.Current.AbsorbHeal * _abilities.Absorb.Fill) : Health;
     // Roughly how long until that heal lands; infinite when none is on its way.
     public float HealSecondsLeft
-        => Absorbing ? MovementConfig.Current.AbsorbSeconds * (1f - _actionVars.AbsorbProgress) : float.PositiveInfinity;
+        => Absorbing ? MovementConfig.Current.AbsorbSeconds * (1f - _abilities.Absorb.Progress) : float.PositiveInfinity;
     private bool Absorbing
-        => IsAlive && _currentAction is AbsorbAction && !_actionVars.AbsorbGulped && _actionVars.AbsorbProgress > 0f;
+        => IsAlive && _abilities.Absorb is { On: true, Gulped: false, Progress: > 0f };
     // The dt this player is being stepped at, captured at the top of Update.
     // OnHit fires from CombatSystem.Apply (after all updates, same frame), so it
     // reads the current frame's value. Not snapshotted — rewritten every Update.
@@ -531,7 +531,7 @@ public class PlayerCharacter : IHittable
         _abilities.GrabWallDir              = 0;
         _abilities.DropChainDir             = 0;
         _abilities.FailedLipDir             = 0;
-        _abilities.AbsorbSpent              = false;
+        _abilities.Absorb                   = default;
         _abilities.PassiveAirFrames         = int.MaxValue;
 
         _currentAction = _nullAction;
@@ -1031,7 +1031,7 @@ public class PlayerCharacter : IHittable
         _abilities.JumpJustPressed  = input.Space && !prev.Space;
         _abilities.UpJustPressed    = input.Up    && !prev.Up;
         _abilities.DownJustPressed  = input.Down  && !prev.Down;
-        if (!input.Down) _abilities.AbsorbSpent = false;
+        if (!input.Down) _abilities.Absorb.Spent = false;
         // Doorway handshake (StagePortal / EnterDoorAction): age the door's "you are in me"
         // mark, and drop a completed entry no door claimed last step.
         if (_abilities.DoorwayFrames > 0) _abilities.DoorwayFrames--;
@@ -1390,6 +1390,8 @@ public class PlayerCharacter : IHittable
         // as "attack over" and drop its dedupe set — letting the same swing hit the same
         // target again (and pogo again) once the freeze lifts.
         else CombatSystem?.HoldHitId(_actionVars.HitId);
+        // The heal runs under the crouch pose and the shield alike, so it is not the action's own.
+        if (!hitstopFrozen) AbsorbAction.Tick(ctx, _abilities, _currentAction);
         // Combat.DamageTaken does NOT heal; it's the tally of the whole life.
         if (ctx.Heal > 0f && IsAlive) Health = MathF.Min(MaxHealth, Health + ctx.Heal);
 

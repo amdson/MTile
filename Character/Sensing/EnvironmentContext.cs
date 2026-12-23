@@ -46,8 +46,8 @@ public class EnvironmentContext
     // CrouchSlashAction, which declines a crouch held only by this request.
     public bool     SeedCrouch;
     // For AbsorbAction. Hurt: alive and below max HP. LastDamageFrame: the last frame HP was lost
-    // to anything. Heal: HP the action asks for this frame, paid by PlayerCharacter.Update right
-    // after the action runs.
+    // to anything. Heal: HP that AbsorbAction.Tick asks for this frame, paid by
+    // PlayerCharacter.Update right after it.
     public bool     Hurt;
     public int      LastDamageFrame;
     public float    Heal;

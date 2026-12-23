@@ -130,12 +130,13 @@ internal readonly struct CellOverlayRenderer
     }
 
     // One fragment of a broken block, anywhere: painted with the block's material, or flat colour.
+    // The painted one leaves the material bound, so a run of them is one draw; Plain() ends the run.
+    internal void Plain() => _batch.SetTexture(null);
     internal void Fragment(OverlayTile tile, int piece, Vector2 at, float angle, float scale,
                            int x, int y, TileType type, float shade, float alpha)
     {
         var color = Material(x, y, type, shade, out var src, out var texel);
         Place(tile, tile.Pattern.Pieces[piece], at, angle, scale, color * alpha, src, texel);
-        _batch.SetTexture(null);
     }
 
     internal void Fragment(OverlayTile tile, int piece, Vector2 at, float angle, float scale, Color color)

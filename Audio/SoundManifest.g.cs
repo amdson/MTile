@@ -14,6 +14,7 @@ public static class SoundManifest
     // (stem, variant count). Count 0 means "one unnumbered file", <stem>.ogg.
     public static readonly (string Stem, int Variants)[] Entries =
     {
+        ("absorb_hum", 1),
         ("air_hammer", 3),
         ("ambient_nature", 1),
         ("ambient_wind", 1),

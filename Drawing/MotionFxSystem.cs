@@ -314,7 +314,7 @@ public sealed class MotionFxSystem
 
         // ── Speed lines ───────────────────────────────────────────────────────
         float speed = vel.Length();
-        if (speed > SpeedLineMin)
+        if (speed > SpeedLineMin && !p.Abilities.Absorb.Gulped)   // the drop into its own crater: AbsorbRenderer's moment
         {
             float s = MathHelper.Clamp((speed - SpeedLineMin) / (SpeedLineFull - SpeedLineMin), 0f, 1f);
             int n = Tick(ref t.SpeedAcc, 20f + 60f * s, dt);

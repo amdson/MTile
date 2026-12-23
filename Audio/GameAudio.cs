@@ -351,6 +351,7 @@ public sealed class GameAudio
         TntChargeAndRelease(p, index);
         BuildLoops(p, index);
         PeelTension(p, index);
+        AbsorbHum(p, index);
         HitConnect(sim, p, index);
         SpikeHurt(sim, p, index);
         ArmorHit(p, index);
@@ -939,6 +940,17 @@ public sealed class GameAudio
         _mixer.Sustain(SoundId.ForPlayer(SoundKind.PeelTension, index),
                        gain:  0.20f + 0.50f * strain,
                        pitch: -0.20f + 0.50f * strain,
+                       pos:   p.Body.Position);
+    }
+
+    // The absorb heal's wind-up: a hum that swells and climbs a little with progress. Broken off
+    // or paid out it just fades (the torn-out blocks' own TileBreak is the payoff).
+    private void AbsorbHum(PlayerCharacter p, int index)
+    {
+        if (!p.IsAlive || p.Abilities.Absorb is not { On: true, Gulped: false, Progress: > 0f } heal) return;
+        _mixer.Sustain(SoundId.ForPlayer(SoundKind.AbsorbHum, index),
+                       gain:  0.25f + 0.40f * heal.Progress,
+                       pitch: -0.16f + 0.40f * heal.Progress,      // octaves: about -2 to +3 semitones
                        pos:   p.Body.Position);
     }
 

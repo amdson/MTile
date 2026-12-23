@@ -41,6 +41,12 @@
 #--------------------------- GENERATED SOUNDS -------------------------------#
 # Written by scripts/sync-sounds (.ps1/.sh) — do not hand-edit; your changes will be lost.
 
+#begin ../Assets/Sounds/absorb_hum_01.ogg
+/importer:OggImporter
+/processor:SoundEffectProcessor
+/processorParam:Quality=Best
+/build:../Assets/Sounds/absorb_hum_01.ogg;Sounds/absorb_hum_01.xnb
+
 #begin ../Assets/Sounds/air_hammer_01.ogg
 /importer:OggImporter
 /processor:SoundEffectProcessor

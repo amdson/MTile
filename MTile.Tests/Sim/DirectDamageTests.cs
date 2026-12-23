@@ -100,11 +100,13 @@ public class DirectDamageTests(ITestOutputHelper output)
         public static int WindUp => SimFrames.FromSeconds(MovementConfig.Current.AbsorbSeconds, Dt);
         public int  Eaten => _solid - Solid();
         public void Hit() => P.OnHit(MakeHit(P.Body, Vector2.Zero), new Hurtbox(P.Body.Bounds, Faction.Player1, P.Id));
-        public void Run(int frames, bool down)
+        // A light blow from the front, onto the shield if it is up.
+        public void Strike() => P.OnHit(MakeHit(P.Body, new Vector2(-120f, 0f)), new Hurtbox(P.Body.Bounds, Faction.Player1, P.Id));
+        public void Run(int frames, bool down, bool shield = false)
         {
             for (int f = 0; f < frames; f++)
             {
-                _ctrl.InjectInput(new PlayerInput { Down = down });
+                _ctrl.InjectInput(new PlayerInput { Down = down, Shift = shield, MouseWorldPosition = P.Body.Position + new Vector2(100f, 0f) });
                 _terrain.TickSprouts(Dt);
                 P.Update(_ctrl, _terrain, _hbx, _hux, Dt);
                 PhysicsWorld.StepSwept(new List<PhysicsBody> { P.Body }, _terrain, Dt, Gravity);
@@ -125,7 +127,7 @@ public class DirectDamageTests(ITestOutputHelper output)
         float hurt = r.P.Health;
 
         r.Run(HealRig.WindUp * 3 / 4, down: true);
-        output.WriteLine($"3/4: {r.P.CurrentActionName} hp {r.P.Health} showing {r.P.PendingHealth} eaten {r.Eaten} lit {AbsorbAction.TakenCount(r.P.CurrentActionVars)}");
+        output.WriteLine($"3/4: {r.P.CurrentActionName} hp {r.P.Health} showing {r.P.PendingHealth} eaten {r.Eaten} lit {AbsorbAction.TakenCount(r.P.Abilities.Absorb)}");
         Assert.Equal(hurt, r.P.Health);
         Assert.Equal(0, r.Eaten);
         Assert.True(r.P.PendingHealth > hurt);
@@ -155,20 +157,87 @@ public class DirectDamageTests(ITestOutputHelper output)
         Assert.True(r.P.PendingHealth < hp + 0.75f * MovementConfig.Current.AbsorbHeal, "the built-up part should be gone");
     }
 
+    // The blocks in reach are worth part of a heal: the same wind-up, a smaller payout.
     [Fact]
-    public void Heal_WithTooFewBlocksInReach_DoesNothing()
+    public void Heal_WithTooFewBlocksInReach_RunsItsCourse_AndPaysForWhatItGot()
     {
         var r = new HealRig(floorRows: 1);
         MovementConfig.Current.AbsorbDirtBlocks *= 4f;
         try
         {
             float hp = r.P.Health;
-            r.Run(HealRig.WindUp * 2, down: true);
-            Assert.True(r.P.CurrentActionVars.AbsorbStarved);
-            Assert.Equal(hp, r.P.Health);
+            r.Run(HealRig.WindUp * 3 / 4, down: true);
+            Assert.Equal(-1, r.P.Abilities.Absorb.Next);     // nothing left to take...
+            Assert.Equal(hp, r.P.Health);                           // ...but not done yet
             Assert.Equal(0, r.Eaten);
+            float share = r.P.Abilities.Absorb.Fill;
+            Assert.InRange(share, 0.01f, 0.9f);
+
+            r.Run(HealRig.WindUp / 2, down: true);
+            output.WriteLine($"share {share} paid {r.P.Health - hp} eaten {r.Eaten}");
+            Assert.Equal(hp + share * MovementConfig.Current.AbsorbHeal, r.P.Health, 3);
+            Assert.True(r.Eaten > 0);
         }
         finally { MovementConfig.Current.AbsorbDirtBlocks /= 4f; }
+    }
+
+    // The shield does not interrupt the heal, whether it goes up before or during it.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Heal_CarriesOnUnderTheShield(bool fromTheStart)
+    {
+        var r = new HealRig(floorRows: 8);
+        float hp = r.P.Health;
+        r.Run(HealRig.WindUp / 2, down: true, shield: fromTheStart);
+        r.Run(HealRig.WindUp / 4, down: true, shield: true);
+        Assert.IsType<GuardAction>(r.P.CurrentAction);
+        Assert.Equal(hp, r.P.Health);
+        Assert.True(r.P.PendingHealth > hp + 0.5f * MovementConfig.Current.AbsorbHeal, "the first half should have been kept");
+
+        r.Run(HealRig.WindUp / 2, down: true, shield: true);
+        Assert.Equal(hp + MovementConfig.Current.AbsorbHeal, r.P.Health, 3);
+        Assert.True(r.Eaten > 0);
+    }
+
+    // The hail mary: a perfect parry mid-heal costs neither HP nor the heal...
+    [Fact]
+    public void Heal_SurvivesAPerfectParry()
+    {
+        var r = new HealRig(floorRows: 8);
+        float hp = r.P.Health;
+        r.Run(HealRig.WindUp * 3 / 4, down: true);
+        float built = r.P.PendingHealth;
+        r.Run(2, down: true, shield: true);
+        r.Strike();
+        Assert.Equal(hp, r.P.Health);
+        Assert.True(r.P.Combat.HitstopActive, "precondition: the hit was parried");
+        r.Run(1, down: true, shield: true);
+        Assert.True(r.P.PendingHealth >= built, "the parry should not touch the built-up part");
+
+        int freeze = SimFrames.FromSeconds(CombatState.GuardParryHitstopSeconds, Dt);
+        r.Run(HealRig.WindUp / 4 + freeze + 2, down: true, shield: true);
+        Assert.Equal(hp + MovementConfig.Current.AbsorbHeal, r.P.Health, 3);
+    }
+
+    // ...while a held block's chip starts it over, under the same shield and the same Down press.
+    [Fact]
+    public void Heal_StartsOver_WhenAHeldBlockChips()
+    {
+        var r = new HealRig(floorRows: 8);
+        r.Run(HealRig.WindUp * 3 / 4, down: true, shield: true);
+        float before = r.P.Health;
+        r.Strike();
+        float hp = r.P.Health;
+        Assert.InRange(before - hp, 0.001f, 0.5f * HitDamage);     // precondition: chip, not a clean hit
+
+        r.Run(HealRig.WindUp / 2, down: true, shield: true);
+        Assert.IsType<GuardAction>(r.P.CurrentAction);
+        Assert.Equal(hp, r.P.Health);
+        Assert.Equal(0, r.Eaten);
+
+        r.Run(HealRig.WindUp, down: true, shield: true);
+        Assert.Equal(hp + MovementConfig.Current.AbsorbHeal, r.P.Health, 3);
     }
 
     // A KO ends the life: full HP, a cleared tally, and — easy to miss — a cleared
