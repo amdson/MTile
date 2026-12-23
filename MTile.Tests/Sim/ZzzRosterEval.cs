@@ -115,7 +115,7 @@ public class ZzzRosterEval(ITestOutputHelper output)
                 return b;
             }));
         }
-        // Pivot and Tactician variants use the same "-knob" notation as ZzzApexEdgeEval.
+        // Pivot, Paragon and Tactician variants use the same "-knob" notation as ZzzApexEdgeEval.
         string[] chal = string.IsNullOrEmpty(Env("ROSTER_CHALLENGER")) ? null : Env("ROSTER_CHALLENGER").Split(',');
         foreach (var spec in chal ?? Array.Empty<string>())
         {
@@ -124,6 +124,15 @@ public class ZzzRosterEval(ITestOutputHelper output)
                 bots.Add((spec, (self, seed) =>
                 {
                     var bot = new PivotBot(seed, self);
+                    foreach (var knob in spec.Split('-').Skip(1)) bot.Set(knob, false);
+                    return bot;
+                }));
+            }
+            else if (spec.StartsWith("Paragon-"))
+            {
+                bots.Add((spec, (self, seed) =>
+                {
+                    var bot = new ParagonBot(seed, self);
                     foreach (var knob in spec.Split('-').Skip(1)) bot.Set(knob, false);
                     return bot;
                 }));

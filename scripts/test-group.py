@@ -46,7 +46,7 @@ GROUPS = {
                "SpriteBinding","Smoothing","MotionProbe","ParkourGrip","TerrainNoPen","NoPenetration",
                "Attachment","SlashCombo","SpriteSheet","VfxCatalog","SheetAnimator","EntityArt","CurtainSim","BombArt",
                "WarlordArt","WardenArt","PrismArt","QuillbackArt","ZeusArt"],
- "bot":       ["BotManeuver","TwoPlayerStep"],
+ "bot":       ["BotManeuver","TwoPlayerStep","ParagonBot"],
  # The bug sweep (Plans/sweep/): fuzz harness, repro tests (red until their bug is fixed)
  # and the passing invariant checks written alongside them. Everything in MTile.Tests/Sweep/.
  "sweep":     ["Tests.Sweep."],

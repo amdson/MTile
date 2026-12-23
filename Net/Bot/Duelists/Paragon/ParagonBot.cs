@@ -41,6 +41,7 @@ public sealed class ParagonBot : IRemoteInputSource, IAttackPacedBot
     private readonly ParagonAirSpike  _airSpike;
     private readonly ParagonStandoff  _standoff;
     private readonly ParagonParryStab _parryStab;
+    private readonly ParagonHeal      _heal;
 
     private BotManeuver _active;
     private PlayerInput _previous;
@@ -67,6 +68,7 @@ public sealed class ParagonBot : IRemoteInputSource, IAttackPacedBot
     public float AttackCooldownScale { get => _pace.Scale; set => _pace.Scale = value; }
     internal ApexSense Sense => _sense;
     internal ParagonPlan Plan => _plan;
+    internal ParagonHeal Healing => _heal;
 
     // Ablation: turn one part of the plan layer off (heal / deny / siege / finish).
     public ParagonBot Set(string knob, bool on)
@@ -74,6 +76,7 @@ public sealed class ParagonBot : IRemoteInputSource, IAttackPacedBot
         switch (knob)
         {
             case "heal":   _plan.HealOn   = on; break;
+            case "getaway": _plan.GetawayOn = on; break;
             case "deny":   _plan.DenyOn   = on; break;
             case "siege":  _plan.SiegeOn  = on; break;
             case "finish": _plan.FinishOn = on; break;
@@ -92,13 +95,14 @@ public sealed class ParagonBot : IRemoteInputSource, IAttackPacedBot
         _plan     = new ParagonPlan(_sense);
         _throw    = new EdgeThrow(_sense);
         _strip    = new ParagonCrystalStrip(_sense);
-        _wall     = new ParagonWallBuild(_sense);
+        _wall     = new ParagonWallBuild(_sense, _plan);
         _wave     = new ParagonWave(_sense);
         _sling    = new EdgeSling(_sense);
         _clod     = new ApexClodThrow(_sense) { FinishDrag = true };
         _airSpike = new ParagonAirSpike(_sense);
         _standoff  = new ParagonStandoff(_sense, _plan) { Enabled = false };
         _parryStab = new ParagonParryStab(_sense);
+        _heal      = new ParagonHeal(_sense, _plan);
 
         _moves = new BotManeuver[]
         {
@@ -116,6 +120,7 @@ public sealed class ParagonBot : IRemoteInputSource, IAttackPacedBot
             _wave,
             _airSpike,
             _standoff,
+            _heal,
             _parryStab,
             new EdgeKick(_sense),
             new PivotSlash(_sense),
@@ -237,6 +242,7 @@ public sealed class ParagonBot : IRemoteInputSource, IAttackPacedBot
         if (m == _sling || m == _clod) return Family.Clod;
         if (m == _airSpike || m is EdgeKick or ApexAirCombat) return Family.Aerial;
         if (m is BreachManeuver) return Family.Breach;
+        if (m == _heal) return Family.None;
         return Family.Melee;
     }
 
@@ -295,13 +301,17 @@ public sealed class ParagonBot : IRemoteInputSource, IAttackPacedBot
                 if (fam == Family.CrystalStrip && _gap < 150f) return 0.25f;
                 return 0f;
             case ParagonPlan.Goal.Deny when _plan.Urgent:
-                // Only what can touch them before the heal is through.
+                // Only what can touch them before the heal is through. Under a shield the chip of
+                // a held block is enough (any HP lost starts them over) but a timed parry is not,
+                // so what beats the shield outright comes first.
                 if (fam is Family.WallTrap || fam == Family.CrystalStrip && _gap > 95f) return -9f;
-                if (fam == Family.Clod && !_sense.TargetGuarding) return 0.35f;
+                if (fam == Family.Clod) return 0.35f;
+                if (_sense.TargetGuarding && (fam == Family.Grab || m is ApexStab)) return 0.4f;
                 if (fam is Family.Melee or Family.Aerial) return 0.2f;
                 return 0f;
             default:
-                return 0f;
+                // Healing too far off to reach on foot: throw something.
+                return _plan.DenyOn && _plan.FoeHealing && fam == Family.Clod ? 0.35f : 0f;
         }
     }
 
@@ -315,6 +325,7 @@ public sealed class ParagonBot : IRemoteInputSource, IAttackPacedBot
             var fam = Classify(m);
             bool reflex = fam == Family.Reflex;
             if (_active != null && !reflex) continue;
+            if (_active == _heal && m is ApexParry) continue;     // it raises the shield itself, still healing
             if (m is not EscapeGrabManeuver)
             {
                 if (_active is EscapeGrabManeuver or ApexParry or ApexClodDodge || _throw.Holding(v)) continue;
@@ -418,7 +429,8 @@ public sealed class ParagonBot : IRemoteInputSource, IAttackPacedBot
         if (s.TargetOffStage) pocket = 20f;
         bool healing = _plan.Now == ParagonPlan.Goal.Heal;
         if (healing) pocket = _plan.HealPocket;
-        else if (_plan.Now == ParagonPlan.Goal.Deny && _plan.Urgent && !attack) pocket = 19f;
+        bool deny = _plan.Now == ParagonPlan.Goal.Deny && !attack;
+        if (deny) pocket = 19f;
 
         int dir = _gap > pocket + 4f ? v.Toward : _gap < pocket - 6f ? -v.Toward : 0;
         if (dir == -v.Toward && (s.MyBack < 7 * T || s.WallBehind(v) || (chase && !attack && !healing))) dir = 0;
@@ -435,7 +447,7 @@ public sealed class ParagonBot : IRemoteInputSource, IAttackPacedBot
             && !_previous.Space && f >= _next[4] && f >= _next[5]
             && rimRoom > 92f && !v.Self.Abilities.HasDashed && s.IncomingProj == null
             && !v.Self.Combat.BlocksJump
-            && (_gap > 250f || (_gap is > 64f and < 90f && ApexSense.CanAttack(v)) || (_quiet > 135 && _gap > 90f))
+            && (_gap > (deny ? 90f : 250f) || (_gap is > 64f and < 90f && ApexSense.CanAttack(v)) || (_quiet > 135 && _gap > 90f))
             && !v.FirstSolidAlong(v.Me, v.Me + new Vector2(55f * v.Toward, -13f)).HasValue)
         {
             input.Shift = input.Space = true;
@@ -557,7 +569,7 @@ internal sealed class ParagonCrystalStrip(ApexSense sense) : BotManeuver
 }
 
 // Terrain constraint walls & fissure bridges (Stone seal walls + Dirt bridges).
-internal sealed class ParagonWallBuild(ApexSense sense) : BotManeuver
+internal sealed class ParagonWallBuild(ApexSense sense, ParagonPlan plan) : BotManeuver
 {
     private const int T = Chunk.TileSize;
     private int _wallAt, _bridgeAt, _step;
@@ -597,16 +609,17 @@ internal sealed class ParagonWallBuild(ApexSense sense) : BotManeuver
             }
         }
 
+        bool cover = plan.Now == ParagonPlan.Goal.Heal && gap is > 90f and < 260f;   // something to heal behind
         if (v.Frame >= _wallAt && gap > 54f && m.BuildMove >= 12f &&
-            (sense.TargetOffStage || sense.TargetPinned || v.Dy > 15f || sense.TargetRanged))
+            (cover || sense.TargetOffStage || sense.TargetPinned || v.Dy > 15f || sense.TargetRanged))
         {
             int offset = Math.Clamp((int)(gap / T) - 2, 3, 5);
-            for (int i = offset; i >= 3; i--)
+            for (int i = offset; i >= (cover ? 4 : 3); i--)
             {
                 int x = me.X + dir * i;
                 int y = BarrierPlanner.GroundRow(v, x, row - 2, 5) - 1;
                 if (y < 0 || !v.Sim.Chunks.CanRequestTile(x, y) || !BarrierPlanner.InReach(v.Me, new Point(x, y))) continue;
-                if (gap > 135f && !sense.TargetOffStage && !sense.TargetRanged) break;
+                if (gap > 135f && !cover && !sense.TargetOffStage && !sense.TargetRanged) break;
                 return Stroke(new Point(x, y), new Point(0, -1), 4, TileType.Stone,
                     sense.TargetOffStage || v.Dy > 15f || (sense.TargetPinned && gap < 105f) ? 1.89f : 1.48f);
             }

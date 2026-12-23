@@ -110,6 +110,55 @@ public class ParagonBotTests(ITestOutputHelper output)
         Assert.True(grab > 0,  "Expected Paragon to use grab-throws");
     }
 
+    // Hurt, with the opponent far off and doing nothing: it stops and eats the ground.
+    // `master`: through the ladder wrapper, which is how the game runs it.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Paragon_Heals_WhenHurtAndLeftAlone(bool master)
+    {
+        var sim = BuildStage("plain_close");
+        IRemoteInputSource p = master ? BotDifficultyLadder.Create(BotDifficulty.Master, -1, 3) : new ParagonBot(seed: 3, selfIndex: -1);
+        sim.Step(default, default);
+        sim.Player.Health = 1.5f;
+        float peak = 0f;
+        for (int f = 0; f < 360; f++)
+        {
+            sim.Step(p.Poll(sim, f), default);
+            peak = MathF.Max(peak, sim.Player.Health);
+        }
+        output.WriteLine($"peak hp {peak}");
+        Assert.True(peak > 2.3f, $"should have healed, peak {peak}");
+    }
+
+    // An opponent who crouches down to heal within its reach does not get to finish, shield or not.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Paragon_BreaksUpAHeal(bool shield)
+    {
+        var sim = BuildStage("plain_close");
+        var p   = new ParagonBot(seed: 3, selfIndex: -1);
+        var foe = sim.SecondaryPlayers[0].Player;
+        sim.Step(default, default);
+        foe.Health = 1.5f;
+        bool down = false;
+        int  start = -1;
+        float hp = foe.Health;
+        for (int f = 0; f < 900 && foe.Combat.DamageTaken >= 0f; f++)
+        {
+            down |= MathF.Abs(foe.Body.Position.X - sim.Player.Body.Position.X) < 170f;
+            if (down && start < 0) start = f;
+            sim.Step(p.Poll(sim, f), new PlayerInput { Down = down, Shift = down && shield, MouseWorldPosition = sim.Player.Body.Position });
+            if (foe.Health > hp + 2f) break;      // knocked out, back on a new life
+            Assert.True(foe.Health <= hp + 0.01f, $"healed at frame {f} (down since {start}): {hp} -> {foe.Health}");
+            hp = foe.Health;
+            if (start >= 0 && f > start + 240) break;
+        }
+        Assert.True(start >= 0, "precondition: Paragon closed in");
+        output.WriteLine($"down at {start}, foe hp {hp}");
+    }
+
     private static void CheckButton(int idx, bool now, bool prev, int frame, int[] lastPress, ref int edges)
     {
         if (!now || prev) return;

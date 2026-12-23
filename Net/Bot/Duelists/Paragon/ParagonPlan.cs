@@ -8,71 +8,91 @@ namespace MTile.Net;
 // and who is standing where. ParagonBot's maneuvers still do the fighting; the plan says how
 // close to stand, which kinds of move to favour, and which to leave alone.
 //
-// Healing is a crouched wind-up that any damage breaks off (AbsorbAction), so theirs is a clock:
-// one touch before it runs out and they get nothing (Goal.Deny). Paragon does not absorb blocks
-// itself yet, so MyLeft is always infinite and Goal.Heal never comes up.
+// Healing (AbsorbAction) is two seconds crouched on the spot, and any HP lost starts it over.
+//   theirs: a clock. If I can be there first, everything else waits (Goal.Deny). If I can not,
+//           they are busy, which is my chance to heal too.
+//   mine:   worth doing whenever they happen to be far enough off (ParagonHeal). Goal.Heal, backing
+//           off and putting a wall up to get there, is switched off (GetawayOn).
 internal sealed class ParagonPlan(ApexSense sense)
 {
     public enum Goal { Fight, Heal, Deny, Siege }
 
     // Ablation switches (ParagonBot.Set).
     public bool HealOn = true, DenyOn = true, SiegeOn = true, FinishOn = true;
+    // Off: breaking off to make room for a heal gave up more than the heals paid back. Against a
+    // Paragon that never heals: 43% of the points with it, 56% without (60 bouts each, 2026-12-22).
+    public bool GetawayOn = false;
 
     // Tuning.
+    public float MinLack = 0.9f;     // HP missing before a heal is worth two seconds
     public float Margin = 0.5f;      // HP more hurt than them before I break off to heal
     public float ClearGap = 85f;     // px between us before I can turn away
-    public float RoomFrac = 0.7f;    // share of the ground behind me I count on using
     public float KeepGap = 62f;      // closer than this the getaway has failed
-    public float DenyLead = 1.4f;    // s in hand before their heal lands at which I drop everything and go
-    public float HealPocket = 230f;  // px to back off to
+    public float HealPocket = 200f;  // px to back off to
+    public int   GetawayFrames = 150;// a getaway they keep up with is given up after this long...
+    public int   GetawayRest = 300;  // ...and not tried again for this long
+    public float Lead = 1.2f;        // s before they can touch me that a heal needs to start; the shield covers the rest
+    public float DesperateLead = 0.7f, DesperateHp = 1.2f;   // nearly dead: start on less
 
     public Goal Now { get; private set; }
-    public float MyLack, FoeLack;       // HP a finished heal would give each side
-    public float MyLeft, FoeLeft;       // seconds until it does (infinite when unhurt)
-    public bool  Urgent;                // Deny: this heal finishes unless we go now
+    public float MyLack, FoeLack;       // HP missing on each side
+    public float FoeLeft;               // seconds until their heal lands (infinite when none is on its way)
+    public float FoeArrival;            // seconds until they could be on me
+    public bool  Urgent;                // Deny: they are healing and I can be there first
     public int[] Frames = new int[4];   // frames spent on each goal
 
     private const float T = Chunk.TileSize;
-    private int _since, _above;
+    private const float RunSpeed = 100f;   // px/s over open ground, walking and dashing mixed
+    private int _since, _above, _rest;
 
-    // Seconds for either of us to close `gap` to slash range at a run.
-    private static float Closing(float gap) => MathF.Max(0f, gap - 50f) / MovementConfig.Current.MaxWalkSpeed;
+    public bool FoeHealing => FoeLeft < float.PositiveInfinity;
+    public bool HealTime   => HealOn && MyLack >= MinLack && !Urgent;
+    public bool Safe(BotView v) => FoeArrival >= (v.MyHealth <= DesperateHp ? DesperateLead : Lead);
+
+    // Seconds for either of us to close `gap` to slash range.
+    private static float Closing(float gap) => MathF.Max(0f, gap - 52f) / RunSpeed;
 
     public void Update(BotView v, float gap)
     {
         // Health bars are read live, like HP everywhere else in the roster: they are on the HUD.
         MyLack  = v.Self.MaxHealth - v.MyHealth;
         FoeLack = v.Target.MaxHealth - v.TargetHealth;
-        MyLeft  = v.Self.HealSecondsLeft;
         FoeLeft = v.Target.HealSecondsLeft;
+
+        float reach = Closing(gap);
+        Urgent = DenyOn && FoeHealing && reach < FoeLeft;
+
+        FoeArrival = reach;
+        if (sense.TargetOffStage)      FoeArrival += 1.5f;
+        if (!v.LineOfSight())          FoeArrival += 0.8f;    // a wall to climb or break
+        if (sense.TargetHelpless)      FoeArrival += 0.3f;
+        if (FoeHealing && !Urgent)     FoeArrival += FoeLeft;
 
         bool above = v.Dy < -5.5f * T && sense.TargetGrounded && !sense.TargetOffStage;
         _above = above ? _above + 1 : 0;
+        if (_rest > 0) _rest--;
 
         var goal = Pick(v, gap);
         _since = goal == Now ? _since + 1 : 0;
+        if (Now == Goal.Heal && goal == Goal.Heal && _since > GetawayFrames) { _rest = GetawayRest; goal = Goal.Fight; _since = 0; }
         Now = goal;
         Frames[(int)goal]++;
     }
 
     private Goal Pick(BotView v, float gap)
     {
-        float reach = Closing(gap);
-        Urgent = DenyOn && FoeLack > 0.15f && FoeLeft < reach + DenyLead;
-
+        if (Urgent) return Goal.Deny;
         if (SiegeOn && _above > 25) return Goal.Siege;
 
-        // Getting away is worth it when a pause gives me more than it gives them, and there is
-        // somewhere to go: distance already, or ground behind me.
-        if (HealOn && MyLack > 0.2f)
+        // Getting away is worth it when I am the one who needs the pause, and there is somewhere
+        // to go: distance already, or ground behind me.
+        if (GetawayOn && HealTime && _rest == 0)
         {
-            float room = MathF.Min(sense.MyBack, 400f) / MovementConfig.Current.MaxWalkSpeed;
-            bool behind  = MyLack > FoeLack + (Now == Goal.Heal ? Margin - 0.4f : Margin);
-            bool canMake = MyLeft < reach + room * (Now == Goal.Heal ? 1f : RoomFrac);
-            bool clear   = gap > (Now == Goal.Heal ? KeepGap : ClearGap) || sense.TargetOffStage || sense.TargetHelpless;
-            if (behind && canMake && clear) return Goal.Heal;
+            bool behind = MyLack > FoeLack + (Now == Goal.Heal ? Margin - 0.4f : Margin);
+            bool clear  = gap > (Now == Goal.Heal ? KeepGap : ClearGap) || sense.TargetOffStage || sense.TargetHelpless;
+            bool room   = sense.MyBack > 7f * T && !sense.WallBehind(v);
+            if (behind && clear && (room || Safe(v))) return Goal.Heal;
         }
-        if (DenyOn && FoeLack > 0.15f && (Urgent || FoeLack > MyLack)) return Goal.Deny;
         return Goal.Fight;
     }
 }

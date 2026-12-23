@@ -40,7 +40,12 @@ public sealed class ApexParry : BotManeuver
         var c = v.Self.Combat;
         if (c.GuardBroken || c.GuardOnCooldown(v.SelfFrame) || c.GrabbedActive) return 0f;
         if (c.GuardCharged && v.Dist <= 68f) return 2.2f;   // spend banked counter
+        return Threat(v);
+    }
 
+    // Is a hit due inside the perfect window of a shield raised now? Also asked by ParagonHeal.
+    internal float Threat(BotView v)
+    {
         // 1. Aged projectile. Time the 7f perfect-parry window to include detonation.
         if (_s.IncomingProj != null && _s.ProjEtaFrames <= ProjectileLead)
             return 2.18f;
